@@ -30,12 +30,33 @@ class CheckoutResponse {
   });
 
   factory CheckoutResponse.fromJson(Map<String, dynamic> json) {
+    final rawAmount = (json['amount'] as num?)?.toInt() ?? 0;
+    final rawAmountRupees = (json['amountRupees'] as num?)?.toInt();
+    final rawAmountPaise = (json['amountPaise'] as num?)?.toInt();
+
+    final int paise;
+    final int rupees;
+
+    if (rawAmountPaise != null && rawAmountPaise > 0) {
+      paise = rawAmountPaise;
+      rupees = rawAmountRupees ?? (paise ~/ 100);
+    } else if (rawAmountRupees != null) {
+      rupees = rawAmountRupees;
+      paise = rawAmountRupees * 100;
+    } else if (rawAmount > 1000) {
+      paise = rawAmount;
+      rupees = (rawAmount / 100).round();
+    } else {
+      rupees = rawAmount;
+      paise = rawAmount * 100;
+    }
+
     return CheckoutResponse(
       orderId: json['orderId'] as String? ?? '',
       planId: json['planId'] as String? ?? '',
       planName: json['planName'] as String? ?? 'Vertex Docs Pro',
-      amount: (json['amount'] as num?)?.toInt() ?? 0,
-      amountPaise: (json['amountPaise'] as num?)?.toInt() ?? 0,
+      amount: rupees,
+      amountPaise: paise,
       currency: json['currency'] as String? ?? 'INR',
       paymentProvider: json['paymentProvider'] as String? ?? 'RAZORPAY',
       keyId: json['keyId'] as String?,
@@ -159,17 +180,29 @@ class SubscriptionApiService {
     required String planId,
     String paymentProvider = 'RAZORPAY',
   }) async {
-    final res = await ApiClient.post(
-      ApiEndpoints.subscriptionCheckout,
-      body: jsonEncode({
-        'planId': planId,
-        'paymentProvider': paymentProvider,
-      }),
-      requiresAuth: true,
-    );
-
-    final data = res['data'] as Map<String, dynamic>;
-    return CheckoutResponse.fromJson(data);
+    // Attempt dedicated /api/payments/create-order first, fallback to /api/subscription/checkout
+    try {
+      final res = await ApiClient.post(
+        ApiEndpoints.paymentCreateOrder,
+        body: jsonEncode({
+          'planId': planId,
+        }),
+        requiresAuth: true,
+      );
+      final data = res['data'] as Map<String, dynamic>;
+      return CheckoutResponse.fromJson(data);
+    } catch (_) {
+      final res = await ApiClient.post(
+        ApiEndpoints.subscriptionCheckout,
+        body: jsonEncode({
+          'planId': planId,
+          'paymentProvider': paymentProvider,
+        }),
+        requiresAuth: true,
+      );
+      final data = res['data'] as Map<String, dynamic>;
+      return CheckoutResponse.fromJson(data);
+    }
   }
 
   /// Verifies the payment signature and activates the subscription.
@@ -179,19 +212,38 @@ class SubscriptionApiService {
     required String signature,
     bool sandboxVerification = false,
   }) async {
-    final res = await ApiClient.post(
-      ApiEndpoints.subscriptionVerify,
-      body: jsonEncode({
-        'orderId': orderId,
-        'paymentId': paymentId,
-        'signature': signature,
-        'sandboxVerification': sandboxVerification,
-      }),
-      requiresAuth: true,
-    );
+    try {
+      final res = await ApiClient.post(
+        ApiEndpoints.paymentVerify,
+        body: jsonEncode({
+          'orderId': orderId,
+          'paymentId': paymentId,
+          'signature': signature,
+          'sandboxVerification': sandboxVerification,
+        }),
+        requiresAuth: true,
+      );
 
-    final data = res['data'] as Map<String, dynamic>;
-    return SubscriptionInfoModel.fromJson(data);
+      final data = res['data'] as Map<String, dynamic>;
+      if (data['subscription'] != null) {
+        return SubscriptionInfoModel.fromJson(data['subscription'] as Map<String, dynamic>);
+      }
+      return await getSubscription();
+    } catch (_) {
+      final res = await ApiClient.post(
+        ApiEndpoints.subscriptionVerify,
+        body: jsonEncode({
+          'orderId': orderId,
+          'paymentId': paymentId,
+          'signature': signature,
+          'sandboxVerification': sandboxVerification,
+        }),
+        requiresAuth: true,
+      );
+
+      final data = res['data'] as Map<String, dynamic>;
+      return SubscriptionInfoModel.fromJson(data);
+    }
   }
 
   /// Cancels recurring subscription auto-renewal.

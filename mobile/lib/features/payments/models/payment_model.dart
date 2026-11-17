@@ -1,3 +1,14 @@
+enum PaymentStatus {
+  initial,
+  orderCreating,
+  orderCreated,
+  processingCheckout,
+  verifying,
+  success,
+  failed,
+  cancelled,
+}
+
 class PaymentOrderModel {
   final String orderId;
   final int amount; // in paise
@@ -155,9 +166,12 @@ class PaymentVerificationResultModel {
     final data = json['data'] as Map<String, dynamic>? ?? json;
     final paymentMap = data['payment'] as Map<String, dynamic>?;
 
+    final isSuccess = (json['success'] as bool?) ?? (data['success'] as bool?) ?? false;
+    final msg = (json['message'] as String?) ?? (data['message'] as String?) ?? 'Payment processed';
+
     return PaymentVerificationResultModel(
-      success: json['success'] as bool? ?? false,
-      message: json['message'] as String? ?? 'Payment processed',
+      success: isSuccess,
+      message: msg,
       payment: paymentMap != null ? PaymentTransactionModel.fromJson(paymentMap) : null,
       subscription: data['subscription'] as Map<String, dynamic>?,
     );

@@ -257,7 +257,7 @@ class ExtractionFormatEngine {
       final zipBytes = zipEncoder.encode(archive);
       final zipName = 'Extracted_Images_$timestamp.zip';
       zipFile = File('${vaultDir.path}/$zipName');
-      await zipFile.writeAsBytes(zipBytes, flush: true);
+      await zipFile.writeAsBytes(zipBytes ?? [], flush: true);
     }
 
     onProgress?.call(1.0, 'Extraction complete!');
@@ -1150,7 +1150,7 @@ class ExtractionFormatEngine {
       final zipBytes = zipEncoder.encode(archive);
       final zipName = '${baseName}_PNG_Images_$timestamp.zip';
       zipFile = File('${vaultDir.path}/$zipName');
-      await zipFile.writeAsBytes(zipBytes, flush: true);
+      await zipFile.writeAsBytes(zipBytes ?? [], flush: true);
     }
 
     onProgress?.call(1.0, 'PNG conversion complete!');

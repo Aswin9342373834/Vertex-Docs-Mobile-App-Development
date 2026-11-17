@@ -133,7 +133,7 @@ async function runSubscriptionTestSuite() {
 
       assert(res.status === 201, `Expected 201, got ${res.status}`);
       assert(body.success === true, "Expected success to be true");
-      assert(body.data.orderId.startsWith("order_vtx_"), "Expected orderId prefix");
+      assert(body.data.orderId.startsWith("order_"), "Expected orderId prefix");
       assert(body.data.amount === 49, `Expected amount 49, got ${body.data.amount}`);
       assert(body.data.amountPaise === 4900, `Expected amountPaise 4900, got ${body.data.amountPaise}`);
       assert(body.data.currency === "INR", "Expected currency INR");

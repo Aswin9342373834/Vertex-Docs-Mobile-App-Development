@@ -1,42 +1,29 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app.dart';
 import 'core/constants/app_colors.dart';
-import 'core/storage/preference_storage.dart';
 import 'features/notifications/services/notification_service.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize background notification handling
+  // Set system UI styling safely
   try {
-    await NotificationService.initialize();
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+        systemNavigationBarColor: AppColors.surfaceWhite,
+        systemNavigationBarIconBrightness: Brightness.dark,
+      ),
+    );
   } catch (_) {}
 
-  // Load persisted theme mode and language to avoid startup flicker
-  ThemeMode initialThemeMode = ThemeMode.system;
-  Locale initialLocale = const Locale('en');
-  try {
-    initialThemeMode = await PreferenceStorage.getThemeMode();
-    final langCode = await PreferenceStorage.getLanguageCode();
-    initialLocale = Locale(langCode);
-  } catch (_) {}
+  // Run app immediately so first frame draws without delay
+  runApp(const VertexDocsApp());
 
-  // Set system UI styling for professional appearance
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.dark,
-      systemNavigationBarColor: AppColors.surfaceWhite,
-      systemNavigationBarIconBrightness: Brightness.dark,
-    ),
-  );
-
-  runApp(
-    VertexDocsApp(
-      initialThemeMode: initialThemeMode,
-      initialLocale: initialLocale,
-    ),
-  );
+  // Non-blocking background notification initialization
+  unawaited(NotificationService.initialize().catchError((_) {}));
 }

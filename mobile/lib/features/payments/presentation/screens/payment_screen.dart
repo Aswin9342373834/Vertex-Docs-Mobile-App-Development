@@ -6,6 +6,7 @@ import '../../../../core/constants/app_colors.dart';
 import '../../../auth/providers/auth_provider.dart';
 import '../../../documents/providers/document_provider.dart';
 import '../../../subscription/models/subscription_plan_model.dart';
+import '../../../subscription/providers/subscription_provider.dart';
 import '../../models/payment_model.dart';
 import '../../providers/payment_provider.dart';
 import '../widgets/payment_button.dart';
@@ -28,6 +29,7 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
   late Razorpay _razorpay;
   String _selectedMethod = 'UPI'; // 'UPI', 'CARD', 'NETBANKING'
   bool _isLoading = false;
+  bool _isCheckoutOpen = false;
   String? _statusMessage;
   String? _errorMessage;
   PaymentOrderModel? _currentOrder;
@@ -88,9 +90,15 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
 
   /// 2. Open Razorpay native Checkout sheet.
   Future<void> _openRazorpayCheckout() async {
+    if (_isCheckoutOpen || _isLoading) return;
+    _isCheckoutOpen = true;
+
     if (_currentOrder == null) {
       await _preparePaymentOrder();
-      if (_currentOrder == null || !mounted) return;
+      if (_currentOrder == null || !mounted) {
+        _isCheckoutOpen = false;
+        return;
+      }
     }
 
     final authProvider = context.read<AuthProvider>();
@@ -99,6 +107,7 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
 
     // Check if Razorpay keys are configured
     if (keyId == null || keyId.trim().isEmpty || !_currentOrder!.isGatewayConfigured) {
+      _isCheckoutOpen = false;
       _showDevSandboxDialog();
       return;
     }
@@ -107,9 +116,12 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
       _errorMessage = null;
     });
 
+    context.read<PaymentProvider>().setProcessingCheckout();
+
     final options = {
       'key': keyId.trim(),
-      'amount': _currentOrder!.amount, // in paise
+      'amount': _currentOrder!.amount, // in paise (e.g. 4900 for ₹49)
+      'currency': _currentOrder!.currency,
       'name': 'Vertex Docs',
       'order_id': _currentOrder!.orderId,
       'description': '${widget.selectedPlan.name} Cloud Storage Plan',
@@ -117,6 +129,7 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
       'prefill': {
         'email': user?.email ?? '',
         'contact': '',
+        'name': user?.fullName ?? '',
       },
       'theme': {
         'color': '#10264B',
@@ -129,18 +142,30 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
     try {
       _razorpay.open(options);
     } catch (e) {
+      _isCheckoutOpen = false;
       setState(() {
         _errorMessage = 'Could not open Razorpay checkout: $e';
       });
+      context.read<PaymentProvider>().setError('Could not open Razorpay checkout: $e');
     }
   }
 
   /// 3. Razorpay callback: payment succeeded at gateway.
   /// CRITICAL SECURITY: Never trust callback alone; always verify on backend.
   Future<void> _handlePaymentSuccess(PaymentSuccessResponse response) async {
+    _isCheckoutOpen = false;
     final orderId = response.orderId ?? _currentOrder?.orderId ?? '';
     final paymentId = response.paymentId ?? '';
     final signature = response.signature ?? '';
+
+    if (orderId.isEmpty || paymentId.isEmpty || signature.isEmpty) {
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'Incomplete payment response from gateway. Please contact support.';
+      });
+      context.read<PaymentProvider>().setError('Incomplete payment response from gateway.');
+      return;
+    }
 
     await _verifyAndActivate(
       orderId: orderId,
@@ -152,15 +177,18 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
 
   /// 4. Razorpay callback: payment failed or cancelled by user.
   void _handlePaymentError(PaymentFailureResponse response) {
+    _isCheckoutOpen = false;
     if (mounted) {
       setState(() {
         _isLoading = false;
         _statusMessage = null;
         if (response.code == Razorpay.PAYMENT_CANCELLED) {
-          _errorMessage = 'Payment cancelled by user. You can try again.';
+          _errorMessage = 'Payment cancelled by user. You can retry whenever you are ready.';
+          context.read<PaymentProvider>().setPaymentCancelled();
         } else {
           _errorMessage = response.message ??
               'Payment transaction was not completed (Code: ${response.code}).';
+          context.read<PaymentProvider>().setError(_errorMessage!);
         }
       });
     }
@@ -168,6 +196,7 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
 
   /// 5. Razorpay callback: external wallet chosen.
   void _handleExternalWallet(ExternalWalletResponse response) {
+    _isCheckoutOpen = false;
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -185,6 +214,7 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
     required String signature,
     required bool sandboxVerification,
   }) async {
+    _isCheckoutOpen = false;
     if (mounted) {
       setState(() {
         _isLoading = true;
@@ -196,6 +226,7 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
     final paymentProvider = context.read<PaymentProvider>();
     final authProvider = context.read<AuthProvider>();
     final docProvider = context.read<DocumentProvider>();
+    final subscriptionProvider = context.read<SubscriptionProvider>();
 
     final result = await paymentProvider.verifyPayment(
       orderId: orderId,
@@ -205,7 +236,8 @@ class _RazorpayPaymentScreenState extends State<RazorpayPaymentScreen> {
     );
 
     if (result != null && result.success) {
-      // Refresh user profile and cloud documents to immediately apply new quota (5 GB)
+      // Phase 5: Refresh SubscriptionProvider, AuthProvider, and DocumentProvider
+      await subscriptionProvider.loadSubscription();
       await authProvider.refreshProfile();
       await docProvider.loadDocuments();
 

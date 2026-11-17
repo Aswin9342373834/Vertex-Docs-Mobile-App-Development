@@ -52,41 +52,49 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   Future<void> _checkAuthAndNavigate() async {
-    final startTime = DateTime.now();
-    final isAuthenticated = await context.read<AuthProvider>().initializeAuth();
+    try {
+      final startTime = DateTime.now();
+      final isAuthenticated = await context.read<AuthProvider>().initializeAuth();
 
-    // Natural frame timing without artificial delays
-    final elapsed = DateTime.now().difference(startTime);
-    if (elapsed.inMilliseconds < 350) {
-      await Future.delayed(Duration(milliseconds: 350 - elapsed.inMilliseconds));
-    }
-
-    if (!mounted) return;
-
-    if (isAuthenticated) {
-      final biometricEnabled = await BiometricService.isBiometricLockEnabled();
-      if (biometricEnabled) {
-        final authed = await BiometricService.authenticate(
-          reason: 'Authenticate with biometrics to unlock Vertex Docs Vault',
-        );
-        if (!authed && mounted) {
-          Navigator.of(context).pushReplacementNamed('/login');
-          return;
-        }
+      // Natural frame timing without artificial delays
+      final elapsed = DateTime.now().difference(startTime);
+      if (elapsed.inMilliseconds < 350) {
+        await Future.delayed(Duration(milliseconds: 350 - elapsed.inMilliseconds));
       }
 
       if (!mounted) return;
-      final user = context.read<AuthProvider>().currentUser;
-      if (user != null) {
-        context.read<DocumentProvider>().updateSubscriptionStatus(
-              user.hasCloudAccess,
-              user.storagePlan,
+
+      if (isAuthenticated) {
+        try {
+          final biometricEnabled = await BiometricService.isBiometricLockEnabled();
+          if (biometricEnabled) {
+            final authed = await BiometricService.authenticate(
+              reason: 'Authenticate with biometrics to unlock Vertex Docs Vault',
             );
-        unawaited(context.read<DocumentProvider>().loadDocuments());
+            if (!authed && mounted) {
+              Navigator.of(context).pushReplacementNamed('/login');
+              return;
+            }
+          }
+        } catch (_) {}
+
+        if (!mounted) return;
+        final user = context.read<AuthProvider>().currentUser;
+        if (user != null) {
+          context.read<DocumentProvider>().updateSubscriptionStatus(
+                user.hasCloudAccess,
+                user.storagePlan,
+              );
+          unawaited(context.read<DocumentProvider>().loadDocuments());
+        }
+        Navigator.of(context).pushReplacementNamed('/dashboard');
+      } else {
+        Navigator.of(context).pushReplacementNamed('/login');
       }
-      Navigator.of(context).pushReplacementNamed('/dashboard');
-    } else {
-      Navigator.of(context).pushReplacementNamed('/login');
+    } catch (_) {
+      if (mounted) {
+        Navigator.of(context).pushReplacementNamed('/login');
+      }
     }
   }
 

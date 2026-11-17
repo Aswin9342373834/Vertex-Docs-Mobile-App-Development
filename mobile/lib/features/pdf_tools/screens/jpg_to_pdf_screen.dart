@@ -296,7 +296,7 @@ class _JpgToPdfScreenState extends State<JpgToPdfScreen> {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: _images.length,
-            onReorderItem: (oldIdx, newIdx) {
+            onReorder: (oldIdx, newIdx) {
               setState(() {
                 if (newIdx > oldIdx) newIdx--;
                 final item = _images.removeAt(oldIdx);

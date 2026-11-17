@@ -423,8 +423,11 @@ class _ScanToPdfScreenState extends State<ScanToPdfScreen> {
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       itemCount: _scannedPages.length,
-      onReorderItem: (oldIndex, newIndex) {
+      onReorder: (oldIndex, newIndex) {
         setState(() {
+          if (newIndex > oldIndex) {
+            newIndex -= 1;
+          }
           final item = _scannedPages.removeAt(oldIndex);
           _scannedPages.insert(newIndex, item);
         });

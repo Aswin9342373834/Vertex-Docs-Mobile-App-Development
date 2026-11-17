@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { prisma } from "../lib/prisma";
 import { AppError } from "../errors/app-error";
 import { SUBSCRIPTION_PLANS, SubscriptionPlanConfig } from "../config/subscription-plans";
+import { getRazorpayInstance, razorpayConfig } from "../config/razorpay";
 
 export interface CheckoutResult {
   orderId: string;
@@ -143,13 +144,60 @@ export class SubscriptionService {
       throw new AppError(401, "Unauthorized", "User not found");
     }
 
-    const razorpayKeyId = process.env.RAZORPAY_KEY_ID?.trim() || null;
-    const razorpayKeySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || null;
-    const isGatewayConfigured = Boolean(razorpayKeyId && razorpayKeySecret);
+    const razorpayKeyId = razorpayConfig.keyId || null;
+    const isGatewayConfigured = razorpayConfig.isConfigured;
 
-    // Generate unique order ID
-    const randomHex = crypto.randomBytes(6).toString("hex");
-    const orderId = `order_vtx_${Date.now()}_${randomHex}`;
+    let orderId: string;
+    const receipt = `rcpt_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    const razorpay = getRazorpayInstance();
+
+    if (razorpay) {
+      try {
+        const rzpOrder = await razorpay.orders.create({
+          amount: plan.pricePaise,
+          currency: plan.currency,
+          receipt,
+          notes: {
+            userId: user.id,
+            email: user.email,
+            planId: plan.id,
+            planName: plan.name,
+          },
+        });
+        orderId = rzpOrder.id;
+      } catch (err: any) {
+        console.error("Razorpay order creation error in subscription service:", err);
+        throw new AppError(
+          502,
+          "PaymentGatewayError",
+          err?.error?.description || err?.message || "Failed to create order with Razorpay"
+        );
+      }
+    } else {
+      const randomHex = crypto.randomBytes(6).toString("hex");
+      orderId = `order_vtx_${Date.now()}_${randomHex}`;
+    }
+
+    // Save PENDING record in both payment and subscription tables
+    await prisma.payment.upsert({
+      where: { orderId },
+      update: {},
+      create: {
+        userId: user.id,
+        orderId,
+        amount: plan.pricePaise,
+        currency: plan.currency,
+        status: "PENDING",
+        planId: plan.id,
+        planName: plan.name,
+        billingCycle: plan.billingCycle,
+        receipt,
+        notes: {
+          planId: plan.id,
+          userEmail: user.email,
+        },
+      },
+    }).catch(() => {});
 
     // Record the pending transaction
     await prisma.subscriptionTransaction.create({
@@ -168,6 +216,7 @@ export class SubscriptionService {
           userEmail: user.email,
           storageQuotaBytes: plan.storageQuotaBytes,
           durationDays: plan.durationDays,
+          receipt,
         }),
       },
     });
@@ -265,8 +314,18 @@ export class SubscriptionService {
     const now = new Date();
     const expiryDate = new Date(now.getTime() + plan.durationDays * 24 * 60 * 60 * 1000);
 
-    // Atomically activate subscription and update transaction
+    // Atomically activate subscription and update transaction & payment records
     await prisma.$transaction([
+      prisma.payment.updateMany({
+        where: { orderId },
+        data: {
+          status: "CAPTURED",
+          paymentId,
+          signature: signature || "VERIFIED",
+          paymentMethod: transaction.paymentProvider || "RAZORPAY",
+          updatedAt: now,
+        },
+      }),
       prisma.subscriptionTransaction.update({
         where: { orderId },
         data: {

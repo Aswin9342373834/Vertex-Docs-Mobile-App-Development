@@ -1867,7 +1867,7 @@ class LocalPdfService {
     File? zipFile;
     if (asZip && archive.isNotEmpty) {
       final zipEncoder = ZipEncoder();
-      final zipBytes = zipEncoder.encode(archive);
+      final zipBytes = zipEncoder.encode(archive) ?? <int>[];
       zipFile = File('${vaultDir.path}/PDF_Images_$timestamp.zip');
       await zipFile.writeAsBytes(zipBytes, flush: true);
     }
@@ -3229,7 +3229,7 @@ class LocalPdfService {
     final docXmlBytes = utf8.encode(docXml);
     archive.addFile(ArchiveFile('word/document.xml', docXmlBytes.length, docXmlBytes));
 
-    final zipBytes = ZipEncoder().encode(archive);
+    final zipBytes = ZipEncoder().encode(archive) ?? <int>[];
     final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final outputFile = File('${vaultDir.path}/$title.docx');
@@ -3342,7 +3342,7 @@ class LocalPdfService {
         '<sheetData>$sheetDataXml</sheetData></worksheet>';
     archive.addFile(ArchiveFile('xl/worksheets/sheet1.xml', wsXml.length, Uint8List.fromList(wsXml.codeUnits)));
 
-    final zipBytes = ZipEncoder().encode(archive);
+    final zipBytes = ZipEncoder().encode(archive) ?? <int>[];
     final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final outputFile = File('${vaultDir.path}/$title.xlsx');
@@ -3466,7 +3466,7 @@ class LocalPdfService {
         '<p:sldMasterIdLst/><p:sldIdLst>$slideIdListXml</p:sldIdLst><p:sldSz cx="9144000" cy="5143500" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>';
     archive.addFile(ArchiveFile('ppt/presentation.xml', presXml.length, Uint8List.fromList(presXml.codeUnits)));
 
-    final zipBytes = ZipEncoder().encode(archive);
+    final zipBytes = ZipEncoder().encode(archive) ?? <int>[];
     final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final outputFile = File('${vaultDir.path}/$title.pptx');

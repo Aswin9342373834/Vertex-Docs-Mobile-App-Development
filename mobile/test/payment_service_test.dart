@@ -46,7 +46,7 @@ void main() {
 
       final tx = PaymentTransactionModel.fromJson(json);
       expect(tx.id, 'pay_123');
-      expect(tx.amountRupees, 499.0);
+      expect(tx.amountRupees, 499);
       expect(tx.isCaptured, true);
     });
 

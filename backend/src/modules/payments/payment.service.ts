@@ -400,8 +400,12 @@ export class PaymentService {
   public static async getPaymentById(userId: string, id: string) {
     const payment = await prisma.payment.findFirst({
       where: {
-        id,
         userId,
+        OR: [
+          { id },
+          { orderId: id },
+          { paymentId: id },
+        ],
       },
     });
 

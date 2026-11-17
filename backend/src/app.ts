@@ -67,11 +67,38 @@ app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 // Root welcome route
 app.get("/", (_req: Request, res: Response) => {
-  res.json({
-    message: "Vertex Docs Mobile Backend API",
-    version: "1.0.0",
-    docs: "/api/health",
-  });
+  res.send(`
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>Vertex Docs Mobile App Download</title>
+      <style>
+        body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; text-align: center; padding: 40px 20px; }
+        .card { background: #1e293b; max-width: 480px; margin: 0 auto; padding: 32px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
+        h1 { color: #818cf8; font-size: 24px; margin-bottom: 8px; }
+        p { color: #94a3b8; font-size: 15px; margin-bottom: 24px; line-height: 1.5; }
+        .btn { display: inline-block; background: #6366f1; color: white; text-decoration: none; font-weight: bold; padding: 14px 28px; border-radius: 10px; font-size: 16px; transition: background 0.2s; }
+        .btn:hover { background: #4f46e5; }
+        .badge { display: inline-block; background: #334155; color: #38bdf8; padding: 4px 12px; border-radius: 20px; font-size: 13px; margin-bottom: 20px; }
+      </style>
+    </head>
+    <body>
+      <div class="card">
+        <h1>Vertex Docs Mobile</h1>
+        <div class="badge">Version 1.0.0 (Release Build)</div>
+        <p>Download the latest Vertex Docs APK with Razorpay integration and cloud vault storage directly to your phone.</p>
+        <a href="/apk" class="btn">📥 Download APK (63.4 MB)</a>
+      </div>
+    </body>
+    </html>
+  `);
+});
+
+// Direct APK download route
+app.get(["/apk", "/download", "/vertex-docs.apk"], (_req: Request, res: Response) => {
+  const apkPath = "D:\\intern\\Intern app\\vertex-docs-release.apk";
+  res.download(apkPath, "vertex-docs-release.apk");
 });
 
 // API Routes

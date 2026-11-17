@@ -1247,8 +1247,11 @@ class _MergePdfScreenState extends State<MergePdfScreen> {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: _selectedFiles.length,
-          onReorderItem: (oldIndex, newIndex) {
+          onReorder: (oldIndex, newIndex) {
             setState(() {
+              if (newIndex > oldIndex) {
+                newIndex -= 1;
+              }
               final item = _selectedFiles.removeAt(oldIndex);
               _selectedFiles.insert(newIndex, item);
             });

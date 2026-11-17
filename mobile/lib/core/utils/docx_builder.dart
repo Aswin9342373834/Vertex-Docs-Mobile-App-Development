@@ -101,7 +101,7 @@ class DocxBuilder {
     // Encode as zip
     final zipEncoder = ZipEncoder();
     final zipData = zipEncoder.encode(archive);
-    return Uint8List.fromList(zipData);
+    return Uint8List.fromList(zipData ?? []);
   }
 
   /// Saves a DOCX file directly to disk.

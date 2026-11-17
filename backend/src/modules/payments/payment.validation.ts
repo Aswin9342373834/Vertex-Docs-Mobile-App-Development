@@ -13,7 +13,7 @@ export const verifyPaymentSchema = z.object({
 });
 
 export const getPaymentByIdSchema = z.object({
-  id: z.string().uuid("Payment ID must be a valid UUID"),
+  id: z.string().min(1, "Payment or order identifier cannot be empty"),
 });
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;

@@ -300,12 +300,19 @@ async function runPaymentTestSuite() {
         },
       };
 
+      const rawPayload = JSON.stringify(webhookPayload);
+      const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || "";
+      const signature = webhookSecret
+        ? crypto.createHmac("sha256", webhookSecret).update(Buffer.from(rawPayload)).digest("hex")
+        : "";
+
       const whRes = await fetch(`${baseUrl}/payments/webhook`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(signature ? { "x-razorpay-signature": signature } : {}),
         },
-        body: JSON.stringify(webhookPayload),
+        body: rawPayload,
       });
 
       assert(whRes.status === 200, `Webhook expected 200, got ${whRes.status}`);
@@ -324,8 +331,9 @@ async function runPaymentTestSuite() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(signature ? { "x-razorpay-signature": signature } : {}),
         },
-        body: JSON.stringify(webhookPayload),
+        body: rawPayload,
       });
       const whDupBody = (await whDupRes.json()) as any;
       assert(whDupRes.status === 200, "Duplicate webhook expected 200");

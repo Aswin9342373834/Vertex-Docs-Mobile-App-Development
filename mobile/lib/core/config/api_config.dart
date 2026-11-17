@@ -64,12 +64,12 @@ class ApiConfig {
   );
 
   static const String usbDefaultUrl = 'http://127.0.0.1:5000/api';
-  static const String wifiDefaultHostIp = '192.168.1.5';
-  static const String wifiDefaultUrl = 'http://192.168.1.5:5000/api';
+  static const String wifiDefaultHostIp = '10.235.76.247';
+  static const String wifiDefaultUrl = 'http://10.235.76.247:5000/api';
   static const String emulatorDefaultUrl = 'http://10.0.2.2:5000/api';
   static const String productionDefaultUrl = 'https://api.vertexdocs.com/api';
 
-  static const String defaultDevelopmentUrl = usbDefaultUrl;
+  static const String defaultDevelopmentUrl = wifiDefaultUrl;
   static const String defaultProductionUrl = productionDefaultUrl;
 
   /// Returns true if app is running in release mode
@@ -81,17 +81,12 @@ class ApiConfig {
       return normalizeUrl(_envBaseUrl);
     }
 
-    if (kReleaseMode) {
-      return defaultProductionUrl;
-    }
-
     if (kIsWeb) {
       return 'http://localhost:5000/api';
     }
-    if (Platform.isAndroid) {
-      return defaultDevelopmentUrl;
-    }
-    return 'http://localhost:5000/api';
+
+    // Default to the computer's Wi-Fi IP for seamless local testing
+    return wifiDefaultUrl;
   }
 
   /// Normalizes any input URL to have http/https, no trailing slashes, and /api suffix if omitted.
