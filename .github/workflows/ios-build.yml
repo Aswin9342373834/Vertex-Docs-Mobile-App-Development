@@ -26,6 +26,10 @@ jobs:
       - name: Install dependencies
         working-directory: mobile
         run: flutter pub get
+        
+      - name: Install CocoaPods dependencies
+        working-directory: mobile/ios
+        run: pod install
 
       - name: Build iOS without code signing
         working-directory: mobile
@@ -33,12 +37,12 @@ jobs:
 
       - name: Archive iOS application
         run: |
-          cd mobile/build/ios/iphoneosimulator
+          cd mobile/build/ios/iphonesimulator
           zip -r vertex-docs-ios.zip Runner.app
 
       - name: Upload iOS build
         uses: actions/upload-artifact@v4
         with:
           name: vertex-docs-ios-build
-          path: mobile/build/ios/iphoneos/vertex-docs-ios.zip
+          path: mobile/build/ios/iphonesimulator/vertex-docs-ios.zip
           retention-days: 7
