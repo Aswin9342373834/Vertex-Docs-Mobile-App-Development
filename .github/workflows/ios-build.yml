@@ -29,11 +29,11 @@ jobs:
 
       - name: Build iOS without code signing
         working-directory: mobile
-        run: flutter build ios --release --no-codesign
+        run: flutter build ios --simulator --release
 
       - name: Archive iOS application
         run: |
-          cd mobile/build/ios/iphoneos
+          cd mobile/build/ios/iphoneosimulator
           zip -r vertex-docs-ios.zip Runner.app
 
       - name: Upload iOS build
