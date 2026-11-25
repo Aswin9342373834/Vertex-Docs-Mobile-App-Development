@@ -1,5 +1,5 @@
 ﻿
-name: Vertex Docs iOS Build
+name: Vertex Docs iOS Device Build
 
 on:
   workflow_dispatch:
@@ -24,7 +24,7 @@ jobs:
           channel: stable
           flutter-version: '3.50.1'
 
-      - name: Install dependencies
+      - name: Install Flutter dependencies
         working-directory: mobile
         run: flutter pub get
 
@@ -32,49 +32,20 @@ jobs:
         working-directory: mobile/ios
         run: pod install
 
-      - name: Generate iOS build configuration
+      - name: Build iOS device application
         working-directory: mobile
-        run: flutter build ios --simulator --debug --no-codesign --config-only
+        run: flutter build ios --release --no-codesign
 
-      - name: Build ARM64 iOS Simulator app
-        working-directory: mobile/ios
+      - name: Package IPA
+        working-directory: mobile
         run: |
-          xcodebuild \
-            -workspace Runner.xcworkspace \
-            -scheme Runner \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -derivedDataPath ../build/ios \
-            ARCHS=arm64 \
-            EXCLUDED_ARCHS= \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -r vertex-docs.ipa Payload
 
-      - name: Verify ARM64 Simulator build
-        run: |
-          APP_PATH="mobile/build/ios/Runner-iphonesimulator/Runner.app"
-
-          if [ ! -d "$APP_PATH" ]; then
-            echo "ERROR: Runner.app not found at $APP_PATH"
-            find mobile/build/ios -name Runner.app -type d
-            exit 1
-          fi
-
-          EXECUTABLE=$(/usr/libexec/PlistBuddy -c "Print CFBundleExecutable" "$APP_PATH/Info.plist")
-
-          echo "Checking executable: $EXECUTABLE"
-          lipo -info "$APP_PATH/$EXECUTABLE"
-
-          lipo -verify_arch arm64 "$APP_PATH/$EXECUTABLE"
-
-      - name: Archive iOS application
-        run: |
-          cd mobile/build/ios/Runner-iphonesimulator
-          zip -r ../../vertex-docs-ios.zip Runner.app
-
-      - name: Upload iOS build
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: vertex-docs-ios-build
-          path: mobile/build/ios/vertex-docs-ios.zip
+          name: vertex-docs-ipa
+          path: mobile/vertex-docs.ipa
           retention-days: 7
