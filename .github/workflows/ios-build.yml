@@ -1,5 +1,5 @@
 ﻿
-name: Vertex Docs iOS Device Build
+name: Vertex Docs 2 iOS Device Build
 
 on:
   workflow_dispatch:
@@ -41,11 +41,11 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -r vertex-docs.ipa Payload
+          zip -r vertex-docs-2.ipa Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: vertex-docs-ipa
-          path: mobile/vertex-docs.ipa
+          name: vertex-docs-2-ipa
+          path: mobile/vertex-docs-2.ipa
           retention-days: 7
