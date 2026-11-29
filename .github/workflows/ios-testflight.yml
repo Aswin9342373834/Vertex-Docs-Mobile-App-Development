@@ -1,0 +1,51 @@
+
+name: Vertex Docs iOS Device Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - vertex-docs-v3
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/ios-testflight.yml'
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+
+      - name: Install Flutter dependencies
+        working-directory: mobile
+        run: flutter pub get
+
+      - name: Install CocoaPods dependencies
+        working-directory: mobile/ios
+        run: pod install
+
+      - name: Build iOS device application
+        working-directory: mobile
+        run: flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        working-directory: mobile
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -r vertex-docs.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: vertex-docs-ipa
+          path: mobile/vertex-docs.ipa
+          retention-days: 7
