@@ -512,10 +512,45 @@ class HeaderFooterEngine {
 // ============================================================================
 
 class RemoveAnnotationsEngine {
-  /// Strips all annotations (sticky notes, highlights, freehand inks, popups)
+  static String _classifyAnnotation(sf.PdfAnnotation annot) {
+    final typeName = annot.runtimeType.toString().toLowerCase();
+    if (typeName.contains('highlight') || typeName.contains('textmarkup')) return 'Highlight';
+    if (typeName.contains('popup')) return 'Popup';
+    if (typeName.contains('ink') || typeName.contains('freehand')) return 'Ink';
+    if (typeName.contains('link') || typeName.contains('uri')) return 'Link';
+    if (typeName.contains('stamp')) return 'Stamp';
+    if (typeName.contains('text') || typeName.contains('note')) return 'Note';
+    if (typeName.contains('line') || typeName.contains('square') || typeName.contains('circle') || typeName.contains('polygon')) {
+      return 'Shape';
+    }
+    return 'Other';
+  }
+
+  /// Inspects a PDF and returns a map of annotation type -> count.
+  static Future<Map<String, int>> inspectAnnotationTypes(File file) async {
+    if (!file.existsSync()) return const {};
+    final bytes = await file.readAsBytes();
+    final doc = sf.PdfDocument(inputBytes: bytes);
+    final counts = <String, int>{};
+    try {
+      for (int i = 0; i < doc.pages.count; i++) {
+        final page = doc.pages[i];
+        for (int j = 0; j < page.annotations.count; j++) {
+          final kind = _classifyAnnotation(page.annotations[j]);
+          counts[kind] = (counts[kind] ?? 0) + 1;
+        }
+      }
+    } finally {
+      doc.dispose();
+    }
+    return counts;
+  }
+
+  /// Strips all or selected annotation types (sticky notes, highlights, freehand inks, popups)
   /// while preserving document pages, text, and vector graphics.
   static Future<LocalPdfResult> removeAnnotations({
     required File file,
+    List<String>? selectedTypes,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
@@ -523,17 +558,21 @@ class RemoveAnnotationsEngine {
     final bytes = await file.readAsBytes();
     final doc = sf.PdfDocument(inputBytes: bytes);
     final count = doc.pages.count;
+    final filterSet = (selectedTypes != null && selectedTypes.isNotEmpty)
+        ? selectedTypes.map((e) => e.toLowerCase()).toSet()
+        : null;
 
     int totalRemoved = 0;
     for (int i = 0; i < count; i++) {
       onProgress?.call(0.20 + (0.65 * (i / count)), 'Removing annotations on page ${i + 1}/$count...');
       final page = doc.pages[i];
       try {
-        final annotCount = page.annotations.count;
-        if (annotCount > 0) {
-          totalRemoved += annotCount;
-          while (page.annotations.count > 0) {
-            page.annotations.remove(page.annotations[0]);
+        for (int j = page.annotations.count - 1; j >= 0; j--) {
+          final annot = page.annotations[j];
+          final kind = _classifyAnnotation(annot).toLowerCase();
+          if (filterSet == null || filterSet.contains(kind)) {
+            page.annotations.remove(annot);
+            totalRemoved++;
           }
         }
       } catch (_) {}
@@ -546,7 +585,7 @@ class RemoveAnnotationsEngine {
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
     final baseName = outputTitle?.trim().isNotEmpty == true
         ? outputTitle!.trim()
-        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_clean';
+        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(RegExp(r"\.pdf$", caseSensitive: false), "")}_clean';
     final outFile = File('${vaultDir.path}/$baseName.pdf');
     await outFile.writeAsBytes(outBytes);
 

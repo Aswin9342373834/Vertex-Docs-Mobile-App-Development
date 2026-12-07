@@ -7,8 +7,10 @@ export type SummaryMode =
   | "QUICK"
   | "DETAILED"
   | "BULLET"
-  | "EXECUTIVE"
+  | "PAGE_WISE"
   | "CHAPTER"
+  | "STUDY_NOTES"
+  | "EXECUTIVE"
   | "CUSTOM";
 
 export type TranslationMode =
@@ -89,6 +91,8 @@ export interface SummarizeOptions {
   fileName: string;
   mode: SummaryMode;
   customInstruction?: string;
+  language?: string;
+  summaryLength?: string;
   documentId?: string;
 }
 
@@ -256,7 +260,11 @@ export class PdfIntelligenceService {
         break;
       case "BULLET":
         modeInstruction =
-          "Generate a BULLET POINT SUMMARY. Synthesize all essential facts, figures, and data into a clearly categorized bulleted list. Highlight key facts.";
+          "Generate a KEY POINTS (BULLET POINT) SUMMARY. Synthesize all essential facts, figures, and data into a clearly categorized bulleted list. Highlight key facts.";
+        break;
+      case "PAGE_WISE":
+        modeInstruction =
+          "Generate a PAGE-WISE SUMMARY. Summarize each page individually in order (Page 1, Page 2, ...), citing [Page X] markers from the document text.";
         break;
       case "EXECUTIVE":
         modeInstruction =
@@ -266,13 +274,55 @@ export class PdfIntelligenceService {
         modeInstruction =
           "Generate a CHAPTER-WISE / SECTION-WISE SUMMARY. Identify distinct document chapters or thematic sections. Summarize each section individually and include explicit [Page X] citations.";
         break;
+      case "STUDY_NOTES":
+        modeInstruction =
+          "Generate comprehensive STUDY NOTES. Organize into clear concepts, definitions, formulas/key facts, exam-relevant takeaways, and review questions grounded strictly in the document.";
+        break;
       case "CUSTOM":
         modeInstruction = `Follow this custom user instruction strictly:\n"${options.customInstruction || "Summarize the key takeaways."}"`;
         break;
     }
 
+    const rawLang = (options.language || "en").trim();
+    const langKey = rawLang.toLowerCase();
+    const isAutoDetect =
+      langKey === "auto" ||
+      langKey === "auto detect" ||
+      langKey === "auto-detect";
+
+    let targetLangName = "English";
+    if (isAutoDetect) {
+      targetLangName = "the same primary language as the document";
+    } else {
+      const matched =
+        SUPPORTED_LANGUAGES[langKey] ||
+        Object.values(SUPPORTED_LANGUAGES).find(
+          (v) => v.toLowerCase() === langKey
+        );
+      if (!matched) {
+        throw new AppError(
+          400,
+          "UnsupportedLanguage",
+          `Summary language '${rawLang}' is not supported. Supported languages: Auto Detect, ${Object.values(SUPPORTED_LANGUAGES).join(", ")}`
+        );
+      }
+      targetLangName = matched;
+    }
+
+    const lengthKey = (options.summaryLength || "").toLowerCase().trim();
+    let lengthInstruction = "";
+    if (lengthKey === "short") {
+      lengthInstruction = "Target length: SHORT (concise, 2-4 key bullet points and brief overview).";
+    } else if (lengthKey === "medium") {
+      lengthInstruction = "Target length: MEDIUM (balanced, 5-8 key bullet points and clear overview).";
+    } else if (lengthKey === "long") {
+      lengthInstruction = "Target length: LONG (comprehensive, 10-15 detailed points covering all sections).";
+    }
+
     const systemPrompt = `You are Vertex AI Document Summarizer.
-Analyze the provided document text and generate an accurate, hallucination-free summary.
+Analyze the provided document text and generate an accurate, hallucination-free summary in ${targetLangName}.
+All fields ("summary", "keyTopics", "importantFindings", "conclusion", and "pageReferences.topic") MUST be written in ${targetLangName}.
+${lengthInstruction}
 Do not invent facts not present in the document.
 Respond in valid JSON format with this exact structure:
 {
@@ -283,9 +333,31 @@ Respond in valid JSON format with this exact structure:
   "pageReferences": [{"page": 1, "topic": "Brief topic"}]
 }`;
 
-    // Limit context window if document is very large (first ~12,000 chars)
-    const truncatedText = fullText.slice(0, 14000);
-    const userPrompt = `${modeInstruction}\n\nDOCUMENT TEXT:\n${truncatedText}`;
+    // Map-reduce chunking for large documents so content is never silently truncated
+    const CHUNK_SIZE = 12000;
+    let combinedContext = fullText;
+    if (fullText.length > CHUNK_SIZE) {
+      const chunks: string[] = [];
+      for (let i = 0; i < fullText.length; i += CHUNK_SIZE) {
+        chunks.push(fullText.slice(i, i + CHUNK_SIZE));
+      }
+      const chunkNotes: string[] = [];
+      for (let idx = 0; idx < chunks.length; idx++) {
+        const chunkPrompt = `Extract all key facts, headings, page markers, and section details from part ${idx + 1} of ${chunks.length} of the document "${options.fileName}". Preserve [Page X] references and do not omit important details.\n\nPART ${idx + 1}:\n${chunks[idx]}`;
+        const chunkCompletion = await AiProviderManager.generateCompletion(
+          chunkPrompt,
+          {
+            systemPrompt: `You are Vertex AI Document Analyzer. Extract faithful, structured notes in ${targetLangName} without hallucinating.`,
+            temperature: 0.1,
+            maxTokens: 1500,
+          }
+        );
+        chunkNotes.push(`--- PART ${idx + 1}/${chunks.length} ---\n${chunkCompletion.text}`);
+      }
+      combinedContext = chunkNotes.join("\n\n");
+    }
+
+    const userPrompt = `${modeInstruction}\nOutput Language: ${targetLangName}\n\nDOCUMENT TEXT:\n${combinedContext}`;
 
     const completion = await AiProviderManager.generateCompletion(userPrompt, {
       systemPrompt,

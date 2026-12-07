@@ -70,12 +70,12 @@ export class AiProviderManager {
       return "ollama";
     }
 
-    // "auto" or unspecified mode: pick first configured provider
-    if (this.hasOpenAiKey()) {
-      return "openai";
-    }
+    // "auto" or unspecified mode: prioritize Gemini, then OpenAI, then Ollama
     if (this.hasGeminiKey()) {
       return "gemini";
+    }
+    if (this.hasOpenAiKey()) {
+      return "openai";
     }
     if (this.hasOllamaUrl()) {
       return "ollama";

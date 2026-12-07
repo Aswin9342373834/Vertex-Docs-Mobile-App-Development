@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/config/api_config.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/localization/app_localizations.dart';
+import '../../../core/network/api_exceptions.dart';
 import '../../../core/storage/preference_storage.dart';
+import '../../../core/storage/token_storage.dart';
 import '../../auth/services/auth_api_service.dart';
 
 class ServerConfigDialog extends StatefulWidget {
@@ -117,6 +121,7 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
 
   Future<void> _saveAndApply() async {
     final targetUrl = _computeTargetUrl();
+    final previousUrl = _currentlyActiveUrl;
 
     if (_selectedMode == ConnectionMode.wifi) {
       final ip = _wifiIpController.text.trim();
@@ -130,30 +135,55 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
       mode: _selectedMode,
     );
 
+    bool sessionInvalidatedOnTarget = false;
+    final switchedServers =
+        previousUrl != null && previousUrl.isNotEmpty && previousUrl != targetUrl;
+    if (switchedServers && await TokenStorage.hasAccessToken()) {
+      try {
+        final freshUser = await AuthApiService.getMe().timeout(
+          const Duration(seconds: 5),
+        );
+        await PreferenceStorage.saveUserCache(freshUser.toJson());
+      } on UnauthorizedException {
+        sessionInvalidatedOnTarget = true;
+      } catch (_) {
+        // Target backend may be temporarily offline; preserve local session.
+      }
+    }
+
     if (mounted) {
       setState(() {
         _currentlyActiveUrl = targetUrl;
       });
-      Navigator.of(context).pop();
+      if (!sessionInvalidatedOnTarget) {
+        Navigator.of(context).pop();
+      } else if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Row(
             children: [
-              const Icon(
-                Icons.check_circle_rounded,
+              Icon(
+                sessionInvalidatedOnTarget
+                    ? Icons.info_outline_rounded
+                    : Icons.check_circle_rounded,
                 color: Colors.white,
                 size: 20,
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Connected to ${_selectedMode.shortLabel}: $targetUrl',
+                  sessionInvalidatedOnTarget
+                      ? 'Switched to ${_selectedMode.shortLabel}. Please sign in to continue on this server.'
+                      : 'Connected to ${_selectedMode.shortLabel}: $targetUrl',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
             ],
           ),
-          backgroundColor: AppColors.success,
+          backgroundColor:
+              sessionInvalidatedOnTarget ? AppColors.warning : AppColors.success,
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 4),
         ),

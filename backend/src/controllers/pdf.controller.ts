@@ -5,6 +5,7 @@ import { PdfAdvancedService } from "../services/pdf-advanced.service";
 import { PdfEditingService } from "../services/pdf-editing.service";
 import { PdfSecurityService } from "../services/pdf-security.service";
 import { DocumentService } from "../services/document.service";
+import { assertCloudAccess, checkCloudAccessForUser } from "../middlewares/subscription.middleware";
 import { AppError } from "../errors/app-error";
 
 export class PdfController {
@@ -26,6 +27,7 @@ export class PdfController {
     }
 
     if (documentId && req.user) {
+      await assertCloudAccess(req.user.id, req.method);
       const doc = await DocumentService.getDocumentBuffer(documentId, req.user.id);
       return { buffer: doc.buffer, originalName: doc.originalName || doc.fileName };
     }
@@ -80,6 +82,9 @@ export class PdfController {
           ? documentIds.split(",").map((s) => s.trim()).filter(Boolean)
           : [];
 
+        if (ids.length > 0) {
+          await assertCloudAccess(req.user.id, req.method);
+        }
         for (const docId of ids) {
           const doc = await DocumentService.getDocumentBuffer(docId, req.user.id);
           buffersToMerge.push({ buffer: doc.buffer, originalName: doc.originalName || doc.fileName });
@@ -205,19 +210,38 @@ export class PdfController {
         pagesToRemove
       );
 
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, bytes, {
-        title: title || `${originalName.replace(/\.pdf$/i, "")}_trimmed`,
-        originalName: `${title || originalName.replace(/\.pdf$/i, "")}_pages_removed.pdf`,
-        description: `Modified PDF with ${pagesToRemove.length} page(s) removed (${totalPages} remaining pages)`,
-      });
+      const baseName = title || originalName.replace(/\.pdf$/i, "");
+      const outFileName = `${baseName}_pages_removed.pdf`;
+      const cloudAccess = await checkCloudAccessForUser(req.user.id, "POST");
+      const shouldSaveToVault =
+        cloudAccess.allowed &&
+        req.body?.saveToVault !== "false" &&
+        req.body?.saveToVault !== false;
+
+      let savedDoc = null;
+      if (shouldSaveToVault) {
+        savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, bytes, {
+          title: title || `${originalName.replace(/\.pdf$/i, "")}_trimmed`,
+          originalName: outFileName,
+          description: `Modified PDF with ${pagesToRemove.length} page(s) removed (${totalPages} remaining pages)`,
+        });
+      }
 
       res.status(200).json({
         message: "Pages removed successfully",
-        document: {
-          ...savedDoc,
-          totalPages,
-          downloadUrl: `/api/documents/${savedDoc.id}/download`,
-        },
+        totalPages,
+        fileName: outFileName,
+        fileSizeBytes: bytes.length,
+        pdfBase64: !savedDoc || req.body?.returnBase64 === "true"
+          ? Buffer.from(bytes).toString("base64")
+          : undefined,
+        document: savedDoc
+          ? {
+              ...savedDoc,
+              totalPages,
+              downloadUrl: `/api/documents/${savedDoc.id}/download`,
+            }
+          : null,
       });
     } catch (err) {
       next(err);
@@ -276,19 +300,38 @@ export class PdfController {
         pagesToExtract
       );
 
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, bytes, {
-        title: title || `${originalName.replace(/\.pdf$/i, "")}_extracted`,
-        originalName: `${title || originalName.replace(/\.pdf$/i, "")}_extracted.pdf`,
-        description: `Extracted ${pagesToExtract.length} pages from ${originalName}`,
-      });
+      const baseName = title || originalName.replace(/\.pdf$/i, "");
+      const outFileName = `${baseName}_extracted.pdf`;
+      const cloudAccess = await checkCloudAccessForUser(req.user.id, "POST");
+      const shouldSaveToVault =
+        cloudAccess.allowed &&
+        req.body?.saveToVault !== "false" &&
+        req.body?.saveToVault !== false;
+
+      let savedDoc = null;
+      if (shouldSaveToVault) {
+        savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, bytes, {
+          title: title || `${originalName.replace(/\.pdf$/i, "")}_extracted`,
+          originalName: outFileName,
+          description: `Extracted ${pagesToExtract.length} pages from ${originalName}`,
+        });
+      }
 
       res.status(201).json({
         message: "Pages extracted successfully",
-        document: {
-          ...savedDoc,
-          totalPages,
-          downloadUrl: `/api/documents/${savedDoc.id}/download`,
-        },
+        totalPages,
+        fileName: outFileName,
+        fileSizeBytes: bytes.length,
+        pdfBase64: !savedDoc || req.body?.returnBase64 === "true"
+          ? Buffer.from(bytes).toString("base64")
+          : undefined,
+        document: savedDoc
+          ? {
+              ...savedDoc,
+              totalPages,
+              downloadUrl: `/api/documents/${savedDoc.id}/download`,
+            }
+          : null,
       });
     } catch (err) {
       next(err);
@@ -464,13 +507,19 @@ export class PdfController {
       const { buffer, originalName } = await PdfController.getSourceBuffer(req);
 
       const result = await PdfAdvancedService.repairPdf(buffer);
+      const baseName = originalName.replace(/\.pdf$/i, "");
+      const outFileName = `${baseName}_repaired.pdf`;
+      const cloudAccess = await checkCloudAccessForUser(req.user.id, "POST");
+      const shouldSaveToVault =
+        cloudAccess.allowed &&
+        req.body?.saveToVault !== "false" &&
+        req.body?.saveToVault !== false;
 
       let savedDoc = null;
-      if (result.isRepaired && result.repairedBuffer && req.body?.saveToVault !== "false" && req.body?.saveToVault !== false) {
-        const baseName = originalName.replace(/\.pdf$/i, "");
+      if (result.isRepaired && result.repairedBuffer && shouldSaveToVault) {
         savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.repairedBuffer, {
           title: `${baseName} (Repaired)`,
-          originalName: `${baseName}_repaired.pdf`,
+          originalName: outFileName,
           description: `Repaired document (${result.pageCount} pages recovered)`,
         });
       }
@@ -483,8 +532,13 @@ export class PdfController {
         originalSizeBytes: result.originalSizeBytes,
         repairedSizeBytes: result.repairedSizeBytes,
         pageCount: result.pageCount,
+        fileName: outFileName,
         repairsApplied: result.repairsApplied,
         diagnostics: result.diagnostics,
+        repairedPdfBase64:
+          result.isRepaired && result.repairedBuffer && (!savedDoc || req.body?.returnBase64 === "true")
+            ? result.repairedBuffer.toString("base64")
+            : undefined,
         document: savedDoc,
         error: result.error,
       });
@@ -505,13 +559,19 @@ export class PdfController {
       const language = req.body?.language || "eng";
 
       const result = await PdfAdvancedService.ocrPdf(buffer, language);
+      const baseName = originalName.replace(/\.pdf$/i, "");
+      const outFileName = `${baseName}_searchable.pdf`;
+      const cloudAccess = await checkCloudAccessForUser(req.user.id, "POST");
+      const shouldSaveToVault =
+        cloudAccess.allowed &&
+        req.body?.saveToVault !== "false" &&
+        req.body?.saveToVault !== false;
 
       let savedDoc = null;
-      if (req.body?.saveToVault !== "false" && req.body?.saveToVault !== false) {
-        const baseName = originalName.replace(/\.pdf$/i, "");
+      if (shouldSaveToVault) {
         savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.searchablePdfBuffer, {
           title: `${baseName} (Searchable OCR)`,
-          originalName: `${baseName}_searchable.pdf`,
+          originalName: outFileName,
           description: `Searchable PDF generated with OCR (${result.totalWords} words recognized)`,
         });
       }
@@ -521,6 +581,10 @@ export class PdfController {
         pages: result.pages,
         totalWords: result.totalWords,
         scannedPagesCount: result.scannedPagesCount,
+        fileName: outFileName,
+        searchablePdfBase64: !savedDoc || req.body?.returnBase64 === "true"
+          ? result.searchablePdfBuffer.toString("base64")
+          : undefined,
         document: savedDoc,
       });
     } catch (err) {
@@ -1414,6 +1478,7 @@ export class PdfController {
       const files = req.files as { [fieldname: string]: Express.Multer.File[] } | Express.Multer.File[] | undefined;
 
       if (req.body?.documentIdA && req.body?.documentIdB) {
+        await assertCloudAccess(req.user.id, req.method);
         const [docA, docB] = await Promise.all([
           DocumentService.getDocumentBuffer(req.body.documentIdA, req.user.id),
           DocumentService.getDocumentBuffer(req.body.documentIdB, req.user.id),

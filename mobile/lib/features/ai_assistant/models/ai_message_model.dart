@@ -20,6 +20,7 @@ class AiMessageModel {
   final String? executionStage;
   final int? fileSizeBytes;
   final String? fileMimeType;
+  final List<Map<String, dynamic>>? attachedFiles;
   final bool isStreaming;
 
   const AiMessageModel({
@@ -42,6 +43,7 @@ class AiMessageModel {
     this.executionStage,
     this.fileSizeBytes,
     this.fileMimeType,
+    this.attachedFiles,
     this.isStreaming = false,
   });
 
@@ -63,8 +65,11 @@ class AiMessageModel {
     Map<String, dynamic>? toolCall,
     String? convertedFilePath,
     String? executionStage,
+    bool clearConvertedFilePath = false,
+    bool clearExecutionStage = false,
     int? fileSizeBytes,
     String? fileMimeType,
+    List<Map<String, dynamic>>? attachedFiles,
     bool? isStreaming,
   }) {
     return AiMessageModel(
@@ -83,10 +88,15 @@ class AiMessageModel {
       clarificationQuestions: clarificationQuestions ?? this.clarificationQuestions,
       thinking: thinking ?? this.thinking,
       toolCall: toolCall ?? this.toolCall,
-      convertedFilePath: convertedFilePath ?? this.convertedFilePath,
-      executionStage: executionStage ?? this.executionStage,
+      convertedFilePath: clearConvertedFilePath
+          ? null
+          : (convertedFilePath ?? this.convertedFilePath),
+      executionStage: clearExecutionStage
+          ? null
+          : (executionStage ?? this.executionStage),
       fileSizeBytes: fileSizeBytes ?? this.fileSizeBytes,
       fileMimeType: fileMimeType ?? this.fileMimeType,
+      attachedFiles: attachedFiles ?? this.attachedFiles,
       isStreaming: isStreaming ?? this.isStreaming,
     );
   }

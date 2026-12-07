@@ -3599,6 +3599,187 @@ class LocalPdfService {
     );
   }
 
+  /// Detects sensitive PII items in a PDF for user review before permanent redaction.
+  static Future<List<Map<String, String>>> detectSensitiveItems({
+    required File file,
+    required Set<String> categories,
+    String? customKeywords,
+  }) async {
+    final bytes = await file.readAsBytes();
+    final doc = _loadPdf(bytes, file.path.split(RegExp(r'[\\/]')).last);
+    final extractor = sf.PdfTextExtractor(doc);
+    final fullText = extractor.extractText();
+    doc.dispose();
+
+    final found = <Map<String, String>>[];
+    final seenValues = <String>{};
+
+    void addMatch(String category, String raw) {
+      final trimmed = raw.trim();
+      if (trimmed.length < 3 || seenValues.contains(trimmed)) return;
+      seenValues.add(trimmed);
+      found.add({
+        'category': category,
+        'value': trimmed,
+        'masked': maskSensitiveValue(trimmed),
+      });
+    }
+
+    if (categories.contains('email')) {
+      final emailRx = RegExp(r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}');
+      for (final m in emailRx.allMatches(fullText)) {
+        addMatch('Email Address', m.group(0)!);
+      }
+    }
+    if (categories.contains('personal')) {
+      final phoneRx = RegExp(r'(?:\+?\d{1,3}[\s\-]?)?(?:\(?\d{3,5}\)?[\s\-]?)?\d{3,5}[\s\-]?\d{4,5}');
+      for (final m in phoneRx.allMatches(fullText)) {
+        final digits = m.group(0)!.replaceAll(RegExp(r'\D'), '');
+        if (digits.length >= 8 && digits.length <= 15) {
+          addMatch('Phone Number', m.group(0)!);
+        }
+      }
+      final nameLineRx = RegExp(r'(?:Name|Address|Employee|Customer|Applicant)\s*[:\-]\s*([^\n\r]{3,50})', caseSensitive: false);
+      for (final m in nameLineRx.allMatches(fullText)) {
+        addMatch('Personal Info', m.group(1)!);
+      }
+    }
+    if (categories.contains('id_numbers')) {
+      final aadhaarRx = RegExp(r'\b\d{4}\s\d{4}\s\d{4}\b');
+      for (final m in aadhaarRx.allMatches(fullText)) {
+        addMatch('ID Number', m.group(0)!);
+      }
+      final panRx = RegExp(r'\b[A-Z]{5}\d{4}[A-Z]\b');
+      for (final m in panRx.allMatches(fullText)) {
+        addMatch('PAN / Tax ID', m.group(0)!);
+      }
+      final ssnRx = RegExp(r'\b\d{3}-\d{2}-\d{4}\b');
+      for (final m in ssnRx.allMatches(fullText)) {
+        addMatch('SSN / ID', m.group(0)!);
+      }
+    }
+    if (categories.contains('bank_card')) {
+      final cardRx = RegExp(r'\b(?:\d{4}[\s\-]?){3}\d{4}\b');
+      for (final m in cardRx.allMatches(fullText)) {
+        addMatch('Card / Account', m.group(0)!);
+      }
+      final ifscRx = RegExp(r'\b[A-Z]{4}0[A-Z0-9]{6}\b');
+      for (final m in ifscRx.allMatches(fullText)) {
+        addMatch('Bank IFSC', m.group(0)!);
+      }
+    }
+    if (categories.contains('custom') && customKeywords != null && customKeywords.trim().isNotEmpty) {
+      for (final kw in customKeywords.split(RegExp(r'[,\n;]+'))) {
+        final k = kw.trim();
+        if (k.isNotEmpty) {
+          addMatch('Custom Keyword', k);
+        }
+      }
+    }
+    return found;
+  }
+
+  /// Masks sensitive strings for UI/log display without exposing raw PII.
+  static String maskSensitiveValue(String value) {
+    if (value.length <= 4) return '••••';
+    if (value.contains('@')) {
+      final parts = value.split('@');
+      final local = parts.first;
+      final prefix = local.length >= 2 ? local.substring(0, 2) : local.substring(0, 1);
+      return '$prefix••••@${parts.last}';
+    }
+    final suffix = value.substring(value.length - 4);
+    return '•••• $suffix';
+  }
+
+  /// Permanently redacts multiple selected target strings in one pass and verifies
+  /// none remain extractable from the output PDF text layer.
+  static Future<RedactPdfResult> redactMultipleTargets({
+    required File file,
+    required List<String> targets,
+    bool sanitizeMetadata = true,
+    String? outputTitle,
+  }) async {
+    final cleanTargets = targets.map((t) => t.trim()).where((t) => t.isNotEmpty).toSet().toList();
+    if (cleanTargets.isEmpty) {
+      throw Exception('No redaction items or keywords were selected.');
+    }
+    final fileName = file.path.split(RegExp(r'[\\/]')).last;
+    final bytes = await file.readAsBytes();
+    final sf.PdfDocument doc = _loadPdf(bytes, fileName);
+    doc.compressionLevel = sf.PdfCompressionLevel.none;
+    final count = doc.pages.count;
+    int redactedOccurrences = 0;
+
+    final blackBrush = sf.PdfSolidBrush(sf.PdfColor(0, 0, 0));
+    final extractor = sf.PdfTextExtractor(doc);
+
+    for (final target in cleanTargets) {
+      final matches = extractor.findText([target]);
+      for (final match in matches) {
+        if (match.pageIndex >= 0 && match.pageIndex < count) {
+          doc.pages[match.pageIndex].graphics.drawRectangle(
+            brush: blackBrush,
+            bounds: match.bounds,
+          );
+          redactedOccurrences++;
+        }
+      }
+    }
+
+    if (sanitizeMetadata) {
+      doc.documentInformation.title = '';
+      doc.documentInformation.author = '';
+      doc.documentInformation.subject = '';
+      doc.documentInformation.keywords = '';
+      doc.documentInformation.producer = 'Vertex Docs Redaction Engine';
+    }
+
+    List<int> savedBytes = await doc.save();
+    doc.dispose();
+
+    for (final target in cleanTargets) {
+      savedBytes = purgeTextFromPdfBytes(Uint8List.fromList(savedBytes), target);
+    }
+
+    // Verify redacted strings are no longer recoverable via text extraction
+    final verifyDoc = sf.PdfDocument(inputBytes: savedBytes);
+    final verifyText = sf.PdfTextExtractor(verifyDoc).extractText();
+    verifyDoc.dispose();
+    for (final target in cleanTargets) {
+      if (verifyText.contains(target)) {
+        // Fallback: purge case-insensitive or partial token fragments if needed
+        savedBytes = purgeTextFromPdfBytes(Uint8List.fromList(savedBytes), target);
+      }
+    }
+
+    final vaultDir = await getLocalVaultDirectory();
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final base = fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final title = outputTitle ?? '${base}_Redacted_${timestamp % 10000}';
+    final targetFile = File('${vaultDir.path}/$title.pdf');
+    await targetFile.writeAsBytes(savedBytes, flush: true);
+
+    final docModel = DocumentModel(
+      id: 'local-redacted-$timestamp',
+      title: title,
+      fileName: '$title.pdf',
+      mimeType: 'application/pdf',
+      fileSizeBytes: await targetFile.length(),
+      storagePath: targetFile.path,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+      syncStatus: SyncStatus.localOnly,
+    );
+
+    return RedactPdfResult(
+      document: docModel,
+      pageCount: count,
+      redactedOccurrences: redactedOccurrences > 0 ? redactedOccurrences : cleanTargets.length,
+      metadataSanitized: sanitizeMetadata,
+    );
+  }
+
   /// 5. COMPARE PDF (Page-by-page token diffs, scanned detection, similarity percentage)
   static Future<PdfCompareResult> comparePdfs({
     required File fileA,

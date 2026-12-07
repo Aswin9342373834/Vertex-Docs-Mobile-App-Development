@@ -800,7 +800,7 @@ class ExtractionFormatEngine {
 
       final baseName = outputTitle?.trim().isNotEmpty == true
           ? outputTitle!.trim()
-          : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_grayscale';
+          : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(RegExp(r"\.pdf$", caseSensitive: false), "")}_grayscale';
 
       final vaultDir = await LocalPdfService.getLocalVaultDirectory();
       final outFile = File('${vaultDir.path}/$baseName.pdf');

@@ -20,6 +20,16 @@ class AiIntelligenceApiService {
     List<int>? selectedPages,
     String? selectedText,
   })? translateOverride;
+  @visibleForTesting
+  static Future<AiSummaryResult> Function({
+    Uint8List? fileBytes,
+    String? fileName,
+    String? documentId,
+    required SummaryMode mode,
+    String? customInstruction,
+    String? language,
+  })? summarizeOverride;
+
   /// Calls the backend AI PDF Summarizer endpoint.
   static Future<AiSummaryResult> summarize({
     Uint8List? fileBytes,
@@ -27,12 +37,30 @@ class AiIntelligenceApiService {
     String? documentId,
     required SummaryMode mode,
     String? customInstruction,
+    String? language,
+    String? summaryLength,
   }) async {
+    if (summarizeOverride != null) {
+      return summarizeOverride!(
+        fileBytes: fileBytes,
+        fileName: fileName,
+        documentId: documentId,
+        mode: mode,
+        customInstruction: customInstruction,
+        language: language,
+      );
+    }
     final fields = <String, String>{
       'mode': mode.apiValue,
     };
     if (customInstruction != null && customInstruction.trim().isNotEmpty) {
       fields['customInstruction'] = customInstruction.trim();
+    }
+    if (language != null && language.trim().isNotEmpty) {
+      fields['language'] = language.trim();
+    }
+    if (summaryLength != null && summaryLength.trim().isNotEmpty) {
+      fields['summaryLength'] = summaryLength.trim();
     }
     if (documentId != null) {
       fields['documentId'] = documentId;

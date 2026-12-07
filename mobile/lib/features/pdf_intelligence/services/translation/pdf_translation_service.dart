@@ -102,7 +102,8 @@ class PdfTranslationService {
     if (hybridMode == HybridTranslationMode.online) {
       emit(TranslationProgressStage.translatingContent,
           'Translating via ${cloudProvider.displayName}...');
-      translationResult = await cloudProvider.translate(
+      translationResult = await _translateWithChunking(
+        provider: cloudProvider,
         fileBytes: fileBytes,
         fileName: fileName,
         documentId: documentId,
@@ -113,6 +114,10 @@ class PdfTranslationService {
         mode: effectiveMode,
         selectedPages: selectedPages,
         selectedText: effectiveSelectedText,
+        onChunkProgress: (idx, total) => emit(
+          TranslationProgressStage.translatingContent,
+          'Translating chunk $idx of $total via ${cloudProvider.displayName}...',
+        ),
       );
     } else if (hybridMode == HybridTranslationMode.offline) {
       if (!offlineProvider.supportsLanguagePair(detectedSource, targetLanguage)) {
@@ -155,7 +160,8 @@ class PdfTranslationService {
         try {
           emit(TranslationProgressStage.translatingContent,
               'Translating via ${cloudProvider.displayName}...');
-          translationResult = await cloudProvider.translate(
+          translationResult = await _translateWithChunking(
+            provider: cloudProvider,
             fileBytes: fileBytes,
             fileName: fileName,
             documentId: documentId,
@@ -166,6 +172,10 @@ class PdfTranslationService {
             mode: effectiveMode,
             selectedPages: selectedPages,
             selectedText: effectiveSelectedText,
+            onChunkProgress: (idx, total) => emit(
+              TranslationProgressStage.translatingContent,
+              'Translating chunk $idx of $total via ${cloudProvider.displayName}...',
+            ),
           );
           cloudError = null;
         } catch (e) {
@@ -243,5 +253,98 @@ class PdfTranslationService {
       outputDocument: docModel,
       usedOcr: usedOcr,
     );
+  }
+
+  /// Splits large extracted text into <=3500-char page/paragraph chunks and translates sequentially,
+  /// preserving document structure and page order.
+  Future<PdfTranslationResult> _translateWithChunking({
+    required PdfTranslationProvider provider,
+    Uint8List? fileBytes,
+    required String fileName,
+    String? documentId,
+    required String extractedText,
+    required List<int> pageReferences,
+    required SupportedLanguage sourceLanguage,
+    required SupportedLanguage targetLanguage,
+    required TranslationMode mode,
+    List<int>? selectedPages,
+    String? selectedText,
+    void Function(int index, int total)? onChunkProgress,
+  }) async {
+    final textToTranslate = (selectedText != null && selectedText.trim().isNotEmpty)
+        ? selectedText.trim()
+        : extractedText.trim();
+
+    if (textToTranslate.length <= 3500) {
+      return provider.translate(
+        fileBytes: fileBytes,
+        fileName: fileName,
+        documentId: documentId,
+        extractedText: extractedText,
+        pageReferences: pageReferences,
+        sourceLanguage: sourceLanguage,
+        targetLanguage: targetLanguage,
+        mode: mode,
+        selectedPages: selectedPages,
+        selectedText: selectedText,
+      );
+    }
+
+    final chunks = splitTextIntoChunks(textToTranslate, maxChunkLength: 3500);
+    final translatedParts = <String>[];
+    PdfTranslationResult? firstResult;
+
+    for (int i = 0; i < chunks.length; i++) {
+      onChunkProgress?.call(i + 1, chunks.length);
+      final res = await provider.translate(
+        fileBytes: null,
+        fileName: fileName,
+        documentId: documentId,
+        extractedText: chunks[i],
+        pageReferences: pageReferences,
+        sourceLanguage: sourceLanguage,
+        targetLanguage: targetLanguage,
+        mode: TranslationMode.selectedText,
+        selectedText: chunks[i],
+      );
+      firstResult ??= res;
+      translatedParts.add(res.translatedText.trim());
+    }
+
+    return firstResult!.copyWith(
+      translatedText: translatedParts.join('\n\n'),
+      pageReferences: pageReferences,
+      mode: mode,
+    );
+  }
+
+  /// Splits text into chunks at paragraph/newline boundaries without exceeding [maxChunkLength].
+  static List<String> splitTextIntoChunks(String text, {int maxChunkLength = 3500}) {
+    if (text.length <= maxChunkLength) return [text];
+    final paragraphs = text.split(RegExp(r'\n{2,}'));
+    final chunks = <String>[];
+    final current = StringBuffer();
+
+    for (final para in paragraphs) {
+      final p = para.trim();
+      if (p.isEmpty) continue;
+      if (current.length + p.length + 2 > maxChunkLength && current.isNotEmpty) {
+        chunks.add(current.toString().trim());
+        current.clear();
+      }
+      if (p.length > maxChunkLength) {
+        for (int start = 0; start < p.length; start += maxChunkLength) {
+          final end = (start + maxChunkLength < p.length) ? start + maxChunkLength : p.length;
+          chunks.add(p.substring(start, end));
+        }
+      } else {
+        if (current.isNotEmpty) current.write('\n\n');
+        current.write(p);
+      }
+    }
+    if (current.isNotEmpty) {
+      chunks.add(current.toString().trim());
+    }
+    return chunks.isEmpty ? [text] : chunks;
   }
 }

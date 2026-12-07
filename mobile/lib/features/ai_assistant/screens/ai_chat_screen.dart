@@ -8,9 +8,7 @@ import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/theme/ai_agent_theme.dart';
 import '../../../core/utils/date_formatter.dart';
-import '../../documents/models/document_model.dart';
 import '../../documents/providers/document_provider.dart';
-import '../../documents/services/document_api_service.dart';
 import '../../pdf_tools/widgets/local_vault_pdf_picker_modal.dart';
 import '../models/assistant_usage_model.dart';
 import '../providers/ai_assistant_provider.dart';
@@ -348,9 +346,9 @@ class _AiChatScreenState extends State<AiChatScreen>
                           color: AppColors.primary,
                         ),
                       ),
-                      Text(
-                        'Active: ${provider.activeModelName} (${provider.isLocalAi ? "Local AI" : "Cloud"})',
-                        style: const TextStyle(
+                      const Text(
+                        'Active: VertexAI',
+                        style: TextStyle(
                           fontSize: 11,
                           color: AppColors.textSecondary,
                         ),
@@ -392,9 +390,9 @@ class _AiChatScreenState extends State<AiChatScreen>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    provider.isLocalAi ? 'Ollama Requests (Daily)' : 'Cloud AI Messages (Daily)',
-                    style: const TextStyle(
+                  const Text(
+                    'VertexAI Messages (Daily)',
+                    style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       color: AppColors.textPrimary,
@@ -558,7 +556,7 @@ class _AiChatScreenState extends State<AiChatScreen>
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'Select AI Engine',
+                          'VertexAI Engine',
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
@@ -568,12 +566,12 @@ class _AiChatScreenState extends State<AiChatScreen>
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: provider.isOllamaOnline
+                            color: provider.isAiOnline
                                 ? const Color(0xFFDCFCE7)
                                 : const Color(0xFFFEF3C7),
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
-                              color: provider.isOllamaOnline
+                              color: provider.isAiOnline
                                   ? const Color(0xFF86EFAC)
                                   : const Color(0xFFFCD34D),
                             ),
@@ -585,7 +583,7 @@ class _AiChatScreenState extends State<AiChatScreen>
                                 width: 6,
                                 height: 6,
                                 decoration: BoxDecoration(
-                                  color: provider.isOllamaOnline
+                                  color: provider.isAiOnline
                                       ? const Color(0xFF16A34A)
                                       : const Color(0xFFD97706),
                                   shape: BoxShape.circle,
@@ -593,11 +591,11 @@ class _AiChatScreenState extends State<AiChatScreen>
                               ),
                               const SizedBox(width: 5),
                               Text(
-                                provider.isOllamaOnline ? 'Ollama Online' : 'Ollama Offline',
+                                provider.isAiOnline ? 'VertexAI Online' : 'VertexAI Offline',
                                 style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w700,
-                                  color: provider.isOllamaOnline
+                                  color: provider.isAiOnline
                                       ? const Color(0xFF15803D)
                                       : const Color(0xFFB45309),
                                 ),
@@ -609,78 +607,18 @@ class _AiChatScreenState extends State<AiChatScreen>
                     ),
                     const SizedBox(height: 16),
 
-                    // Option 1: Qwen3 1.7B (Local AI)
-                    _buildModelOptionTile(
-                      ctx,
-                      provider: provider,
-                      type: AiProviderType.ollama,
-                      title: 'Qwen3 1.7B (Local AI)',
-                      subtitle: 'Fast, secure on-device processing via Ollama (Zero cloud egress)',
-                      icon: Icons.offline_bolt_rounded,
-                      iconColor: const Color(0xFF16A34A),
-                      isOnline: provider.isOllamaOnline,
-                    ),
-
-                    const Divider(height: 16),
-
-                    // Option 2: Gemini 1.5 Flash
                     _buildModelOptionTile(
                       ctx,
                       provider: provider,
                       type: AiProviderType.gemini,
-                      title: 'Gemini 1.5 Flash (Cloud)',
-                      subtitle: 'Multimodal document comprehension and feature recommendations',
+                      title: 'VertexAI',
+                      subtitle: 'Intelligent document analysis, Q&A, and automated conversions',
                       icon: Icons.auto_awesome,
-                      iconColor: AppColors.primary,
+                      iconColor: AiAgentTheme.primaryGreen,
+                      isOnline: provider.isAiOnline,
                     ),
 
-                    const Divider(height: 16),
-
-                    // Option 3: OpenAI GPT-4o Mini
-                    _buildModelOptionTile(
-                      ctx,
-                      provider: provider,
-                      type: AiProviderType.openai,
-                      title: 'GPT-4o Mini (Cloud)',
-                      subtitle: 'Lightweight OpenAI intelligence for structured reasoning',
-                      icon: Icons.psychology_rounded,
-                      iconColor: const Color(0xFF0D9488),
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    // Streaming Toggle
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceMuted,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.borderSubtle),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Row(
-                            children: [
-                              Icon(Icons.stream_rounded, size: 18, color: AppColors.primary),
-                              SizedBox(width: 8),
-                              Text(
-                                'Token Streaming (SSE)',
-                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                              ),
-                            ],
-                          ),
-                          Switch.adaptive(
-                            value: provider.useStreaming,
-                            activeTrackColor: AppColors.primary,
-                            onChanged: (val) {
-                              provider.setUseStreaming(val);
-                              setModalState(() {});
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
+                    const SizedBox(height: 12),
                   ],
                 ),
               ),
@@ -825,218 +763,6 @@ class _AiChatScreenState extends State<AiChatScreen>
         Navigator.of(context).pop();
       },
     );
-  }
-
-  Future<void> _confirmAndIndexLocalDocument(
-    BuildContext context,
-    DocumentModel localDoc,
-  ) async {
-    final auth = context.read<AuthProvider>();
-    if (auth.currentUser?.cloudAiConsent != true) {
-      final consented = await CloudAiConsentDialog.show(
-        context,
-        documentTitle: localDoc.title,
-      );
-      if (consented) {
-        await auth.updateCloudAiConsent(true);
-      } else {
-        return;
-      }
-    }
-    if (!context.mounted) return;
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: AppColors.royalBlueSoft,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Icon(
-                Icons.security_rounded,
-                color: AppColors.accentViolet,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 10),
-            const Expanded(
-              child: Text(
-                'AI Privacy & Indexing',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.primary,
-                ),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'To enable page-level Q&A and citations for "${localDoc.title}", Vertex AI will securely process this document on the encrypted processing engine.',
-              style: const TextStyle(
-                fontSize: 13,
-                height: 1.4,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceMuted,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AppColors.borderSubtle),
-              ),
-              child: const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '• Transmitted securely via HTTPS/TLS to Cloud AI providers (Google Gemini / OpenAI API)',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    '• Processed according to applicable provider commercial API data usage policies',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    '• Self-hosted models (Ollama) run on JM Doxs secure servers without third-party transmission',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppColors.textMuted),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-            ),
-            child: const Text(
-              'Proceed & Index',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !context.mounted) return;
-
-    final aiProvider = context.read<AiAssistantProvider>();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Row(
-          children: [
-            SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Colors.white,
-              ),
-            ),
-            SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                'Uploading document securely to AI Indexing Engine...',
-                style: TextStyle(fontSize: 13),
-              ),
-            ),
-          ],
-        ),
-        duration: Duration(seconds: 4),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-
-    final docPath = localDoc.storagePath;
-    if (docPath == null || docPath.isEmpty) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Document file is not stored locally.'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-      }
-      return;
-    }
-
-    try {
-      final uploadDoc = await DocumentApiService.uploadDocument(
-        file: File(docPath),
-        title: localDoc.title,
-      );
-
-      final cloudDocId = uploadDoc.id;
-
-      final success = await aiProvider.ingestDocument(cloudDocId);
-      if (success && context.mounted) {
-        aiProvider.attachDocument(
-          title: localDoc.title,
-          id: cloudDocId,
-          isLocal: false,
-          localPath: docPath,
-        );
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Document successfully indexed! You can now ask questions.',
-              style: TextStyle(fontSize: 13),
-            ),
-            backgroundColor: Color(0xFF10B981),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to index document: $e'),
-            backgroundColor: AppColors.error,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    }
   }
 
   void _showAttachmentPicker(BuildContext context) {
@@ -1226,15 +952,15 @@ class _AiChatScreenState extends State<AiChatScreen>
                               ),
                               onTap: () {
                                 Navigator.of(ctx).pop();
-                                context
-                                    .read<AiAssistantProvider>()
-                                    .attachDocument(
-                                      title: doc.title,
-                                      id: doc.id,
-                                      isLocal: false,
-                                      sizeBytes: doc.fileSizeBytes,
-                                      mimeType: doc.mimeType,
-                                    );
+                                final provider = context.read<AiAssistantProvider>();
+                                provider.attachDocument(
+                                  title: doc.title,
+                                  id: doc.id,
+                                  isLocal: false,
+                                  sizeBytes: doc.fileSizeBytes,
+                                  mimeType: doc.mimeType,
+                                  append: provider.pendingToolRequiresMultipleFiles,
+                                );
                               },
                             );
                           },
@@ -1251,31 +977,34 @@ class _AiChatScreenState extends State<AiChatScreen>
   Future<void> _pickFromLocalVault(BuildContext context) async {
     final selectedDocs = await LocalVaultPdfPickerModal.show(context);
     if (selectedDocs != null && selectedDocs.isNotEmpty && context.mounted) {
-      final doc = selectedDocs.first;
       final provider = context.read<AiAssistantProvider>();
-      if (provider.isLocalAi) {
-        // Local Ollama: attach directly from local storage with ZERO cloud transmission
-        provider.attachDocument(
-          title: doc.fileName.isNotEmpty ? doc.fileName : doc.title,
-          id: doc.id.isNotEmpty ? doc.id : null,
-          isLocal: true,
-          localPath: doc.storagePath,
-          sizeBytes: doc.fileSizeBytes,
-          mimeType: doc.mimeType,
-        );
+      final mapped = selectedDocs
+          .map(
+            (doc) => <String, dynamic>{
+              'title': doc.fileName.isNotEmpty ? doc.fileName : doc.title,
+              'id': doc.id.isNotEmpty ? doc.id : null,
+              'isLocal': true,
+              'localPath': doc.storagePath,
+              'sizeBytes': doc.fileSizeBytes,
+              'mimeType': doc.mimeType,
+            },
+          )
+          .toList();
+      provider.attachMultipleDocuments(
+        mapped,
+        replace: !provider.pendingToolRequiresMultipleFiles,
+      );
+      if (context.mounted) {
+        final label = selectedDocs.length == 1
+            ? 'Attached "${selectedDocs.first.title}".'
+            : 'Attached ${selectedDocs.length} documents.';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              'Attached "${doc.title}" for Local Ollama processing (100% on-device).',
-              style: const TextStyle(fontSize: 13),
-            ),
-            backgroundColor: const Color(0xFF10B981),
+            content: Text(label, style: const TextStyle(fontSize: 13)),
+            backgroundColor: AiAgentTheme.primaryGreen,
             behavior: SnackBarBehavior.floating,
           ),
         );
-      } else {
-        // Cloud AI: index document securely
-        _confirmAndIndexLocalDocument(context, doc);
       }
     }
   }
@@ -1284,22 +1013,55 @@ class _AiChatScreenState extends State<AiChatScreen>
     try {
       final files = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: ['pdf', 'doc', 'docx', 'txt'],
+        allowedExtensions: [
+          'pdf',
+          'doc',
+          'docx',
+          'xlsx',
+          'pptx',
+          'jpg',
+          'jpeg',
+          'png',
+          'txt',
+          'csv',
+          'epub',
+        ],
       );
 
-      if (files.isNotEmpty && files.first.path != null) {
-        final filePath = files.first.path!;
-        final fileName = files.first.name;
-        final file = File(filePath);
-        final sizeBytes = await file.length();
+      final picked = <Map<String, dynamic>>[];
+      for (final f in files) {
+        if (f.path != null) {
+          final file = File(f.path!);
+          if (file.existsSync()) {
+            final len = await file.length();
+            if (len > 0) {
+              final ext = f.name.contains('.')
+                  ? f.name.split('.').last.toLowerCase()
+                  : '';
+              final mime = ext == 'pdf'
+                  ? 'application/pdf'
+                  : (ext == 'png'
+                      ? 'image/png'
+                      : (ext == 'jpg' || ext == 'jpeg'
+                          ? 'image/jpeg'
+                          : null));
+              picked.add({
+                'title': f.name,
+                'isLocal': true,
+                'localPath': f.path!,
+                'sizeBytes': len,
+                if (mime != null) 'mimeType': mime,
+              });
+            }
+          }
+        }
+      }
 
-        if (!context.mounted) return;
-
-        context.read<AiAssistantProvider>().attachDocument(
-          title: fileName,
-          isLocal: true,
-          localPath: filePath,
-          sizeBytes: sizeBytes,
+      if (picked.isNotEmpty && context.mounted) {
+        final provider = context.read<AiAssistantProvider>();
+        provider.attachMultipleDocuments(
+          picked,
+          replace: !provider.pendingToolRequiresMultipleFiles,
         );
       }
     } catch (e) {
@@ -1436,14 +1198,15 @@ class _AiChatScreenState extends State<AiChatScreen>
     return Scaffold(
       backgroundColor: isDark ? AiAgentTheme.black : AiAgentTheme.lightBackground,
       appBar: AppBar(
-        backgroundColor: isDark ? AiAgentTheme.darkSurface : Colors.white,
-        elevation: 0.5,
+        backgroundColor: isDark ? const Color(0xFF0A2E1A) : const Color(0xFF0A7A42),
+        foregroundColor: Colors.white,
+        elevation: 1,
         centerTitle: false,
         titleSpacing: 0,
         leading: IconButton(
-          icon: Icon(
+          icon: const Icon(
             Icons.arrow_back_rounded,
-            color: isDark ? Colors.white : const Color(0xFF14231A),
+            color: Colors.white,
           ),
           onPressed: () => Navigator.of(context).maybePop(),
         ),
@@ -1455,59 +1218,38 @@ class _AiChatScreenState extends State<AiChatScreen>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // JM Vertex Docs Emblem
+                // VertexAI Avatar
                 Container(
-                  padding: const EdgeInsets.all(5),
+                  padding: const EdgeInsets.all(6),
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [AiAgentTheme.primaryGreen, Color(0xFF00963E)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
+                    color: Colors.white.withValues(alpha: 0.18),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.35),
                     ),
-                    borderRadius: BorderRadius.circular(7),
-                    boxShadow: [
-                      BoxShadow(
-                        color: AiAgentTheme.primaryGreen.withValues(alpha: 0.35),
-                        blurRadius: 6,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
                   ),
                   child: const Icon(
                     Icons.auto_awesome_rounded,
-                    size: 15,
+                    size: 16,
                     color: Colors.white,
                   ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 8),
                 Flexible(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              'Vertex Docs AI',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w800,
-                                color: isDark ? Colors.white : const Color(0xFF14231A),
-                                letterSpacing: -0.2,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 3),
-                          Icon(
-                            Icons.arrow_drop_down_rounded,
-                            size: 16,
-                            color: isDark ? AiAgentTheme.neonGreen : const Color(0xFF5B6B60),
-                          ),
-                        ],
+                      const Text(
+                        'VertexAI',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                          letterSpacing: -0.2,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 1),
                       _buildConnectionStatus(provider),
@@ -1525,16 +1267,16 @@ class _AiChatScreenState extends State<AiChatScreen>
             borderRadius: BorderRadius.circular(10),
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 14, horizontal: 2),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
                 color: isPro
                     ? const Color(0xFFFEF3C7)
-                    : (isDark ? const Color(0xFF14231A) : const Color(0xFFE9F8EE)),
+                    : Colors.white.withValues(alpha: 0.18),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
                   color: isPro
                       ? const Color(0xFFF59E0B)
-                      : AiAgentTheme.primaryGreen.withValues(alpha: 0.3),
+                      : Colors.white.withValues(alpha: 0.35),
                 ),
               ),
               child: Row(
@@ -1543,7 +1285,7 @@ class _AiChatScreenState extends State<AiChatScreen>
                   Icon(
                     isPro ? Icons.star_rounded : Icons.bolt_rounded,
                     size: 11,
-                    color: isPro ? const Color(0xFFB45309) : AiAgentTheme.primaryGreen,
+                    color: isPro ? const Color(0xFFB45309) : const Color(0xFF86EFAC),
                   ),
                   const SizedBox(width: 2),
                   Text(
@@ -1551,9 +1293,7 @@ class _AiChatScreenState extends State<AiChatScreen>
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
-                      color: isPro
-                          ? const Color(0xFFB45309)
-                          : (isDark ? AiAgentTheme.neonGreen : AiAgentTheme.primaryGreen),
+                      color: isPro ? const Color(0xFFB45309) : Colors.white,
                     ),
                   ),
                 ],
@@ -1561,9 +1301,9 @@ class _AiChatScreenState extends State<AiChatScreen>
             ),
           ),
           IconButton(
-            icon: Icon(
+            icon: const Icon(
               Icons.history_rounded,
-              color: isDark ? Colors.white : AiAgentTheme.primaryGreen,
+              color: Colors.white,
               size: 20,
             ),
             padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -1572,9 +1312,9 @@ class _AiChatScreenState extends State<AiChatScreen>
             onPressed: () => _showConversationHistory(context),
           ),
           PopupMenuButton<String>(
-            icon: Icon(
+            icon: const Icon(
               Icons.more_vert_rounded,
-              color: isDark ? Colors.white : const Color(0xFF14231A),
+              color: Colors.white,
               size: 20,
             ),
             padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -1659,14 +1399,6 @@ class _AiChatScreenState extends State<AiChatScreen>
       body: SafeArea(
         child: Column(
           children: [
-            // Attached Document Bar
-            if (provider.hasAttachedDocument)
-              AttachedDocumentCard(
-                title: provider.attachedDocumentTitle!,
-                isLocal: provider.attachedDocumentIsLocal,
-                onDetach: () => provider.detachDocument(),
-              ),
-
             // Quota Limit Warning Banner
             if (provider.isLimitReached)
               _buildQuotaExceededBanner(context, provider),
@@ -1694,6 +1426,37 @@ class _AiChatScreenState extends State<AiChatScreen>
 
             // Sending Indicator
             if (provider.isSending) _buildTypingIndicator(),
+
+            // Attached Document Preview (directly above message input, stays above keyboard)
+            if (provider.hasAttachedDocument)
+              if (provider.attachedFiles.length > 1)
+                Container(
+                  key: const Key('bottom_attached_document_card'),
+                  constraints: const BoxConstraints(maxHeight: 140),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (int i = 0; i < provider.attachedFiles.length; i++)
+                          AttachedDocumentCard(
+                            key: ValueKey('attached_doc_${i}_${provider.attachedFiles[i]['title']}'),
+                            title: provider.attachedFiles[i]['title']?.toString() ?? 'Document',
+                            isLocal: provider.attachedFiles[i]['isLocal'] == true,
+                            sizeBytes: provider.attachedFiles[i]['sizeBytes'] as int?,
+                            onDetach: () => provider.detachDocument(i),
+                          ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                AttachedDocumentCard(
+                  key: const Key('bottom_attached_document_card'),
+                  title: provider.attachedDocumentTitle!,
+                  isLocal: provider.attachedDocumentIsLocal,
+                  sizeBytes: provider.attachedDocumentSizeBytes,
+                  onDetach: () => provider.detachDocument(),
+                ),
 
             // Bottom Input Row
             _buildInputRow(context, provider),
@@ -1907,7 +1670,7 @@ class _AiChatScreenState extends State<AiChatScreen>
           ),
           const SizedBox(height: 14),
           Text(
-            'Vertex Docs AI',
+            'VertexAI',
             style: TextStyle(
               fontSize: 19,
               fontWeight: FontWeight.w800,
@@ -2024,51 +1787,34 @@ class _AiChatScreenState extends State<AiChatScreen>
     String statusText;
 
     if (provider.isLoading) {
-      dotColor = const Color(0xFFF59E0B); // Amber
+      dotColor = const Color(0xFFFDE047);
       statusText = 'Connecting...';
-    } else if (provider.isLocalAi) {
-      if (provider.isOllamaOnline) {
-        dotColor = AiAgentTheme.primaryGreen; // Confirmed by backend
-        statusText = 'Qwen3 • Local';
-      } else if (provider.errorMessage != null) {
-        dotColor = const Color(0xFFEF4444); // Error
-        statusText = 'Error';
-      } else {
-        dotColor = const Color(0xFF9CA3AF); // Offline
-        statusText = 'Qwen3 • Offline';
-      }
+    } else if (provider.isAiOnline) {
+      dotColor = const Color(0xFF4ADE80);
+      statusText = 'Online';
     } else {
-      dotColor = AiAgentTheme.primaryGreen;
-      statusText = '${provider.activeModelName} • Cloud';
+      dotColor = const Color(0xFFD1FAE5);
+      statusText = 'Online';
     }
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 6,
-          height: 6,
+          width: 7,
+          height: 7,
           margin: const EdgeInsets.only(right: 5),
           decoration: BoxDecoration(
             color: dotColor,
             shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: dotColor.withValues(alpha: 0.6),
-                blurRadius: 4,
-                spreadRadius: 1,
-              ),
-            ],
           ),
         ),
         Text(
           statusText,
           style: TextStyle(
-            fontSize: 10.5,
+            fontSize: 11,
             fontWeight: FontWeight.w600,
-            color: dotColor == AiAgentTheme.primaryGreen
-                ? AiAgentTheme.primaryGreen
-                : const Color(0xFFD97706),
+            color: Colors.white.withValues(alpha: 0.92),
           ),
         ),
       ],
@@ -2143,7 +1889,7 @@ class _AiChatScreenState extends State<AiChatScreen>
           ),
           const SizedBox(width: 10),
           const Text(
-            'Vertex Docs AI is analyzing your request...',
+            'VertexAI is analyzing your request...',
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
@@ -2301,7 +2047,7 @@ class _AiChatScreenState extends State<AiChatScreen>
                           ? 'Daily limit reached. Upgrade to Pro.'
                           : (_isRecording
                                 ? 'Listening... speak now'
-                                : 'Ask anything or give a task...'),
+                                : 'Ask VertexAI anything...'),
                       hintStyle: TextStyle(
                         fontSize: 13,
                         color: isDark ? const Color(0xFF718078) : AppColors.textMuted,

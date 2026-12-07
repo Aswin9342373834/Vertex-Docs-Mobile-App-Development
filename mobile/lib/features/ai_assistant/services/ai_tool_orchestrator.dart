@@ -1,15 +1,31 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Offset;
+import 'package:http/http.dart' as http;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import '../../../core/network/api_client.dart';
 import '../../../core/storage/local_storage_service.dart';
+import '../../../core/utils/docx_builder.dart';
 import '../../../core/utils/file_utils.dart';
+import '../../../core/utils/page_range_parser.dart';
+import '../../pdf_intelligence/models/ai_summary_model.dart';
+import '../../pdf_intelligence/models/ocr_models.dart';
 import '../../pdf_intelligence/models/pdf_translation_model.dart';
+import '../../pdf_intelligence/services/ai_intelligence_api_service.dart';
+import '../../pdf_intelligence/services/intelligent_ocr_engine.dart';
 import '../../pdf_intelligence/services/local_pdf_intelligence_service.dart';
+import '../../pdf_intelligence/services/translation/pdf_translation_service.dart';
+import '../../pdf_tools/models/compress_pdf_config.dart';
+import '../../pdf_tools/services/advanced_split_mix_engine.dart';
+import '../../pdf_tools/services/compress_pdf_engine.dart';
 import '../../pdf_tools/services/document_conversion_engine.dart';
 import '../../pdf_tools/services/extraction_format_engine.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
+import '../../pdf_tools/services/metadata_structure_engine.dart';
 import '../../pdf_tools/services/page_layout_engine.dart';
 import '../../pdf_tools/services/pdf_conversion_api_service.dart';
 
@@ -26,6 +42,15 @@ class ToolExecutionResult {
   final String? outputMimeType;
   final String completionMessage;
   final String? errorMessage;
+  final bool targetMet;
+  final String? targetExplanation;
+  final int? requestedTargetSizeBytes;
+  final List<Map<String, dynamic>>? generatedFiles;
+  final String? textContent;
+  final String? detectedSourceLanguage;
+  final List<Map<String, dynamic>>? stepResults;
+  final String? zipFilePath;
+  final Map<String, dynamic>? extraData;
 
   const ToolExecutionResult({
     required this.success,
@@ -39,6 +64,15 @@ class ToolExecutionResult {
     this.outputMimeType,
     required this.completionMessage,
     this.errorMessage,
+    this.targetMet = true,
+    this.targetExplanation,
+    this.requestedTargetSizeBytes,
+    this.generatedFiles,
+    this.textContent,
+    this.detectedSourceLanguage,
+    this.stepResults,
+    this.zipFilePath,
+    this.extraData,
   });
 
   factory ToolExecutionResult.failure({
@@ -90,7 +124,7 @@ class AiToolOrchestrator {
     final lower = prompt.toLowerCase().trim();
 
     // Guard: Informational, definitional, and 'how-to' questions must be answered
-    // conversationally by the LLM (Qwen3), rather than intercepted as execution commands.
+    // conversationally by VertexAI (Gemini), rather than intercepted as execution commands.
     final isExploratoryOrExplanation = lower.startsWith('explain') ||
         lower.startsWith('what is') ||
         lower.startsWith('what are') ||
@@ -311,11 +345,28 @@ class AiToolOrchestrator {
         lower.contains('reduce size') ||
         lower.contains('make smaller') ||
         lower.contains('shrink')) {
-      return const DiscoveredToolIntent(
+      String level = 'medium';
+      if (lower.contains('high') || lower.contains('maximum') || lower.contains('extreme')) {
+        level = 'high';
+      } else if (lower.contains('low') || lower.contains('light')) {
+        level = 'low';
+      }
+      final compressParams = <String, dynamic>{'level': level};
+      final sizeMatch = RegExp(r'(\d+(?:\.\d+)?)\s*(kb|mb)\b').firstMatch(lower);
+      if (sizeMatch != null) {
+        final numVal = double.tryParse(sizeMatch.group(1) ?? '');
+        final unit = sizeMatch.group(2);
+        if (numVal != null && numVal > 0) {
+          final bytes = (numVal * (unit == 'mb' ? 1024 * 1024 : 1024)).round();
+          compressParams['prefillTargetSizeBytes'] = bytes;
+        }
+      }
+      return DiscoveredToolIntent(
         toolId: 'pdf_compress',
         toolName: 'Compress PDF',
         label: 'Compress PDF Document',
         category: 'optimize',
+        params: compressParams,
         targetFormat: 'pdf',
         acknowledgment: "I'll compress your PDF document to significantly reduce its size.",
       );
@@ -343,9 +394,64 @@ class AiToolOrchestrator {
       );
     }
 
+    if (lower.contains('repair') ||
+        lower.contains('fix pdf') ||
+        lower.contains('fix this pdf') ||
+        lower.contains('corrupt') ||
+        lower.contains('damaged') ||
+        lower.contains('recover pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_repair',
+        toolName: 'Repair PDF',
+        label: 'Repair Corrupted PDF',
+        category: 'optimize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Inspecting your PDF structure and opening Repair PDF options.',
+      );
+    }
+
     // -------------------------------------------------------------------------
-    // 4. ORGANIZE PDF
+    // 4. ORGANIZE PDF & ADVANCED SPLIT / MIX
     // -------------------------------------------------------------------------
+    if (lower.contains('remove page') ||
+        lower.contains('delete page') ||
+        lower.contains('drop page') ||
+        lower.contains('remove_pages')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_remove_pages',
+        toolName: 'Remove Pages',
+        label: 'Remove Selected Pages from PDF',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Opening Remove Pages so you can select which pages to remove.',
+      );
+    }
+
+    if (lower.contains('extract page') ||
+        lower.contains('pull page') ||
+        lower.contains('extract_pages')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_extract_pages',
+        toolName: 'Extract Pages',
+        label: 'Extract Selected Pages into New PDF',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Opening Extract Pages so you can preview and select pages to extract.',
+      );
+    }
+    if ((lower.contains('alternate') && lower.contains('mix')) ||
+        lower.contains('interleave') ||
+        lower.contains('alternate_mix')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_alternate_mix',
+        toolName: 'Alternate & Mix',
+        label: 'Alternate & Mix PDFs',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Configure the file order and alternating page sequence for your PDFs.',
+      );
+    }
+
     if (lower.contains('merge') ||
         lower.contains('combine') ||
         lower.contains('join pdf')) {
@@ -359,14 +465,87 @@ class AiToolOrchestrator {
       );
     }
 
+    if (lower.contains('split by size') ||
+        lower.contains('split pdf by size') ||
+        lower.contains('divide by size') ||
+        lower.contains('chunk by size')) {
+      final params = <String, dynamic>{};
+      final sizeMatch = RegExp(r'(\d+(?:\.\d+)?)\s*(kb|mb)\b').firstMatch(lower);
+      if (sizeMatch != null) {
+        final numVal = double.tryParse(sizeMatch.group(1) ?? '');
+        final unit = sizeMatch.group(2);
+        if (numVal != null && numVal > 0) {
+          params['prefillTargetSizeBytes'] =
+              (numVal * (unit == 'mb' ? 1024 * 1024 : 1024)).round();
+        }
+      }
+      return DiscoveredToolIntent(
+        toolId: 'pdf_split_by_size',
+        toolName: 'Split by Size',
+        label: 'Split PDF by Target Size',
+        category: 'organize',
+        params: params,
+        targetFormat: 'pdf',
+        acknowledgment: 'Choose the maximum target size (KB/MB) for each split PDF part.',
+      );
+    }
+
+    if (lower.contains('split by text') ||
+        lower.contains('split by keyword') ||
+        lower.contains('split on text') ||
+        lower.contains('split by phrase')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_split_by_text',
+        toolName: 'Split by Text',
+        label: 'Split PDF by Text Keyword',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Enter the keyword or text phrase to detect split boundaries.',
+      );
+    }
+
+    if (lower.contains('split in half') ||
+        lower.contains('split pdf in half') ||
+        lower.contains('divide in half') ||
+        lower.contains('two halves')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_split_in_half',
+        toolName: 'Split in Half',
+        label: 'Split PDF in Half',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Review the page count and confirm splitting the PDF into two halves.',
+      );
+    }
+
+    if (lower.contains('split by bookmark') ||
+        lower.contains('split bookmark') ||
+        lower.contains('split by outline') ||
+        lower.contains('split by chapter')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_split_by_bookmarks',
+        toolName: 'Split by Bookmarks',
+        label: 'Split PDF by Bookmarks',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Select the bookmarks or outline level to split your PDF.',
+      );
+    }
+
     if (lower.contains('split') ||
         lower.contains('separate pages') ||
         lower.contains('divide pdf')) {
-      return const DiscoveredToolIntent(
+      final splitParams = <String, dynamic>{};
+      final rangeMatch = RegExp(r'(?:pages?\s*)?(\d+(?:\s*-\s*\d+)?(?:\s*,\s*\d+(?:\s*-\s*\d+)?)*)').firstMatch(lower);
+      if (rangeMatch != null && rangeMatch.group(1) != null) {
+        splitParams['prefillRange'] = rangeMatch.group(1)!.replaceAll(' ', '');
+      }
+      return DiscoveredToolIntent(
         toolId: 'pdf_split',
         toolName: 'Split PDF',
         label: 'Split PDF by Pages or Ranges',
         category: 'organize',
+        params: splitParams,
         targetFormat: 'pdf',
         acknowledgment: "I'll split your PDF into separate documents.",
       );
@@ -374,14 +553,19 @@ class AiToolOrchestrator {
 
     if (lower.contains('rotate') ||
         lower.contains('turn 90') ||
-        lower.contains('turn 180')) {
-      return const DiscoveredToolIntent(
+        lower.contains('turn 180') ||
+        lower.contains('turn 270')) {
+      int degrees = 90;
+      if (lower.contains('180')) degrees = 180;
+      if (lower.contains('270')) degrees = 270;
+      return DiscoveredToolIntent(
         toolId: 'pdf_rotate',
         toolName: 'Rotate PDF',
         label: 'Rotate PDF Pages',
         category: 'organize',
+        params: {'degrees': degrees},
         targetFormat: 'pdf',
-        acknowledgment: "I'll rotate your PDF pages by 90 degrees.",
+        acknowledgment: "I'll rotate your PDF pages by $degrees degrees.",
       );
     }
 
@@ -396,6 +580,71 @@ class AiToolOrchestrator {
       );
     }
 
+    if (lower.contains('resize') ||
+        lower.contains('page size') ||
+        lower.contains('paper size')) {
+      final params = <String, dynamic>{};
+      if (lower.contains('a3')) params['prefillStandard'] = 'a3';
+      if (lower.contains('a4')) params['prefillStandard'] = 'a4';
+      if (lower.contains('a5')) params['prefillStandard'] = 'a5';
+      if (lower.contains('letter')) params['prefillStandard'] = 'letter';
+      if (lower.contains('legal')) params['prefillStandard'] = 'legal';
+      if (lower.contains('landscape')) params['prefillOrientation'] = 'landscape';
+      if (lower.contains('portrait')) params['prefillOrientation'] = 'portrait';
+      return DiscoveredToolIntent(
+        toolId: 'pdf_resize',
+        toolName: 'Resize PDF',
+        label: 'Resize PDF Pages',
+        category: 'organize',
+        params: params,
+        targetFormat: 'pdf',
+        acknowledgment: 'Select target page size, orientation, and scaling options.',
+      );
+    }
+
+    if (lower.contains('remove annotation') ||
+        lower.contains('delete annotation') ||
+        lower.contains('clear annotation') ||
+        lower.contains('remove comment') ||
+        lower.contains('strip highlight')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_remove_annotations',
+        toolName: 'Remove Annotations',
+        label: 'Remove PDF Annotations',
+        category: 'edit',
+        targetFormat: 'pdf',
+        acknowledgment: 'Inspecting annotations in your PDF so you can choose what to remove.',
+      );
+    }
+
+    if (lower.contains('deskew') ||
+        lower.contains('straighten') ||
+        lower.contains('tilted') ||
+        lower.contains('fix skew')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_deskew',
+        toolName: 'Deskew PDF',
+        label: 'Deskew & Straighten Pages',
+        category: 'optimize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Configure or auto-detect page skew correction.',
+      );
+    }
+
+    if (lower.contains('automated workflow') ||
+        lower.contains('workflow') ||
+        lower.contains('multi-step') ||
+        lower.contains('pipeline')) {
+      return const DiscoveredToolIntent(
+        toolId: 'automated_workflows',
+        toolName: 'Automated Workflows',
+        label: 'Build & Run Automated Workflow',
+        category: 'workflow',
+        targetFormat: 'pdf',
+        acknowledgment: 'Select and order the document operations for your automated workflow.',
+      );
+    }
+
     // -------------------------------------------------------------------------
     // 5. SECURITY & WATERMARK
     // -------------------------------------------------------------------------
@@ -405,7 +654,7 @@ class AiToolOrchestrator {
         lower.contains('encrypt')) {
       // Extract optional password in prompt
       String? pass;
-      final passMatch = RegExp(r'password\s+(?:is\s+|to\s+)?([^\s,.]+)').firstMatch(lower);
+      final passMatch = RegExp(r'password\s+(?:is\s+|to\s+|as\s+)?([^\s,.]+)').firstMatch(lower);
       if (passMatch != null) {
         pass = passMatch.group(1);
       }
@@ -414,18 +663,24 @@ class AiToolOrchestrator {
         toolName: 'Protect PDF',
         label: 'Encrypt and Password-Protect PDF',
         category: 'security',
-        params: {'password': pass ?? '1234'},
+        params: pass != null ? {'password': pass} : const {},
         targetFormat: 'pdf',
         acknowledgment: "I'll encrypt your PDF document with secure AES password protection.",
       );
     }
 
     if (lower.contains('unlock') || lower.contains('remove password')) {
-      return const DiscoveredToolIntent(
+      String? pass;
+      final passMatch = RegExp(r'password\s+(?:is\s+|with\s+)?([^\s,.]+)').firstMatch(lower);
+      if (passMatch != null) {
+        pass = passMatch.group(1);
+      }
+      return DiscoveredToolIntent(
         toolId: 'pdf_unlock',
         toolName: 'Unlock PDF',
         label: 'Remove Password Protection',
         category: 'security',
+        params: pass != null ? {'password': pass} : const {},
         targetFormat: 'pdf',
         acknowledgment: "I'll remove the security restrictions and password lock from your PDF.",
       );
@@ -464,51 +719,409 @@ class AiToolOrchestrator {
       );
     }
 
-    if (lower.contains('translate')) {
-      String targetLang = 'ta';
-      String langName = 'Tamil';
-      if (lower.contains('hindi')) {
-        targetLang = 'hi';
-        langName = 'Hindi';
-      } else if (lower.contains('french')) {
-        targetLang = 'fr';
-        langName = 'French';
-      } else if (lower.contains('german')) {
-        targetLang = 'de';
-        langName = 'German';
-      } else if (lower.contains('spanish')) {
-        targetLang = 'es';
-        langName = 'Spanish';
-      } else if (lower.contains('tamil')) {
-        targetLang = 'ta';
-        langName = 'Tamil';
+    if (lower.contains('translate') ||
+        lower.contains('mozhi peyar') ||
+        lower.contains('la maathu') ||
+        lower.contains('la mathu')) {
+      final detectedLang = detectLanguageFromPrompt(prompt);
+      final translateParams = <String, dynamic>{};
+      if (detectedLang != null) {
+        translateParams['targetLanguage'] = detectedLang.code;
+        translateParams['languageName'] = detectedLang.name;
+      }
+      final pageMatch = RegExp(r'pages?\s+(\d+(?:\s*-\s*\d+)?(?:\s*,\s*\d+(?:\s*-\s*\d+)?)*)').firstMatch(lower);
+      if (pageMatch != null && pageMatch.group(1) != null) {
+        translateParams['prefillPageRange'] = pageMatch.group(1)!.replaceAll(' ', '');
+        translateParams['translationMode'] = 'selected_pages';
+      }
+      if (lower.contains('word') || lower.contains('docx')) {
+        translateParams['exportFormat'] = 'docx';
+      }
+      if (detectedLang == null) {
+        return DiscoveredToolIntent(
+          toolId: 'pdf_translate',
+          toolName: 'Translate PDF',
+          label: 'Translate PDF Document',
+          category: 'intelligence',
+          params: translateParams,
+          targetFormat: translateParams['exportFormat']?.toString() ?? 'pdf',
+          acknowledgment: 'Please choose the target language and options for translating your PDF.',
+        );
       }
 
       return DiscoveredToolIntent(
         toolId: 'pdf_translate',
         toolName: 'Translate PDF',
-        label: 'Translate to $langName',
+        label: 'Translate to ${detectedLang.name}',
         category: 'intelligence',
-        params: {'targetLanguage': targetLang, 'languageName': langName},
-        targetFormat: 'txt',
-        acknowledgment: "I'll translate your document text into $langName.",
+        params: translateParams,
+        targetFormat: translateParams['exportFormat']?.toString() ?? 'pdf',
+        acknowledgment: "Choose translation scope and confirm translating your PDF into ${detectedLang.name}.",
+      );
+    }
+
+    if (lower.contains('compare pdf') ||
+        lower.contains('compare two pdf') ||
+        lower.contains('compare these pdf') ||
+        lower.contains('diff pdf') ||
+        lower.contains('difference between pdf') ||
+        lower.contains('similarity between')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_compare',
+        toolName: 'Compare PDF',
+        label: 'Compare Two PDFs',
+        category: 'intelligence',
+        targetFormat: 'pdf',
+        acknowledgment: 'Compare both PDF documents for page differences and similarity.',
+      );
+    }
+
+    if (lower.contains('redact') ||
+        lower.contains('hide sensitive') ||
+        lower.contains('mask sensitive') ||
+        lower.contains('remove pii') ||
+        lower.contains('censor pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_redact',
+        toolName: 'Redact PDF',
+        label: 'Permanently Redact Sensitive Info',
+        category: 'security',
+        targetFormat: 'pdf',
+        acknowledgment: 'Select sensitive categories or keywords to permanently redact from your PDF.',
       );
     }
 
     if (lower.contains('summarize') ||
         lower.contains('summary') ||
+        lower.contains('study notes') ||
+        lower.contains('key points') ||
         lower.contains('overview')) {
-      return const DiscoveredToolIntent(
+      final sumParams = <String, dynamic>{};
+      if (lower.contains('short') || lower.contains('quick')) sumParams['prefillMode'] = 'quick';
+      if (lower.contains('detailed')) sumParams['prefillMode'] = 'detailed';
+      if (lower.contains('key points') || lower.contains('bullet')) sumParams['prefillMode'] = 'bullet';
+      if (lower.contains('page-wise') || lower.contains('page wise')) sumParams['prefillMode'] = 'pageWise';
+      if (lower.contains('chapter')) sumParams['prefillMode'] = 'chapter';
+      if (lower.contains('study notes')) sumParams['prefillMode'] = 'studyNotes';
+      if (lower.contains('executive')) sumParams['prefillMode'] = 'executive';
+      final detectedLang = detectLanguageFromPrompt(prompt);
+      if (detectedLang != null) {
+        sumParams['prefillLanguage'] = detectedLang.code;
+      }
+      return DiscoveredToolIntent(
         toolId: 'pdf_summarize',
-        toolName: 'Summarize Document',
-        label: 'Generate Executive Summary',
+        toolName: 'AI PDF Summarizer',
+        label: 'Summarize PDF Document',
         category: 'intelligence',
+        params: sumParams,
         targetFormat: 'txt',
-        acknowledgment: "I'll generate an executive summary and key findings from your document.",
+        acknowledgment: 'Choose your summary style and language to analyze your PDF.',
       );
     }
 
     return null;
+  }
+
+  /// Detects target language from natural language or Tanglish prompts.
+  /// Returns null when no target language was specified.
+  static SupportedLanguage? detectLanguageFromPrompt(String prompt) {
+    final lower = prompt.toLowerCase();
+    final patterns = <String, List<String>>{
+      'ta': ['tamil', 'tamizh', 'thamizh', 'தமிழ்'],
+      'hi': ['hindi', 'indhi', 'हिन्दी', 'हिंदी'],
+      'en': ['english', 'angilam'],
+      'te': ['telugu', 'தெலுங்கு', 'తెలుగు'],
+      'ml': ['malayalam', 'മലയാളം'],
+      'kn': ['kannada', 'ಕನ್ನಡ'],
+      'bn': ['bengali', 'bangla', 'বাংলা'],
+      'gu': ['gujarati', 'ગુજરાતી'],
+      'mr': ['marathi', 'मराठी'],
+      'ur': ['urdu', 'اردو'],
+      'ar': ['arabic', 'arabi', 'العربية'],
+      'fr': ['french', 'français'],
+      'de': ['german', 'deutsch'],
+      'es': ['spanish', 'español'],
+      'zh': ['chinese', 'mandarin', '中文'],
+      'ja': ['japanese', '日本語'],
+      'ko': ['korean', '한국어'],
+      'pt': ['portuguese'],
+      'it': ['italian'],
+      'ru': ['russian'],
+    };
+
+    for (final entry in patterns.entries) {
+      for (final keyword in entry.value) {
+        if (lower.contains(keyword)) {
+          return findLanguageByCode(entry.key);
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Maps a backend Gemini-identified feature ID (e.g., from /api/assistant/chat)
+  /// to a local executable [DiscoveredToolIntent].
+  static DiscoveredToolIntent? intentFromFeatureId(
+    String featureId,
+    String prompt,
+  ) {
+    final normalized = featureId.trim().toLowerCase();
+    // First check if prompt already yields a rich intent with extracted params
+    final fromPrompt = detectIntent(prompt);
+    if (fromPrompt != null && fromPrompt.toolId == normalized) {
+      return fromPrompt;
+    }
+
+    switch (normalized) {
+      case 'pdf_to_word':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_to_word',
+          toolName: 'PDF to Word',
+          label: 'Convert PDF to Word (DOCX)',
+          category: 'convert_from',
+          targetFormat: 'docx',
+          acknowledgment: "I'll convert your PDF into an editable Word document.",
+        );
+      case 'word_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'word_to_pdf',
+          toolName: 'Word to PDF',
+          label: 'Convert Word to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your Word document into a formatted PDF.",
+        );
+      case 'pdf_merge':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_merge',
+          toolName: 'Merge PDFs',
+          label: 'Merge Multiple PDFs',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll merge your PDF documents into a single consolidated file.",
+        );
+      case 'pdf_split':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_split',
+          toolName: 'Split PDF',
+          label: 'Split PDF by Pages or Ranges',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll split your PDF into separate documents.",
+        );
+      case 'pdf_compress':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_compress',
+          toolName: 'Compress PDF',
+          label: 'Compress PDF Document',
+          category: 'optimize',
+          params: {'level': 'medium'},
+          targetFormat: 'pdf',
+          acknowledgment: "I'll compress your PDF document to significantly reduce its size.",
+        );
+      case 'pdf_to_excel':
+      case 'pdf_to_powerpoint':
+      case 'pdf_to_jpg':
+      case 'pdf_to_png':
+      case 'pdf_to_text':
+      case 'pdf_to_markdown':
+      case 'pdf_extract_images':
+      case 'excel_to_pdf':
+      case 'powerpoint_to_pdf':
+      case 'jpg_to_pdf':
+      case 'csv_to_pdf':
+      case 'txt_to_pdf':
+      case 'epub_to_pdf':
+      case 'pdf_grayscale':
+      case 'pdf_flatten':
+      case 'pdf_rotate':
+      case 'pdf_reverse_pages':
+      case 'pdf_protect':
+      case 'pdf_unlock':
+      case 'pdf_watermark':
+      case 'pdf_ocr':
+      case 'ocr_pdf':
+      case 'ocr-pdf':
+      case 'ocr_text_recognition':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_ocr',
+          toolName: 'OCR PDF',
+          label: 'OCR PDF (PDF to Editable Text)',
+          category: 'intelligence',
+          targetFormat: 'txt',
+          acknowledgment: 'Opening OCR PDF options for your document.',
+        );
+      case 'pdf_remove_pages':
+      case 'remove_pages':
+      case 'remove-pages':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_remove_pages',
+          toolName: 'Remove Pages',
+          label: 'Remove Selected Pages from PDF',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Opening Remove Pages so you can select which pages to remove.',
+        );
+      case 'pdf_extract_pages':
+      case 'extract_pages':
+      case 'extract-pages':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_extract_pages',
+          toolName: 'Extract Pages',
+          label: 'Extract Selected Pages into New PDF',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Opening Extract Pages so you can preview and select pages to extract.',
+        );
+      case 'pdf_repair':
+      case 'repair_pdf':
+      case 'repair-pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_repair',
+          toolName: 'Repair PDF',
+          label: 'Repair Corrupted PDF',
+          category: 'optimize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Opening Repair PDF options for your document.',
+        );
+      case 'pdf_split_by_size':
+      case 'split_by_size':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_split_by_size',
+          toolName: 'Split by Size',
+          label: 'Split PDF by Target Size',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Choose the maximum target size (KB/MB) for each split PDF part.',
+        );
+      case 'pdf_split_by_text':
+      case 'split_by_text':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_split_by_text',
+          toolName: 'Split by Text',
+          label: 'Split PDF by Text Keyword',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Enter the keyword or text phrase to detect split boundaries.',
+        );
+      case 'pdf_split_in_half':
+      case 'split_in_half':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_split_in_half',
+          toolName: 'Split in Half',
+          label: 'Split PDF in Half',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Review the page count and confirm splitting the PDF into two halves.',
+        );
+      case 'pdf_split_by_bookmarks':
+      case 'split_by_bookmarks':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_split_by_bookmarks',
+          toolName: 'Split by Bookmarks',
+          label: 'Split PDF by Bookmarks',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Select the bookmarks or outline level to split your PDF.',
+        );
+      case 'pdf_resize':
+      case 'resize_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_resize',
+          toolName: 'Resize PDF',
+          label: 'Resize PDF Pages',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Select target page size, orientation, and scaling options.',
+        );
+      case 'pdf_remove_annotations':
+      case 'remove_annotations':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_remove_annotations',
+          toolName: 'Remove Annotations',
+          label: 'Remove PDF Annotations',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment: 'Inspecting annotations in your PDF so you can choose what to remove.',
+        );
+      case 'pdf_deskew':
+      case 'deskew_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_deskew',
+          toolName: 'Deskew PDF',
+          label: 'Deskew & Straighten Pages',
+          category: 'optimize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Configure or auto-detect page skew correction.',
+        );
+      case 'automated_workflows':
+        return const DiscoveredToolIntent(
+          toolId: 'automated_workflows',
+          toolName: 'Automated Workflows',
+          label: 'Build & Run Automated Workflow',
+          category: 'workflow',
+          targetFormat: 'pdf',
+          acknowledgment: 'Select and order the document operations for your automated workflow.',
+        );
+      case 'pdf_alternate_mix':
+      case 'alternate_mix':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_alternate_mix',
+          toolName: 'Alternate & Mix',
+          label: 'Alternate & Mix PDFs',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Configure the file order and alternating page sequence for your PDFs.',
+        );
+      case 'pdf_translator':
+      case 'pdf_translate':
+        final detectedLang = detectLanguageFromPrompt(prompt);
+        return DiscoveredToolIntent(
+          toolId: 'pdf_translate',
+          toolName: 'Translate PDF',
+          label: 'Translate PDF',
+          category: 'intelligence',
+          params: detectedLang != null
+              ? {'targetLanguage': detectedLang.code, 'languageName': detectedLang.name}
+              : const {},
+          targetFormat: 'pdf',
+          acknowledgment: 'Choose translation options and confirm.',
+        );
+      case 'pdf_compare':
+      case 'compare_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_compare',
+          toolName: 'Compare PDF',
+          label: 'Compare Two PDFs',
+          category: 'intelligence',
+          targetFormat: 'pdf',
+          acknowledgment: 'Compare both PDF documents for page differences and similarity.',
+        );
+      case 'pdf_redact':
+      case 'redact_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_redact',
+          toolName: 'Redact PDF',
+          label: 'Permanently Redact Sensitive Info',
+          category: 'security',
+          targetFormat: 'pdf',
+          acknowledgment: 'Select sensitive categories or keywords to permanently redact from your PDF.',
+        );
+      case 'ai_pdf_summarizer':
+      case 'ai-summarizer':
+      case 'summarize_pdf':
+      case 'pdf_summarize':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_summarize',
+          toolName: 'AI PDF Summarizer',
+          label: 'Summarize PDF Document',
+          category: 'intelligence',
+          targetFormat: 'txt',
+          acknowledgment: 'Choose your summary style and language to analyze your PDF.',
+        );
+      default:
+        return null;
+    }
   }
 
   /// Executes the selected tool against an actual document file on device,
@@ -516,6 +1129,7 @@ class AiToolOrchestrator {
   static Future<ToolExecutionResult> executeTool({
     required String toolId,
     required File inputFile,
+    List<File>? additionalFiles,
     Map<String, dynamic> params = const {},
     void Function(String stage)? onStageChange,
   }) async {
@@ -536,7 +1150,153 @@ class AiToolOrchestrator {
 
       onStageChange?.call('Processing document structure');
 
-      switch (toolId) {
+      final rawResult = await _executeToolInternal(
+        toolId: toolId,
+        inputFile: inputFile,
+        originalName: originalName,
+        cleanBaseName: cleanBaseName,
+        additionalFiles: additionalFiles,
+        params: params,
+        onStageChange: onStageChange,
+      );
+
+      if (!rawResult.success) {
+        return rawResult;
+      }
+
+      onStageChange?.call('Validating output file');
+      return await validateOutputFile(rawResult);
+    } catch (e) {
+      debugPrint('[AI-ORCHESTRATOR] Execution error: $e');
+      return ToolExecutionResult.failure(
+        toolId: toolId,
+        toolName: toolId,
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+      );
+    }
+  }
+
+  /// Validates that the generated output file exists, is non-empty, and opens cleanly.
+  static Future<ToolExecutionResult> validateOutputFile(
+    ToolExecutionResult result,
+  ) async {
+    if (!result.success) return result;
+
+    final path = result.outputFilePath;
+    if (path == null || path.trim().isEmpty) {
+      return ToolExecutionResult.failure(
+        toolId: result.toolId,
+        toolName: result.toolName,
+        errorMessage: 'No output file path was produced.',
+      );
+    }
+
+    final file = File(path);
+    if (!await file.exists()) {
+      return ToolExecutionResult.failure(
+        toolId: result.toolId,
+        toolName: result.toolName,
+        errorMessage: 'Generated output file does not exist on device.',
+      );
+    }
+
+    final size = await file.length();
+    if (size <= 0) {
+      return ToolExecutionResult.failure(
+        toolId: result.toolId,
+        toolName: result.toolName,
+        errorMessage: 'Generated output file is empty (0 bytes).',
+      );
+    }
+
+    try {
+      final lower = path.toLowerCase();
+      final bytes = await file.readAsBytes();
+
+      if (lower.endsWith('.pdf')) {
+        final doc = sf.PdfDocument(inputBytes: bytes);
+        final pageCount = doc.pages.count;
+        doc.dispose();
+        if (pageCount <= 0) {
+          return ToolExecutionResult.failure(
+            toolId: result.toolId,
+            toolName: result.toolName,
+            errorMessage: 'Generated PDF has 0 pages.',
+          );
+        }
+      } else if (lower.endsWith('.zip') ||
+          lower.endsWith('.docx') ||
+          lower.endsWith('.xlsx') ||
+          lower.endsWith('.pptx')) {
+        if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+          return ToolExecutionResult.failure(
+            toolId: result.toolId,
+            toolName: result.toolName,
+            errorMessage: 'Generated archive/Office file has an invalid header.',
+          );
+        }
+      } else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+        if (bytes.length < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8) {
+          return ToolExecutionResult.failure(
+            toolId: result.toolId,
+            toolName: result.toolName,
+            errorMessage: 'Generated JPEG image is invalid.',
+          );
+        }
+      } else if (lower.endsWith('.png')) {
+        if (bytes.length < 4 ||
+            bytes[0] != 0x89 ||
+            bytes[1] != 0x50 ||
+            bytes[2] != 0x4E ||
+            bytes[3] != 0x47) {
+          return ToolExecutionResult.failure(
+            toolId: result.toolId,
+            toolName: result.toolName,
+            errorMessage: 'Generated PNG image is invalid.',
+          );
+        }
+      }
+    } catch (e) {
+      return ToolExecutionResult.failure(
+        toolId: result.toolId,
+        toolName: result.toolName,
+        errorMessage: 'Generated output file failed validation: ${e.toString().replaceFirst('Exception: ', '')}',
+      );
+    }
+
+    return ToolExecutionResult(
+      success: true,
+      toolId: result.toolId,
+      toolName: result.toolName,
+      outputFilePath: result.outputFilePath,
+      outputFileName: result.outputFileName,
+      outputFileSize: size,
+      originalFileSize: result.originalFileSize,
+      reductionPercentage: result.reductionPercentage,
+      outputMimeType: result.outputMimeType,
+      completionMessage: result.completionMessage,
+      targetMet: result.targetMet,
+      targetExplanation: result.targetExplanation,
+      requestedTargetSizeBytes: result.requestedTargetSizeBytes,
+      generatedFiles: result.generatedFiles,
+      textContent: result.textContent,
+      detectedSourceLanguage: result.detectedSourceLanguage,
+      stepResults: result.stepResults,
+      zipFilePath: result.zipFilePath,
+      extraData: result.extraData,
+    );
+  }
+
+  static Future<ToolExecutionResult> _executeToolInternal({
+    required String toolId,
+    required File inputFile,
+    required String originalName,
+    required String cleanBaseName,
+    List<File>? additionalFiles,
+    Map<String, dynamic> params = const {},
+    void Function(String stage)? onStageChange,
+  }) async {
+    switch (toolId) {
         // -------------------------------------------------------------
         // CONVERT FROM PDF
         // -------------------------------------------------------------
@@ -643,16 +1403,26 @@ class AiToolOrchestrator {
           );
 
         case 'pdf_to_markdown':
-          onStageChange?.call('Synthesizing markdown document');
+          onStageChange?.call('Extracting text & synthesizing Markdown');
           final bytes = await inputFile.readAsBytes();
           final mdResult = await LocalPdfIntelligenceService.convertToMarkdownOnDevice(
             bytes,
             originalName,
           );
+          if (mdResult.markdown.trim().isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'PDF to Markdown',
+              errorMessage: 'Could not extract readable text from "$originalName".',
+            );
+          }
           final outFile = await LocalPdfIntelligenceService.saveMarkdownFile(
             mdResult.markdown,
             cleanBaseName,
           );
+          final limitationNote = mdResult.unprocessablePages.isNotEmpty
+              ? ' (Note: complex or image-only layout on page(s) ${mdResult.unprocessablePages.join(", ")} had limited text extraction.)'
+              : '';
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -660,32 +1430,87 @@ class AiToolOrchestrator {
             outputFilePath: outFile.path,
             outputFileName: outFile.path.split(RegExp(r'[/\\]')).last,
             outputFileSize: outFile.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
             outputMimeType: 'text/markdown',
-            completionMessage: 'Your Markdown document has been formatted and saved.',
+            textContent: mdResult.markdown,
+            extraData: {
+              'headingCount': mdResult.headingCount,
+              'tableCount': mdResult.tableCount,
+              'wordCount': mdResult.wordCount,
+              'pageCount': mdResult.pageCount,
+              'unprocessablePages': mdResult.unprocessablePages,
+            },
+            completionMessage:
+                'Your PDF has been successfully converted to Markdown.$limitationNote',
           );
 
         case 'pdf_extract_images':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Extract Images',
+              errorMessage: 'Image extraction requires explicit user confirmation.',
+            );
+          }
           onStageChange?.call('Extracting embedded graphics & photos');
           final res = await ExtractionFormatEngine.extractImages(file: inputFile);
-          File out;
-          if (res.zipFile != null && res.zipFile!.existsSync()) {
-            out = res.zipFile!;
-          } else if (res.images.isNotEmpty) {
-            final dir = await LocalStorageService.getLocalVaultDirectory();
-            out = File('${dir.path}${Platform.pathSeparator}${cleanBaseName}_Image_1.${res.images.first.format}');
-            await out.writeAsBytes(res.images.first.bytes);
-          } else {
-            out = inputFile;
+          if (res.images.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Extract Images',
+              errorMessage: 'No embedded images were found in "$originalName".',
+            );
+          }
+          final genFiles = <Map<String, dynamic>>[];
+          for (final item in res.images) {
+            final f = item.savedFile;
+            if (f != null && f.existsSync() && f.lengthSync() > 0) {
+              final ext = item.format.toLowerCase();
+              genFiles.add({
+                'path': f.path,
+                'name': f.path.split(RegExp(r'[/\\]')).last,
+                'size': f.lengthSync(),
+                'pageCount': 1,
+                'mimeType': ext == 'png' ? 'image/png' : 'image/jpeg',
+                'isImage': true,
+                'pageNumber': item.pageNumber,
+              });
+            }
+          }
+          File? primaryOut;
+          if (res.zipFile != null && res.zipFile!.existsSync() && res.images.length > 1) {
+            primaryOut = res.zipFile!;
+            genFiles.add({
+              'path': primaryOut.path,
+              'name': primaryOut.path.split(RegExp(r'[/\\]')).last,
+              'size': primaryOut.lengthSync(),
+              'pageCount': res.images.length,
+              'mimeType': 'application/zip',
+            });
+          } else if (genFiles.isNotEmpty) {
+            primaryOut = File(genFiles.first['path'].toString());
+          }
+          if (primaryOut == null || !primaryOut.existsSync()) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Extract Images',
+              errorMessage: 'Extracted images could not be saved to storage.',
+            );
           }
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
             toolName: 'Extract Images',
-            outputFilePath: out.path,
-            outputFileName: out.path.split(RegExp(r'[/\\]')).last,
-            outputFileSize: out.lengthSync(),
-            outputMimeType: out.path.endsWith('.zip') ? 'application/zip' : 'image/jpeg',
-            completionMessage: 'Successfully extracted ${res.totalFound} embedded images.',
+            outputFilePath: primaryOut.path,
+            outputFileName: primaryOut.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: primaryOut.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: primaryOut.path.endsWith('.zip')
+                ? 'application/zip'
+                : (primaryOut.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'),
+            generatedFiles: genFiles,
+            completionMessage:
+                'Extracted ${res.totalFound} embedded image${res.totalFound == 1 ? '' : 's'} from "$originalName".',
           );
 
         // -------------------------------------------------------------
@@ -738,7 +1563,10 @@ class AiToolOrchestrator {
 
         case 'jpg_to_pdf':
           onStageChange?.call('Assembling images into PDF pages');
-          final res = await LocalPdfService.scanToPdf(imageFiles: [inputFile]);
+          final imageFiles = <File>[inputFile, ...?additionalFiles]
+              .where((f) => f.existsSync())
+              .toList();
+          final res = await LocalPdfService.scanToPdf(imageFiles: imageFiles);
           final outPath = res.document.storagePath ?? inputFile.path;
           return ToolExecutionResult(
             success: true,
@@ -800,13 +1628,53 @@ class AiToolOrchestrator {
         // OPTIMIZE PDF
         // -------------------------------------------------------------
         case 'pdf_compress':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Compress PDF',
+              errorMessage: 'Compression requires explicit user confirmation and target size selection.',
+            );
+          }
+          final targetSizeBytes = (params['targetSizeBytes'] as num?)?.toInt();
+          if (targetSizeBytes == null || targetSizeBytes <= 0) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Compress PDF',
+              errorMessage: 'Please enter a valid target size in KB or MB.',
+            );
+          }
+          final origFileSize = inputFile.lengthSync();
+          if (targetSizeBytes >= origFileSize) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Compress PDF',
+              errorMessage:
+                  'Target size (${FileUtils.formatBytes(targetSizeBytes)}) must be smaller than the original file (${FileUtils.formatBytes(origFileSize)}).',
+            );
+          }
           onStageChange?.call('Compressing document streams & fonts');
-          final res = await LocalPdfService.compressPdfWithTelemetry(
-            inputFile,
-            level: (params['level'] ?? 'medium').toString(),
+          final levelStr = (params['level'] ?? 'medium').toString().toLowerCase();
+          final preset = levelStr == 'low'
+              ? CompressionPreset.low
+              : (levelStr == 'high'
+                  ? CompressionPreset.high
+                  : CompressionPreset.medium);
+          final res = await CompressPdfEngine.executeSmartCompression(
+            file: inputFile,
+            config: CompressPdfConfig(
+              preset: preset,
+              targetSizeBytes: targetSizeBytes,
+            ),
+            outputTitle: '${cleanBaseName}_Compressed_${DateTime.now().millisecondsSinceEpoch % 10000}',
           );
-          final outPath = res.document.storagePath ?? inputFile.path;
-          final outFile = File(outPath);
+          final outFile = res.outputFile;
+          if (!outFile.existsSync() || outFile.lengthSync() <= 0) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Compress PDF',
+              errorMessage: 'Compression failed to produce a valid output PDF file.',
+            );
+          }
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -817,13 +1685,40 @@ class AiToolOrchestrator {
             originalFileSize: res.originalSizeBytes,
             reductionPercentage: res.reductionPercentage,
             outputMimeType: 'application/pdf',
-            completionMessage: 'Compressed by ${res.reductionPercentage.toStringAsFixed(1)}% (Saved ${FileUtils.formatBytes(res.originalSizeBytes - res.compressedSizeBytes)}).',
+            targetMet: res.targetMet,
+            targetExplanation: res.targetExplanation,
+            requestedTargetSizeBytes: targetSizeBytes,
+            completionMessage: res.targetMet
+                ? 'Compressed from ${FileUtils.formatBytes(res.originalSizeBytes)} to ${FileUtils.formatBytes(res.compressedSizeBytes)} (${res.reductionPercentage.toStringAsFixed(1)}% saved).'
+                : 'Requested ${FileUtils.formatBytes(targetSizeBytes)} could not be reached; actual compressed size is ${FileUtils.formatBytes(res.compressedSizeBytes)} (${res.reductionPercentage.toStringAsFixed(1)}% saved).',
           );
 
         case 'pdf_grayscale':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Grayscale PDF',
+              errorMessage: 'Grayscale conversion requires explicit user confirmation.',
+            );
+          }
           onStageChange?.call('Converting color elements to grayscale');
-          final res = await ExtractionFormatEngine.grayscalePdf(file: inputFile);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final inBytes = await inputFile.readAsBytes();
+          final inDoc = sf.PdfDocument(inputBytes: inBytes);
+          final expectedPages = inDoc.pages.count;
+          inDoc.dispose();
+          final dpi = (params['dpi'] as num?)?.toInt() ?? 150;
+          final res = await ExtractionFormatEngine.grayscalePdf(
+            file: inputFile,
+            dpi: dpi,
+          );
+          final outPath = res.document.storagePath ?? '';
+          if (outPath.isEmpty || !File(outPath).existsSync() || File(outPath).lengthSync() <= 0) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Grayscale PDF',
+              errorMessage: 'Grayscale conversion did not produce a valid PDF file.',
+            );
+          }
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -831,8 +1726,10 @@ class AiToolOrchestrator {
             outputFilePath: outPath,
             outputFileName: outPath.split(RegExp(r'[/\\]')).last,
             outputFileSize: File(outPath).lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'Document converted to clean black-and-white grayscale.',
+            completionMessage:
+                'Converted "$originalName" ($expectedPages page${expectedPages == 1 ? '' : 's'}) to grayscale PDF.',
           );
 
         case 'pdf_flatten':
@@ -863,7 +1760,23 @@ class AiToolOrchestrator {
         // -------------------------------------------------------------
         case 'pdf_merge':
           onStageChange?.call('Merging PDF documents');
-          final res = await LocalPdfService.mergePdfs(files: [inputFile]);
+          final mergeFiles = <File>[inputFile];
+          final seenPaths = <String>{inputFile.path};
+          if (additionalFiles != null) {
+            for (final f in additionalFiles) {
+              if (f.existsSync() && seenPaths.add(f.path)) {
+                mergeFiles.add(f);
+              }
+            }
+          }
+          if (mergeFiles.length < 2) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Merge PDFs',
+              errorMessage: 'Please attach at least 2 PDF files to merge.',
+            );
+          }
+          final res = await LocalPdfService.mergePdfs(files: mergeFiles);
           final outPath = res.document.storagePath ?? inputFile.path;
           return ToolExecutionResult(
             success: true,
@@ -873,27 +1786,349 @@ class AiToolOrchestrator {
             outputFileName: outPath.split(RegExp(r'[/\\]')).last,
             outputFileSize: File(outPath).lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'Merged PDF created successfully.',
+            completionMessage: 'Merged ${mergeFiles.length} PDF files successfully.',
           );
 
         case 'pdf_split':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split PDF',
+              errorMessage: 'Splitting requires explicit user confirmation and page selection.',
+            );
+          }
+          onStageChange?.call('Validating PDF pages');
+          final splitMode = (params['splitMode'] ?? params['mode'] ?? '').toString();
+          if (splitMode != 'by_range' &&
+              splitMode != 'every_page' &&
+              splitMode != 'two_halves' &&
+              splitMode != 'custom_ranges') {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split PDF',
+              errorMessage: 'Please select a valid split option before splitting.',
+            );
+          }
+
+          final rangeString = (params['rangeString'] ?? params['pageRanges'] ?? '').toString().trim();
+          final rawSelected = params['selectedPages'];
+          final selectedPages = rawSelected is List
+              ? rawSelected.map((e) => (e as num).toInt()).where((p) => p > 0).toList()
+              : <int>[];
+
+          // Validate page count and bounds strictly against the actual PDF
+          final splitBytes = await inputFile.readAsBytes();
+          final checkDoc = sf.PdfDocument(inputBytes: splitBytes);
+          final totalPageCount = checkDoc.pages.count;
+          checkDoc.dispose();
+
+          if (totalPageCount <= 0) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split PDF',
+              errorMessage: 'The PDF has no valid pages to split.',
+            );
+          }
+          if (splitMode == 'two_halves' && totalPageCount < 2) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split PDF',
+              errorMessage: 'PDF must have at least 2 pages to split into two halves.',
+            );
+          }
+          if ((splitMode == 'by_range' || splitMode == 'custom_ranges') &&
+              rangeString.isEmpty &&
+              selectedPages.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split PDF',
+              errorMessage: 'Please enter valid page numbers or ranges (1-$totalPageCount).',
+            );
+          }
+          for (final p in selectedPages) {
+            if (p < 1 || p > totalPageCount) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Split PDF',
+                errorMessage: 'Page $p is out of bounds (1-$totalPageCount).',
+              );
+            }
+          }
+
           onStageChange?.call('Splitting PDF document');
-          final docs = await LocalPdfService.splitPdf(file: inputFile);
-          final outPath = docs.isNotEmpty ? (docs.first.storagePath ?? inputFile.path) : inputFile.path;
+          final generatedList = <Map<String, dynamic>>[];
+
+          if (splitMode == 'custom_ranges' && selectedPages.isNotEmpty) {
+            final sourceDoc = sf.PdfDocument(inputBytes: splitBytes);
+            final outDoc = sf.PdfDocument();
+            outDoc.pageSettings.margins.all = 0;
+
+            for (final p in selectedPages) {
+              if (p < 1 || p > sourceDoc.pages.count) continue;
+              final srcPage = sourceDoc.pages[p - 1];
+              final template = srcPage.createTemplate();
+              final section = outDoc.sections!.add();
+              section.pageSettings.margins.all = 0;
+              section.pageSettings.size = srcPage.size;
+              final newPage = section.pages.add();
+              newPage.graphics.drawPdfTemplate(template, Offset.zero, srcPage.size);
+            }
+
+            final outBytes = await outDoc.save();
+            outDoc.dispose();
+            sourceDoc.dispose();
+
+            final dir = await LocalStorageService.getLocalVaultDirectory();
+            final outFile = File('${dir.path}${Platform.pathSeparator}${cleanBaseName}_Custom_${DateTime.now().millisecondsSinceEpoch % 10000}.pdf');
+            await outFile.writeAsBytes(outBytes, flush: true);
+
+            if (!outFile.existsSync() || outFile.lengthSync() <= 0) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Split PDF',
+                errorMessage: 'Failed to write split PDF output file.',
+              );
+            }
+
+            generatedList.add({
+              'path': outFile.path,
+              'fileName': outFile.path.split(RegExp(r'[/\\]')).last,
+              'sizeBytes': outFile.lengthSync(),
+            });
+
+            return ToolExecutionResult(
+              success: true,
+              toolId: toolId,
+              toolName: 'Split PDF',
+              outputFilePath: outFile.path,
+              outputFileName: outFile.path.split(RegExp(r'[/\\]')).last,
+              outputFileSize: outFile.lengthSync(),
+              outputMimeType: 'application/pdf',
+              generatedFiles: generatedList,
+              completionMessage: 'Extracted ${selectedPages.length} selected page(s) into 1 PDF.',
+            );
+          }
+
+          final docs = splitMode == 'every_page'
+              ? await LocalPdfService.splitPdf(file: inputFile)
+              : await LocalPdfService.splitPdfByRanges(
+                  file: inputFile,
+                  rangeString: splitMode == 'two_halves'
+                      ? '1-${(totalPageCount / 2).ceil()}, ${(totalPageCount / 2).ceil() + 1}-$totalPageCount'
+                      : rangeString,
+                );
+
+          for (final d in docs) {
+            if (d.storagePath != null &&
+                File(d.storagePath!).existsSync() &&
+                File(d.storagePath!).lengthSync() > 0) {
+              generatedList.add({
+                'path': d.storagePath!,
+                'fileName': d.fileName,
+                'sizeBytes': File(d.storagePath!).lengthSync(),
+              });
+            }
+          }
+
+          if (generatedList.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split PDF',
+              errorMessage: 'No valid output PDF files were generated.',
+            );
+          }
+
+          final firstPath = generatedList.first['path'].toString();
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
             toolName: 'Split PDF',
-            outputFilePath: outPath,
-            outputFileName: outPath.split(RegExp(r'[/\\]')).last,
-            outputFileSize: File(outPath).lengthSync(),
+            outputFilePath: firstPath,
+            outputFileName: firstPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(firstPath).lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'Split into ${docs.length} separate documents.',
+            generatedFiles: generatedList,
+            completionMessage: 'Split into ${generatedList.length} PDF file(s).',
+          );
+
+        case 'pdf_remove_pages':
+          final rawPages = params['pagesToRemove'] ?? params['pages'];
+          final pagesToRemove = rawPages is List
+              ? rawPages.map((e) => int.tryParse(e.toString()) ?? 0).where((n) => n > 0).toList()
+              : <int>[];
+          if (pagesToRemove.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Remove Pages',
+              errorMessage: 'Please select at least one page to remove.',
+            );
+          }
+          onStageChange?.call('Removing ${pagesToRemove.length} selected page(s)');
+          final res = await LocalPdfService.removePages(
+            file: inputFile,
+            pagesToRemove: pagesToRemove,
+          );
+          final outPath = res.document.storagePath ?? inputFile.path;
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Remove Pages',
+            outputFilePath: outPath,
+            outputFileName: res.document.fileName,
+            outputFileSize: res.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Removed ${pagesToRemove.length} page(s). New PDF has ${res.pageCount} remaining page(s).',
+          );
+
+        case 'pdf_extract_pages':
+          final rawPages = params['pagesToExtract'] ?? params['pages'];
+          final pagesToExtract = rawPages is List
+              ? rawPages.map((e) => int.tryParse(e.toString()) ?? 0).where((n) => n > 0).toList()
+              : <int>[];
+          if (pagesToExtract.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Extract Pages',
+              errorMessage: 'Please select at least one page to extract.',
+            );
+          }
+          onStageChange?.call('Extracting ${pagesToExtract.length} selected page(s)');
+          final res = await LocalPdfService.extractPages(
+            file: inputFile,
+            pagesToExtract: pagesToExtract,
+          );
+          final outPath = res.document.storagePath ?? inputFile.path;
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Extract Pages',
+            outputFilePath: outPath,
+            outputFileName: res.document.fileName,
+            outputFileSize: res.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Extracted ${res.pageCount} page(s) into a new PDF.',
+          );
+
+        case 'pdf_repair':
+          onStageChange?.call('Diagnosing and repairing PDF structure');
+          final fixStructure = params['fixFileStructure'] != false;
+          final recoverPages = params['recoverPages'] == true;
+          final fixContent = params['fixContent'] == true;
+          final fixFormatting = params['fixFormatting'] == true;
+
+          String? outPath;
+          String outName = '${cleanBaseName}_repaired.pdf';
+          int outSize = 0;
+          int recovered = 0;
+          final repairsApplied = <String>[];
+          bool backendHandled = false;
+
+          try {
+            final repairBytes = await inputFile.readAsBytes();
+            final resp = await ApiClient.multipartPost(
+              '/pdf/repair',
+              files: [
+                http.MultipartFile.fromBytes(
+                  'file',
+                  repairBytes,
+                  filename: originalName,
+                ),
+              ],
+              fields: {
+                'saveToVault': 'false',
+                'returnBase64': 'true',
+                'fixFileStructure': fixStructure.toString(),
+                'recoverPages': recoverPages.toString(),
+                'fixContent': fixContent.toString(),
+                'fixFormatting': fixFormatting.toString(),
+              },
+              requiresAuth: true,
+            );
+            backendHandled = true;
+            if (resp['isRepaired'] != true) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Repair PDF',
+                errorMessage: resp['error']?.toString() ??
+                    resp['message']?.toString() ??
+                    'PDF is irreparably damaged and could not be recovered.',
+              );
+            }
+            final b64 = resp['repairedPdfBase64']?.toString();
+            if (b64 != null && b64.isNotEmpty) {
+              final decoded = base64Decode(b64);
+              final verifyDoc = sf.PdfDocument(inputBytes: decoded);
+              recovered = verifyDoc.pages.count;
+              verifyDoc.dispose();
+              final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+              final ts = DateTime.now().millisecondsSinceEpoch % 100000;
+              outName = '${cleanBaseName}_repaired_$ts.pdf';
+              final outFile = File('${vaultDir.path}${Platform.pathSeparator}$outName');
+              await outFile.writeAsBytes(decoded, flush: true);
+              outPath = outFile.path;
+              outSize = await outFile.length();
+              if (resp['repairsApplied'] is List) {
+                repairsApplied.addAll(
+                  (resp['repairsApplied'] as List).map((e) => e.toString()),
+                );
+              }
+            }
+          } catch (e) {
+            if (backendHandled || e.toString().contains('422')) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Repair PDF',
+                errorMessage: e.toString().replaceFirst('Exception: ', ''),
+              );
+            }
+          }
+
+          if (outPath == null) {
+            final res = await LocalPdfService.repairPdf(inputFile);
+            if (!res.isRepaired || res.document?.storagePath == null) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Repair PDF',
+                errorMessage: res.error ??
+                    'PDF is irreparably damaged and could not be recovered.',
+              );
+            }
+            outPath = res.document!.storagePath!;
+            outName = res.document!.fileName;
+            outSize = res.document!.fileSizeBytes;
+            recovered = res.recoveredPages;
+            repairsApplied.addAll(res.repairsApplied);
+          }
+
+          final repairNote = (fixContent || fixFormatting)
+              ? ' Structural recovery succeeded; note that permanently deleted binary content streams cannot be reconstructed if absent from the source file.'
+              : '';
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Repair PDF',
+            outputFilePath: outPath,
+            outputFileName: outName,
+            outputFileSize: outSize,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            extraData: {
+              'repairsApplied': repairsApplied,
+              'recoveredPages': recovered,
+              if (repairNote.isNotEmpty) 'warning': repairNote.trim(),
+            },
+            completionMessage:
+                'PDF repaired successfully ($recovered page(s) recovered).$repairNote',
           );
 
         case 'pdf_rotate':
+          final degrees = (params['degrees'] as num?)?.toInt() ?? 90;
           onStageChange?.call('Rotating document pages');
-          final res = await LocalPdfService.rotatePdf(file: inputFile, degrees: 90);
+          final res = await LocalPdfService.rotatePdf(file: inputFile, degrees: degrees);
           final outPath = res.document.storagePath ?? inputFile.path;
           return ToolExecutionResult(
             success: true,
@@ -903,7 +2138,7 @@ class AiToolOrchestrator {
             outputFileName: outPath.split(RegExp(r'[/\\]')).last,
             outputFileSize: File(outPath).lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'All pages rotated 90 degrees clockwise.',
+            completionMessage: 'All pages rotated $degrees degrees clockwise.',
           );
 
         case 'pdf_reverse_pages':
@@ -925,7 +2160,14 @@ class AiToolOrchestrator {
         // SECURITY & WATERMARK
         // -------------------------------------------------------------
         case 'pdf_protect':
-          final pass = params['password']?.toString() ?? '1234';
+          final pass = params['password']?.toString().trim() ?? '';
+          if (pass.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Protect PDF',
+              errorMessage: 'Please provide a password to encrypt this PDF.',
+            );
+          }
           onStageChange?.call('Applying AES-256 password protection');
           final res = await LocalPdfService.protectPdf(file: inputFile, userPassword: pass);
           final outPath = res.document.storagePath ?? inputFile.path;
@@ -937,12 +2179,13 @@ class AiToolOrchestrator {
             outputFileName: outPath.split(RegExp(r'[/\\]')).last,
             outputFileSize: File(outPath).lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'Protected with password "$pass".',
+            completionMessage: 'PDF encrypted with password protection.',
           );
 
         case 'pdf_unlock':
+          final unlockPass = params['password']?.toString() ?? '';
           onStageChange?.call('Removing password restrictions');
-          final res = await LocalPdfService.unlockPdf(file: inputFile, password: '');
+          final res = await LocalPdfService.unlockPdf(file: inputFile, password: unlockPass);
           final outPath = res.document.storagePath ?? inputFile.path;
           return ToolExecutionResult(
             success: true,
@@ -975,72 +2218,1052 @@ class AiToolOrchestrator {
         // INTELLIGENCE & OCR
         // -------------------------------------------------------------
         case 'pdf_ocr':
-          onStageChange?.call('Performing on-device optical text recognition');
-          final res = await LocalPdfService.ocrPdf(inputFile);
-          final outPath = res.docxPath ?? res.txtPath ?? res.document.storagePath ?? inputFile.path;
-          final outFile = File(outPath);
+          onStageChange?.call('Analyzing document & preparing OCR');
+          final langLabel = params['language']?.toString() ?? 'Auto Detect';
+          final extractImages = params['extractImages'] == true;
+          final pageRangeStr = params['pageRange']?.toString().trim() ?? '';
+          final ocrExportFmt =
+              (params['exportFormat']?.toString() ?? 'txt').toLowerCase();
+
+          final analysis = await IntelligentOcrEngine.analyzeDocument(inputFile);
+          final hasScanned = analysis.scannedPages.isNotEmpty;
+          String? ocrWarning;
+          if (hasScanned && langLabel.toLowerCase() == 'tamil') {
+            ocrWarning =
+                'Tamil script is not supported by the on-device scanned OCR engine (ML Kit supports Latin, Devanagari, Chinese, Japanese, Korean). Digital Tamil text is still extracted, while scanned pages may not be recognized accurately.';
+          }
+
+          OcrLanguage ocrLang = OcrLanguage.english;
+          if (langLabel == 'Auto Detect') {
+            final detected =
+                await IntelligentOcrEngine.autoDetectLanguage(inputFile);
+            if (detected.detectedLanguages.isNotEmpty) {
+              ocrLang = detected.detectedLanguages.first;
+            }
+          } else {
+            ocrLang = OcrLanguage.allSupported.firstWhere(
+              (l) =>
+                  l.name.toLowerCase() == langLabel.toLowerCase() ||
+                  l.code.toLowerCase() == langLabel.toLowerCase(),
+              orElse: () => OcrLanguage.english,
+            );
+          }
+
+          Set<int>? customPages;
+          if (pageRangeStr.isNotEmpty &&
+              pageRangeStr.toLowerCase() != 'all') {
+            final parsed =
+                PageRangeParser.parse(pageRangeStr, analysis.totalPages);
+            if (parsed.isEmpty) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'OCR PDF',
+                errorMessage:
+                    'Invalid page range "$pageRangeStr" (document has ${analysis.totalPages} pages).',
+              );
+            }
+            customPages = parsed.toSet();
+          }
+
+          onStageChange?.call('Running OCR (${ocrLang.name})');
+          final ocrRes = await IntelligentOcrEngine.processOcr(
+            pdfFile: inputFile,
+            mode: OcrMode.standard,
+            languages: [ocrLang],
+            options: OcrAdvancedOptions.standardDefault,
+            onProgress: (stage, _, cur, tot) {
+              onStageChange?.call(
+                  tot > 0 ? '${stage.displayTitle} ($cur/$tot)' : stage.displayTitle);
+            },
+          );
+
+          String extractedText = ocrRes.fullExtractedText;
+          if (customPages != null) {
+            extractedText = ocrRes.pages
+                .where((p) => customPages!.contains(p.pageNumber))
+                .map((p) => '--- Page ${p.pageNumber} ---\n${p.text}')
+                .join('\n\n');
+            if (ocrRes.txtFilePath != null) {
+              await File(ocrRes.txtFilePath!)
+                  .writeAsString(extractedText, flush: true);
+            }
+          }
+
+          int extractedImgCount = 0;
+          if (extractImages) {
+            try {
+              final imgRes =
+                  await ExtractionFormatEngine.extractImages(file: inputFile);
+              extractedImgCount = imgRes.totalFound;
+            } catch (_) {}
+          }
+
+          final txtPath = ocrRes.txtFilePath;
+          final docxPath = ocrRes.docxFilePath;
+          final pdfPath = ocrRes.document.storagePath;
+          String primaryPath = txtPath ?? docxPath ?? pdfPath ?? inputFile.path;
+          String primaryMime = 'text/plain';
+          if (ocrExportFmt == 'docx' && docxPath != null && File(docxPath).existsSync()) {
+            primaryPath = docxPath;
+            primaryMime =
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+          } else if (ocrExportFmt == 'pdf' &&
+              pdfPath != null &&
+              File(pdfPath).existsSync()) {
+            primaryPath = pdfPath;
+            primaryMime = 'application/pdf';
+          }
+          final outFile = File(primaryPath);
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
-            toolName: 'OCR & Extract',
+            toolName: 'OCR PDF',
             outputFilePath: outFile.path,
             outputFileName: outFile.path.split(RegExp(r'[/\\]')).last,
-            outputFileSize: outFile.lengthSync(),
-            outputMimeType: 'text/plain',
-            completionMessage: 'OCR completed! Extracted ${res.totalWords} words across ${res.pages.length} pages.',
+            outputFileSize: outFile.existsSync() ? outFile.lengthSync() : 0,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: primaryMime,
+            textContent: extractedText,
+            extraData: {
+              if (txtPath != null) 'txtPath': txtPath,
+              if (docxPath != null) 'docxPath': docxPath,
+              if (pdfPath != null) 'pdfPath': pdfPath,
+              'extractedImagesCount': extractedImgCount,
+              if (ocrWarning != null) 'warning': ocrWarning,
+            },
+            completionMessage:
+                'OCR completed (${ocrRes.totalWords} words across ${customPages?.length ?? ocrRes.pages.length} page(s)${extractedImgCount > 0 ? ", $extractedImgCount image(s) extracted" : ""}).${ocrWarning != null ? " Note: $ocrWarning" : ""}',
           );
 
         case 'pdf_translate':
-          final targetLangCode = params['targetLanguage']?.toString() ?? 'ta';
-          final langName = params['languageName']?.toString() ?? 'Tamil';
-          onStageChange?.call('Translating document to $langName');
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'PDF Translator',
+              errorMessage: 'PDF translation requires explicit user confirmation and target language selection.',
+            );
+          }
+          final targetLangCode = params['targetLanguage']?.toString() ?? '';
+          if (targetLangCode.trim().isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'PDF Translator',
+              errorMessage: 'Please select a target language before translating.',
+            );
+          }
           final targetLang = findLanguageByCode(targetLangCode);
+          final langName = params['languageName']?.toString() ?? targetLang.name;
+          final modeStr = params['translationMode']?.toString() ?? 'full';
+          final exportFormat = (params['exportFormat']?.toString() ?? 'pdf').toLowerCase();
+          final rawPages = params['selectedPages'];
+          List<int>? selectedPages;
+          if (rawPages is List) {
+            selectedPages = rawPages.map((e) => (e as num).toInt()).where((p) => p > 0).toList();
+          } else if (params['pageRange'] is String && params['pageRange'].toString().trim().isNotEmpty) {
+            final bytesForCount = await inputFile.readAsBytes();
+            final countDoc = sf.PdfDocument(inputBytes: bytesForCount);
+            final maxPages = countDoc.pages.count;
+            countDoc.dispose();
+            selectedPages = PageRangeParser.parse(params['pageRange'].toString(), maxPages).toList()..sort();
+            if (selectedPages.isEmpty) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'PDF Translator',
+                errorMessage: 'Selected page range "${params['pageRange']}" has no valid pages (1-$maxPages).',
+              );
+            }
+          }
+          final transMode = (modeStr == 'selected_pages' || (selectedPages != null && selectedPages.isNotEmpty))
+              ? TranslationMode.selectedPages
+              : TranslationMode.full;
+
+          onStageChange?.call('Detecting source language & translating to $langName');
           final bytes = await inputFile.readAsBytes();
-          final transRes = await LocalPdfIntelligenceService.translateOnDevice(
-            pdfBytes: bytes,
+          final transOutput = await PdfTranslationService().translateDocument(
+            fileBytes: bytes,
             fileName: originalName,
             targetLanguage: targetLang,
+            hybridMode: HybridTranslationMode.automatic,
+            translationMode: transMode,
+            selectedPages: selectedPages,
+            onProgress: (stage, detail, _) {
+              onStageChange?.call(detail);
+            },
           );
-          final dir = await LocalStorageService.getLocalVaultDirectory();
-          final outFile = File('${dir.path}${Platform.pathSeparator}${cleanBaseName}_$targetLangCode.txt');
-          await outFile.writeAsString(transRes.translatedText);
-          final wordCount = transRes.translatedText.split(RegExp(r'\s+')).where((s) => s.isNotEmpty).length;
+          final translatedText = transOutput.result.translatedText;
+          if (translatedText.trim().isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'PDF Translator',
+              errorMessage: 'Translation returned empty output.',
+            );
+          }
+          final wordCount = translatedText
+              .split(RegExp(r'\s+'))
+              .where((s) => s.isNotEmpty)
+              .length;
+          final detectedSource = transOutput.result.sourceLanguage;
+
+          File outFile;
+          String outMime;
+          if (exportFormat == 'docx') {
+            final dir = await LocalStorageService.getLocalVaultDirectory();
+            final docxBytes = DocxBuilder.createDocx(
+              title: '${cleanBaseName}_$langName',
+              paragraphs: translatedText.split('\n\n'),
+            );
+            outFile = File('${dir.path}${Platform.pathSeparator}${cleanBaseName}_${targetLang.code}_${DateTime.now().millisecondsSinceEpoch % 10000}.docx');
+            await outFile.writeAsBytes(docxBytes, flush: true);
+            outMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+          } else {
+            final outDoc = transOutput.outputDocument;
+            outFile = File(outDoc.storagePath ?? '');
+            outMime = 'application/pdf';
+          }
+
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
-            toolName: 'Translate PDF',
+            toolName: 'PDF Translator',
             outputFilePath: outFile.path,
             outputFileName: outFile.path.split(RegExp(r'[/\\]')).last,
-            outputFileSize: outFile.lengthSync(),
-            outputMimeType: 'text/plain',
-            completionMessage: 'Translated $wordCount words into $langName.',
+            outputFileSize: outFile.existsSync() ? outFile.lengthSync() : 0,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: outMime,
+            textContent: translatedText,
+            detectedSourceLanguage: detectedSource,
+            completionMessage:
+                'Translated ${transMode == TranslationMode.selectedPages ? "selected pages" : "full PDF"} ($wordCount words) from $detectedSource to $langName${transOutput.usedOcr ? " using OCR" : ""}.',
           );
 
         case 'pdf_summarize':
-          onStageChange?.call('Extracting key takeaways & summary');
-          final bytes = await inputFile.readAsBytes();
-          final fullText = await LocalPdfIntelligenceService.extractFullText(bytes);
-          final dir = await LocalStorageService.getLocalVaultDirectory();
-          final outFile = File('${dir.path}${Platform.pathSeparator}${cleanBaseName}_Summary.txt');
-          final sb = StringBuffer();
-          sb.writeln('=== EXECUTIVE SUMMARY: $originalName ===\n');
-          sb.writeln('Generated by JM Vertex Docs AI Assistant on-device.\n');
-          sb.writeln('--------------------------------------------------\n');
-          if (fullText.trim().isEmpty) {
-            sb.writeln('Scanned document or non-extractable text.');
-          } else {
-            sb.writeln(fullText.length > 800 ? '${fullText.substring(0, 800)}...' : fullText);
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'AI PDF Summarizer',
+              errorMessage: 'Summarization requires explicit user confirmation and summary mode selection.',
+            );
           }
-          await outFile.writeAsString(sb.toString());
+          final modeKey = params['mode']?.toString() ?? 'executive';
+          final summaryMode = SummaryMode.values.firstWhere(
+            (m) => m.name.toLowerCase() == modeKey.toLowerCase() || m.apiValue.toLowerCase() == modeKey.toLowerCase(),
+            orElse: () => SummaryMode.executive,
+          );
+          final language = params['language']?.toString() ?? 'English';
+          final summaryLength = params['summaryLength']?.toString();
+          final customInstruction = params['customInstruction']?.toString();
+          if (summaryMode == SummaryMode.custom && (customInstruction == null || customInstruction.trim().isEmpty)) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'AI PDF Summarizer',
+              errorMessage: 'Please provide custom instructions for Custom Summary mode.',
+            );
+          }
+          onStageChange?.call('Analyzing full PDF with Gemini AI (${summaryMode.label})');
+          final bytes = await inputFile.readAsBytes();
+          final summaryResult = await AiIntelligenceApiService.summarize(
+            fileBytes: bytes,
+            fileName: originalName,
+            mode: summaryMode,
+            customInstruction: customInstruction,
+            language: language,
+            summaryLength: summaryLength,
+          );
+          if (summaryResult.summary.trim().isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'AI PDF Summarizer',
+              errorMessage: 'Gemini AI returned an empty summary.',
+            );
+          }
+          final exportFmt = (params['exportFormat']?.toString() ?? 'txt').toLowerCase();
+          final sb = StringBuffer();
+          final isMd = exportFmt == 'md';
+          if (isMd) {
+            sb.writeln('# ${summaryMode.label} Summary: $originalName');
+            sb.writeln('> Language: $language | Pages: ${summaryResult.totalPages}\n');
+            sb.writeln(summaryResult.summary.trim());
+            if (summaryResult.keyTopics.isNotEmpty) {
+              sb.writeln('\n## Key Topics');
+              for (final t in summaryResult.keyTopics) {
+                sb.writeln('- $t');
+              }
+            }
+            if (summaryResult.importantFindings.isNotEmpty) {
+              sb.writeln('\n## Important Findings');
+              for (final f in summaryResult.importantFindings) {
+                sb.writeln('- $f');
+              }
+            }
+            if (summaryResult.conclusion.trim().isNotEmpty) {
+              sb.writeln('\n## Conclusion');
+              sb.writeln(summaryResult.conclusion.trim());
+            }
+          } else {
+            sb.writeln('=== ${summaryMode.label.toUpperCase()} SUMMARY: $originalName ===');
+            sb.writeln('Language: $language | Pages: ${summaryResult.totalPages}\n');
+            sb.writeln(summaryResult.summary.trim());
+            if (summaryResult.keyTopics.isNotEmpty) {
+              sb.writeln('\n--- Key Topics ---');
+              for (final t in summaryResult.keyTopics) {
+                sb.writeln('• $t');
+              }
+            }
+            if (summaryResult.importantFindings.isNotEmpty) {
+              sb.writeln('\n--- Important Findings ---');
+              for (final f in summaryResult.importantFindings) {
+                sb.writeln('• $f');
+              }
+            }
+            if (summaryResult.conclusion.trim().isNotEmpty) {
+              sb.writeln('\n--- Conclusion ---');
+              sb.writeln(summaryResult.conclusion.trim());
+            }
+          }
+          final fullSummaryText = sb.toString();
+          final vaultDir = await LocalStorageService.getLocalVaultDirectory();
+          final txtOutFile = File(
+            '${vaultDir.path}${Platform.pathSeparator}${cleanBaseName}_${summaryMode.apiValue}_Summary_${DateTime.now().millisecondsSinceEpoch % 10000}.txt',
+          );
+          await txtOutFile.writeAsString(fullSummaryText, flush: true);
+
+          late final File outFile;
+          late final String outMime;
+          String? pdfOutPath;
+          if (exportFmt == 'pdf') {
+            final pdfDoc = await LocalPdfIntelligenceService.exportTextToPdf(
+              title: '${cleanBaseName}_${summaryMode.apiValue}_Summary',
+              textContent: fullSummaryText,
+              subtitle: 'Language: $language | Pages: ${summaryResult.totalPages}',
+              keyTopics: summaryResult.keyTopics,
+              isRtl: language.toLowerCase() == 'arabic',
+            );
+            outFile = File(pdfDoc.storagePath!);
+            pdfOutPath = outFile.path;
+            outMime = 'application/pdf';
+          } else if (exportFmt == 'md') {
+            outFile = await LocalPdfIntelligenceService.saveMarkdownFile(
+              fullSummaryText,
+              '${cleanBaseName}_${summaryMode.apiValue}_Summary',
+            );
+            outMime = 'text/markdown';
+          } else {
+            outFile = txtOutFile;
+            outMime = 'text/plain';
+          }
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
-            toolName: 'Summarize Document',
+            toolName: 'AI PDF Summarizer',
             outputFilePath: outFile.path,
             outputFileName: outFile.path.split(RegExp(r'[/\\]')).last,
             outputFileSize: outFile.lengthSync(),
-            outputMimeType: 'text/plain',
-            completionMessage: 'Generated executive summary successfully.',
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: outMime,
+            textContent: fullSummaryText,
+            extraData: {
+              'summaryLanguage': language,
+              'summaryMode': summaryMode.label,
+              'txtPath': txtOutFile.path,
+              if (pdfOutPath != null) 'pdfPath': pdfOutPath,
+            },
+            completionMessage:
+                'Generated ${summaryMode.label} summary in $language across ${summaryResult.totalPages} page${summaryResult.totalPages == 1 ? '' : 's'}.',
+          );
+
+        case 'pdf_split_by_size':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Size',
+              errorMessage: 'Split by Size requires explicit user confirmation and target size.',
+            );
+          }
+          final splitTargetBytes = (params['targetSizeBytes'] as num?)?.toInt();
+          if (splitTargetBytes == null || splitTargetBytes <= 0) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Size',
+              errorMessage: 'Please specify a valid split size in KB or MB.',
+            );
+          }
+          onStageChange?.call('Splitting PDF into parts by target size');
+          final sizeRes = await SplitBySizeEngine.splitBySize(
+            file: inputFile,
+            targetSizeBytes: splitTargetBytes,
+          );
+          if (sizeRes.outputFiles.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Size',
+              errorMessage: 'Split by Size did not produce any output files.',
+            );
+          }
+          if (sizeRes.singleOversizedPages.isNotEmpty) {
+            // Clean up oversized partial files if we cannot meet the requested single-page size
+            for (final f in sizeRes.outputFiles) {
+              if (f.existsSync()) {
+                try { f.deleteSync(); } catch (_) {}
+              }
+            }
+            if (sizeRes.zipFile != null && sizeRes.zipFile!.existsSync()) {
+              try { sizeRes.zipFile!.deleteSync(); } catch (_) {}
+            }
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Size',
+              errorMessage:
+                  'Cannot split within ${FileUtils.formatBytes(splitTargetBytes)}: '
+                  'single page(s) ${sizeRes.singleOversizedPages.join(", ")} already exceed that limit on their own. '
+                  'Please choose a larger target size.',
+            );
+          }
+          final sizeGenFiles = <Map<String, dynamic>>[];
+          for (int i = 0; i < sizeRes.parts.length; i++) {
+            final part = sizeRes.parts[i];
+            final f = part.file;
+            if (f != null && f.existsSync() && f.lengthSync() > 0) {
+              sizeGenFiles.add({
+                'path': f.path,
+                'name': f.path.split(RegExp(r'[/\\]')).last,
+                'size': f.lengthSync(),
+                'pageCount': part.pageCount,
+                'pageRange': part.pageRangeLabel,
+                'exceedsTarget': f.lengthSync() > splitTargetBytes,
+              });
+            }
+          }
+          final sizeZip = sizeRes.zipFile ??
+              await SplitByBookmarkEngine.createZipFromFiles(
+                sizeRes.outputFiles,
+                '${originalName.replaceAll('.pdf', '')}_split_size',
+              );
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Split by Size',
+            outputFilePath: sizeRes.outputFiles.first.path,
+            outputFileName: sizeRes.outputFiles.first.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: sizeRes.outputFiles.first.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            generatedFiles: sizeGenFiles,
+            zipFilePath: sizeZip?.path,
+            requestedTargetSizeBytes: splitTargetBytes,
+            completionMessage:
+                'Split "$originalName" into ${sizeGenFiles.length} PDF part${sizeGenFiles.length == 1 ? '' : 's'} (≤ ${FileUtils.formatBytes(splitTargetBytes)}).',
+          );
+
+        case 'pdf_split_by_text':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Text',
+              errorMessage: 'Split by Text requires explicit user confirmation.',
+            );
+          }
+          final searchText = params['searchText']?.toString().trim() ?? '';
+          if (searchText.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Text',
+              errorMessage: 'Please enter the text or keyword used for splitting.',
+            );
+          }
+          onStageChange?.call('Detecting text boundaries & splitting PDF');
+          final matches = await SplitByTextEngine.findTextMatches(
+            file: inputFile,
+            pattern: searchText,
+            caseSensitive: params['matchCase'] == true,
+          );
+          if (matches.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Text',
+              errorMessage: 'No pages matched "$searchText" in "$originalName".',
+            );
+          }
+          final textSplitRes = await SplitByTextEngine.splitByText(
+            file: inputFile,
+            pattern: searchText,
+            caseSensitive: params['matchCase'] == true,
+          );
+          if (textSplitRes.outputFiles.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Text',
+              errorMessage: 'Split by Text produced no output files.',
+            );
+          }
+          final textGenFiles = <Map<String, dynamic>>[];
+          for (int i = 0; i < textSplitRes.outputFiles.length; i++) {
+            final f = textSplitRes.outputFiles[i];
+            if (f.existsSync() && f.lengthSync() > 0) {
+              final desc = i < textSplitRes.telemetry.chunkDescriptions.length
+                  ? textSplitRes.telemetry.chunkDescriptions[i]
+                  : '';
+              textGenFiles.add({
+                'path': f.path,
+                'name': f.path.split(RegExp(r'[/\\]')).last,
+                'size': f.lengthSync(),
+                if (desc.isNotEmpty) 'pageRange': desc,
+              });
+            }
+          }
+          final textZip = await SplitByBookmarkEngine.createZipFromFiles(
+            textSplitRes.outputFiles,
+            '${originalName.replaceAll('.pdf', '')}_split_text',
+          );
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Split by Text',
+            outputFilePath: textSplitRes.outputFiles.first.path,
+            outputFileName: textSplitRes.outputFiles.first.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: textSplitRes.outputFiles.first.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            generatedFiles: textGenFiles,
+            zipFilePath: textZip?.path,
+            completionMessage:
+                'Matched "$searchText" on ${matches.length} page(s) and created ${textGenFiles.length} PDF files.',
+          );
+
+        case 'pdf_split_in_half':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split in Half',
+              errorMessage: 'Split in Half requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Splitting PDF into two halves');
+          final halfRes = await SplitInHalfEngine.splitDocumentInHalf(file: inputFile);
+          if (halfRes.outputFiles.length < 2) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split in Half',
+              errorMessage: 'Could not split "$originalName" into two halves.',
+            );
+          }
+          final halfGenFiles = <Map<String, dynamic>>[];
+          for (int i = 0; i < halfRes.outputFiles.length; i++) {
+            final f = halfRes.outputFiles[i];
+            if (f.existsSync() && f.lengthSync() > 0) {
+              final d = sf.PdfDocument(inputBytes: f.readAsBytesSync());
+              final pc = d.pages.count;
+              d.dispose();
+              final desc = i < halfRes.telemetry.chunkDescriptions.length
+                  ? halfRes.telemetry.chunkDescriptions[i]
+                  : '$pc pages';
+              halfGenFiles.add({
+                'path': f.path,
+                'name': f.path.split(RegExp(r'[/\\]')).last,
+                'size': f.lengthSync(),
+                'pageCount': pc,
+                'pageRange': desc,
+              });
+            }
+          }
+          final halfZip = await SplitByBookmarkEngine.createZipFromFiles(
+            halfRes.outputFiles,
+            '${originalName.replaceAll('.pdf', '')}_split_half',
+          );
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Split in Half',
+            outputFilePath: halfRes.outputFiles.first.path,
+            outputFileName: halfRes.outputFiles.first.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: halfRes.outputFiles.first.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            generatedFiles: halfGenFiles,
+            zipFilePath: halfZip?.path,
+            completionMessage:
+                'Split "$originalName" into 2 documents (${halfGenFiles.map((g) => "${g['pageRange']}").join(" & ")}).',
+          );
+
+        case 'pdf_split_by_bookmarks':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Bookmarks',
+              errorMessage: 'Split by Bookmarks requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Reading PDF bookmarks & splitting');
+          final bookmarks = await SplitByBookmarkEngine.extractBookmarks(inputFile);
+          if (bookmarks.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Bookmarks',
+              errorMessage: 'This PDF contains no bookmarks or outline entries. Try "Split by Text" to split by chapter headings.',
+            );
+          }
+          final targetLevel = (params['targetLevel'] as num?)?.toInt() ?? 1;
+          final rawSelected = params['selectedTitles'];
+          final selectedTitles = rawSelected is List
+              ? rawSelected.map((e) => e.toString()).toSet()
+              : null;
+          final bmRes = await SplitByBookmarkEngine.splitByBookmarks(
+            file: inputFile,
+            targetLevel: targetLevel,
+            selectedTitles: selectedTitles,
+          );
+          if (bmRes.outputFiles.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Split by Bookmarks',
+              errorMessage: 'No output files were produced from the selected bookmarks.',
+            );
+          }
+          final bmGenFiles = <Map<String, dynamic>>[];
+          for (int i = 0; i < bmRes.outputFiles.length; i++) {
+            final f = bmRes.outputFiles[i];
+            if (f.existsSync() && f.lengthSync() > 0) {
+              final desc = i < bmRes.telemetry.chunkDescriptions.length
+                  ? bmRes.telemetry.chunkDescriptions[i]
+                  : '';
+              bmGenFiles.add({
+                'path': f.path,
+                'name': f.path.split(RegExp(r'[/\\]')).last,
+                'size': f.lengthSync(),
+                if (desc.isNotEmpty) 'pageRange': desc,
+              });
+            }
+          }
+          final bmZip = await SplitByBookmarkEngine.createZipFromFiles(
+            bmRes.outputFiles,
+            '${originalName.replaceAll('.pdf', '')}_bookmarks',
+          );
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Split by Bookmarks',
+            outputFilePath: bmRes.outputFiles.first.path,
+            outputFileName: bmRes.outputFiles.first.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: bmRes.outputFiles.first.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            generatedFiles: bmGenFiles,
+            zipFilePath: bmZip?.path,
+            completionMessage:
+                'Split "$originalName" into ${bmGenFiles.length} PDF files using bookmarks.',
+          );
+
+        case 'pdf_resize':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Resize PDF',
+              errorMessage: 'Resize PDF requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Resizing PDF pages');
+          final stdKey = (params['standard']?.toString() ?? 'a4').toLowerCase();
+          final standard = PageResizeStandard.values.firstWhere(
+            (s) => s.name.toLowerCase() == stdKey,
+            orElse: () => PageResizeStandard.a4,
+          );
+          Size? customSize;
+          if (standard == PageResizeStandard.custom) {
+            final cw = (params['customWidthPt'] as num?)?.toDouble() ?? 595.0;
+            final ch = (params['customHeightPt'] as num?)?.toDouble() ?? 842.0;
+            if (cw < 36 || ch < 36) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Resize PDF',
+                errorMessage: 'Custom page dimensions must be at least 36 pt (0.5 in).',
+              );
+            }
+            customSize = Size(cw, ch);
+          }
+          final orientStr = (params['orientation']?.toString() ?? 'auto').toLowerCase();
+          final orientation = orientStr == 'portrait'
+              ? SheetOrientation.portrait
+              : (orientStr == 'landscape' ? SheetOrientation.landscape : SheetOrientation.auto);
+          final resizeRes = await ResizePdfEngine.resizePdf(
+            file: inputFile,
+            standard: standard,
+            customSize: customSize,
+            scaleMode: ResizeScaleMode.fitToPage,
+            orientation: orientation,
+          );
+          final resizedPath = resizeRes.document.storagePath ?? '';
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Resize PDF',
+            outputFilePath: resizedPath,
+            outputFileName: resizedPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: resizeRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Resized ${resizeRes.pageCount} page(s) to ${standard.name.toUpperCase()} (${orientation.name}).',
+          );
+
+        case 'pdf_remove_annotations':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Remove Annotations',
+              errorMessage: 'Removing annotations requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Scanning & removing annotations');
+          final annotCounts = await RemoveAnnotationsEngine.inspectAnnotationTypes(inputFile);
+          if (annotCounts.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Remove Annotations',
+              errorMessage: 'No annotations were found in "$originalName".',
+            );
+          }
+          final selTypes = (params['selectedTypes'] as List?)?.map((e) => e.toString()).toList();
+          final cleanRes = await RemoveAnnotationsEngine.removeAnnotations(
+            file: inputFile,
+            selectedTypes: selTypes,
+          );
+          final cleanPath = cleanRes.document.storagePath ?? '';
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Remove Annotations',
+            outputFilePath: cleanPath,
+            outputFileName: cleanPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: cleanRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Removed ${selTypes == null || selTypes.isEmpty ? "all" : selTypes.join(", ")} annotations from "$originalName" (${cleanRes.pageCount} pages preserved).',
+          );
+
+        case 'pdf_compare':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Compare PDF',
+              errorMessage: 'Compare PDF requires explicit user confirmation.',
+            );
+          }
+          if (additionalFiles == null || additionalFiles.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Compare PDF',
+              errorMessage: 'Please attach 2 PDF files to compare.',
+            );
+          }
+          final fileB = additionalFiles.first;
+          final fileBName = fileB.path.split(RegExp(r'[/\\]')).last;
+          onStageChange?.call('Comparing content across both PDFs');
+          final cmpResult = await LocalPdfService.comparePdfs(
+            fileA: inputFile,
+            fileB: fileB,
+          );
+          onStageChange?.call('Generating comparison report');
+          final reportRes = await LocalPdfService.generateComparisonReport(
+            result: cmpResult,
+            docAName: originalName,
+            docBName: fileBName,
+          );
+          final reportFile = File(reportRes.document.storagePath!);
+          final matchedPages = cmpResult.pageComparisons.where((p) => !p.hasDifferences).length;
+          final addedPages = cmpResult.docBPageCount > cmpResult.docAPageCount
+              ? cmpResult.docBPageCount - cmpResult.docAPageCount
+              : 0;
+          final removedPages = cmpResult.docAPageCount > cmpResult.docBPageCount
+              ? cmpResult.docAPageCount - cmpResult.docBPageCount
+              : 0;
+          final modifiedPages = cmpResult.pageComparisons
+              .where((p) =>
+                  p.hasDifferences &&
+                  p.pageNumber <= cmpResult.docAPageCount &&
+                  p.pageNumber <= cmpResult.docBPageCount)
+              .length;
+          final sim = cmpResult.similarityPercentage;
+          final matchTier = sim >= 80.0
+              ? 'Good Match'
+              : (sim >= 50.0 ? 'Moderate Match' : 'Low Match');
+          final pageDiffs = cmpResult.pageComparisons
+              .where((p) => p.hasDifferences)
+              .take(20)
+              .map((p) => {
+                    'page': p.pageNumber,
+                    'additions': p.additions.take(8).toList(),
+                    'deletions': p.deletions.take(8).toList(),
+                    'docAWords': p.docAWordCount,
+                    'docBWords': p.docBWordCount,
+                  })
+              .toList();
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Compare PDF',
+            outputFilePath: reportFile.path,
+            outputFileName: reportFile.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: reportFile.existsSync() ? reportFile.lengthSync() : 0,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            textContent: cmpResult.summary,
+            extraData: {
+              'similarityPercentage': sim,
+              'matchTier': matchTier,
+              'totalPages': cmpResult.pageComparisons.length,
+              'matchedPages': matchedPages,
+              'modifiedPages': modifiedPages,
+              'addedPages': addedPages,
+              'removedPages': removedPages,
+              'fileAName': originalName,
+              'fileASize': inputFile.lengthSync(),
+              'fileAPages': cmpResult.docAPageCount,
+              'fileAPath': inputFile.path,
+              'fileBName': fileBName,
+              'fileBSize': fileB.lengthSync(),
+              'fileBPages': cmpResult.docBPageCount,
+              'fileBPath': fileB.path,
+              'pageDiffs': pageDiffs,
+            },
+            completionMessage:
+                '$matchTier (${sim.toStringAsFixed(1)}% similarity) between "$originalName" and "$fileBName".',
+          );
+
+        case 'pdf_redact':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Redact PDF',
+              errorMessage: 'Redact PDF requires explicit user confirmation.',
+            );
+          }
+          final rawTargets = params['targets'];
+          final targets = rawTargets is List
+              ? rawTargets.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+              : <String>[];
+          if (targets.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Redact PDF',
+              errorMessage: 'Please select at least one sensitive item or keyword to redact.',
+            );
+          }
+          onStageChange?.call('Permanently redacting sensitive information');
+          final redactRes = await LocalPdfService.redactMultipleTargets(
+            file: inputFile,
+            targets: targets,
+          );
+          final outFile = File(redactRes.document.storagePath!);
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Redact PDF',
+            outputFilePath: outFile.path,
+            outputFileName: outFile.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: outFile.existsSync() ? outFile.lengthSync() : 0,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            extraData: {
+              'redactedCount': redactRes.redactedOccurrences,
+              'originalFilePath': inputFile.path,
+              'originalFileName': originalName,
+              'metadataSanitized': redactRes.metadataSanitized,
+            },
+            completionMessage:
+                'Permanently redacted ${redactRes.redactedOccurrences} sensitive occurrence(s) from "$originalName".',
+          );
+
+        case 'pdf_deskew':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Deskew PDF',
+              errorMessage: 'Deskew PDF requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Straightening tilted scanned pages');
+          final angle = (params['angleDegrees'] as num?)?.toDouble() ?? 0.0;
+          final autoDetect = params['autoDetect'] == true;
+          final deskewRes = await DeskewPdfEngine.deskewPdf(
+            file: inputFile,
+            angleDegrees: angle,
+            autoDetect: autoDetect,
+          );
+          final deskewPath = deskewRes.document.storagePath ?? '';
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Deskew PDF',
+            outputFilePath: deskewPath,
+            outputFileName: deskewPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: deskewRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            extraData: {
+              'originalFilePath': inputFile.path,
+              'originalFileName': originalName,
+              'angleDegrees': angle,
+              'autoDetect': autoDetect,
+            },
+            completionMessage:
+                'Deskewed ${deskewRes.pageCount} page(s) of "$originalName" cleanly.',
+          );
+
+        case 'pdf_alternate_mix':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Alternate & Mix',
+              errorMessage: 'Alternate & Mix requires explicit user confirmation.',
+            );
+          }
+          final mixFiles = <File>[inputFile, ...(additionalFiles ?? const <File>[])];
+          if (mixFiles.length < 2) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Alternate & Mix',
+              errorMessage: 'Alternate & Mix requires at least 2 attached PDF files.',
+            );
+          }
+          onStageChange?.call('Interleaving pages from ${mixFiles.length} PDFs');
+          final revFlags = (params['reverseFlags'] as List?)?.map((e) => e == true).toList();
+          final mixMode = params['mixMode']?.toString() ?? 'interleave';
+          late final LocalPdfResult mixRes;
+          if (mixMode == 'custom_order') {
+            final rawOrder = params['customOrder']?.toString() ?? '';
+            final tokens = rawOrder
+                .split(RegExp(r'[\s,;]+'))
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty)
+                .toList();
+            mixRes = await AlternateMixEngine.alternateAndMixCustomOrder(
+              files: mixFiles,
+              customSequence: tokens,
+            );
+          } else {
+            final unmatchedStr = params['unmatched']?.toString() ?? 'append';
+            final unmatched = unmatchedStr == 'drop'
+                ? UnmatchedPageBehavior.drop
+                : (unmatchedStr == 'alternateBlank'
+                    ? UnmatchedPageBehavior.alternateBlank
+                    : UnmatchedPageBehavior.append);
+            mixRes = await AlternateMixEngine.alternateAndMixMultiple(
+              files: mixFiles,
+              reverseFlags: revFlags,
+              mixMode: mixMode,
+              unmatched: unmatched,
+            );
+          }
+          final mixPath = mixRes.document.storagePath ?? '';
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Alternate & Mix',
+            outputFilePath: mixPath,
+            outputFileName: mixPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: mixRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Combined ${mixFiles.length} PDFs (${mixRes.pageCount} total pages) in $mixMode order.',
+          );
+
+        case 'automated_workflows':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Automated Workflows',
+              errorMessage: 'Automated workflow requires explicit user confirmation.',
+            );
+          }
+          final rawSteps = params['steps'];
+          if (rawSteps is! List || rawSteps.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Automated Workflows',
+              errorMessage: 'Please add at least one operation step to the workflow.',
+            );
+          }
+          // Validate input/output compatibility between consecutive steps
+          const nonPdfOutputTools = {
+            'pdf_to_word',
+            'pdf_to_excel',
+            'pdf_to_powerpoint',
+            'pdf_to_jpg',
+            'pdf_to_png',
+            'pdf_to_text',
+            'pdf_to_markdown',
+            'pdf_extract_images',
+            'pdf_summarize',
+          };
+          for (int i = 0; i < rawSteps.length - 1; i++) {
+            final curId = (rawSteps[i] as Map)['toolId']?.toString() ?? '';
+            final nextId = (rawSteps[i + 1] as Map)['toolId']?.toString() ?? '';
+            if (nonPdfOutputTools.contains(curId) && nextId != 'save' && nextId != 'share') {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Automated Workflows',
+                errorMessage:
+                    'Incompatible workflow steps: Step ${i + 1} ($curId) does not output a PDF, so Step ${i + 2} ($nextId) cannot process its output.',
+              );
+            }
+          }
+          File currentFile = inputFile;
+          final stepResults = <Map<String, dynamic>>[];
+          ToolExecutionResult? lastResult;
+          for (int i = 0; i < rawSteps.length; i++) {
+            final step = Map<String, dynamic>.from(rawSteps[i] as Map);
+            final stepToolId = step['toolId']?.toString() ?? '';
+            final stepToolName = step['toolName']?.toString() ?? stepToolId;
+            final stepParams = <String, dynamic>{
+              ...?(step['params'] is Map ? Map<String, dynamic>.from(step['params'] as Map) : null),
+              'confirmed': true,
+            };
+            onStageChange?.call('Step ${i + 1}/${rawSteps.length}: Running $stepToolName');
+            final stepRes = await executeTool(
+              toolId: stepToolId,
+              inputFile: currentFile,
+              additionalFiles: additionalFiles,
+              params: stepParams,
+              onStageChange: (subStage) {
+                onStageChange?.call('Step ${i + 1}/${rawSteps.length} ($stepToolName): $subStage');
+              },
+            );
+            stepResults.add({
+              'step': i + 1,
+              'toolId': stepToolId,
+              'toolName': stepToolName,
+              'success': stepRes.success,
+              'message': stepRes.success ? stepRes.completionMessage : (stepRes.errorMessage ?? 'Failed'),
+              if (stepRes.outputFilePath != null) 'outputFilePath': stepRes.outputFilePath,
+            });
+            if (!stepRes.success || stepRes.outputFilePath == null) {
+              return ToolExecutionResult(
+                success: false,
+                toolId: toolId,
+                toolName: 'Automated Workflows',
+                completionMessage: 'Workflow stopped at step ${i + 1} ($stepToolName).',
+                errorMessage: 'Step ${i + 1} ($stepToolName) failed: ${stepRes.errorMessage ?? "Unknown error"}',
+                stepResults: stepResults,
+              );
+            }
+            currentFile = File(stepRes.outputFilePath!);
+            lastResult = stepRes;
+          }
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Automated Workflows',
+            outputFilePath: lastResult!.outputFilePath,
+            outputFileName: lastResult.outputFileName,
+            outputFileSize: lastResult.outputFileSize,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: lastResult.outputMimeType,
+            generatedFiles: lastResult.generatedFiles,
+            textContent: lastResult.textContent,
+            stepResults: stepResults,
+            completionMessage:
+                'Completed all ${stepResults.length} workflow step(s) successfully.',
           );
 
         default:
@@ -1049,14 +3272,6 @@ class AiToolOrchestrator {
             toolName: toolId,
             errorMessage: 'Tool "$toolId" execution is pending or not mapped.',
           );
-      }
-    } catch (e) {
-      debugPrint('[AI-ORCHESTRATOR] Execution error: $e');
-      return ToolExecutionResult.failure(
-        toolId: toolId,
-        toolName: toolId,
-        errorMessage: e.toString().replaceFirst('Exception: ', ''),
-      );
     }
   }
 }

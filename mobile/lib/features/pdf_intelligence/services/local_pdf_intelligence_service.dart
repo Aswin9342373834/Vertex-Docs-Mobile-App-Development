@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
@@ -11,6 +12,7 @@ import '../../pdf_tools/services/local_pdf_service.dart';
 import '../models/markdown_conversion_model.dart';
 import '../models/pdf_translation_model.dart';
 import 'ocr_service.dart';
+import 'translation/pdf_text_extraction_service.dart';
 
 class PdfTranslationException implements Exception {
   final String message;
@@ -248,6 +250,30 @@ class LocalPdfIntelligenceService {
   }) async {
     final startTime = DateTime.now();
     final pagesMap = await extractPagesText(pdfBytes);
+
+    // Fallback to OCR for scanned pages when embedded text is missing/minimal
+    final emptyPages = pagesMap.entries
+        .where((e) => e.value.trim().length < 15)
+        .map((e) => e.key)
+        .toList();
+    if (emptyPages.isNotEmpty) {
+      try {
+        final ocrInspection = await PdfTextExtractionService.extract(
+          pdfBytes: Uint8List.fromList(pdfBytes),
+          selectedPages: emptyPages,
+        );
+        for (final entry in ocrInspection.pagesText.entries) {
+          if (entry.value.trim().isNotEmpty) {
+            pagesMap[entry.key] = entry.value.trim();
+          }
+        }
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[LocalPdfIntelligenceService] OCR fallback skipped: $e');
+        }
+      }
+    }
+
     final buffer = StringBuffer();
 
     final cleanTitle = fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
@@ -402,6 +428,9 @@ class LocalPdfIntelligenceService {
       candidatePaths.addAll([
         '/system/fonts/NotoSansTamil-Regular.ttf',
         '/system/fonts/NotoSansTamilUI-Regular.ttf',
+        '/system/fonts/NotoSansTamil-VF.ttf',
+        '/system/fonts/NotoSansTamilUI-VF.ttf',
+        '/product/fonts/NotoSansTamil-Regular.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
         'C:\\Windows\\Fonts\\latha.ttf',
       ]);
@@ -409,6 +438,8 @@ class LocalPdfIntelligenceService {
       candidatePaths.addAll([
         '/system/fonts/NotoSansDevanagari-Regular.ttf',
         '/system/fonts/NotoSansDevanagariUI-Regular.ttf',
+        '/system/fonts/NotoSansDevanagari-VF.ttf',
+        '/system/fonts/NotoSansDevanagariUI-VF.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
         'C:\\Windows\\Fonts\\mangal.ttf',
       ]);
@@ -600,13 +631,13 @@ class LocalPdfIntelligenceService {
     );
   }
 
-  /// Saves a `.md` markdown string directly into Local Vault.
+  /// Saves a `.md` markdown string directly into Local Vault as UTF-8.
   static Future<File> saveMarkdownFile(String markdown, String fileName) async {
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
     final cleanName = fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final file = File('${vaultDir.path}/${cleanName}_$timestamp.md');
-    await file.writeAsString(markdown, flush: true);
+    await file.writeAsString(markdown, encoding: utf8, flush: true);
     return file;
   }
 }

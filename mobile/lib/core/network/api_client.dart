@@ -229,7 +229,7 @@ class ApiClient {
           );
           final retryResponse = await _client
               .get(Uri.parse(resolvedUrl), headers: retriedHeaders)
-              .timeout(const Duration(seconds: 15));
+              .timeout(timeoutDuration);
           return _handleResponse(retryResponse);
         }
       }
@@ -561,9 +561,18 @@ class ApiClient {
           .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final newAccess = data['accessToken']?.toString();
-        final newRefresh = data['refreshToken']?.toString();
+        final decoded = jsonDecode(response.body);
+        final Map<String, dynamic>? payload = decoded is Map<String, dynamic>
+            ? (decoded['data'] is Map<String, dynamic>
+                ? decoded['data'] as Map<String, dynamic>
+                : decoded)
+            : (decoded is Map
+                ? Map<String, dynamic>.from(
+                    decoded['data'] is Map ? decoded['data'] as Map : decoded,
+                  )
+                : null);
+        final newAccess = payload?['accessToken']?.toString();
+        final newRefresh = payload?['refreshToken']?.toString();
         if (newAccess != null &&
             newAccess.isNotEmpty &&
             newRefresh != null &&
@@ -576,13 +585,17 @@ class ApiClient {
         }
       }
 
-      // Refresh failed or token revoked
-      await TokenStorage.clearTokens();
-      onAuthenticationLost?.call();
+      // Clear stored session only on explicit auth rejection or invalid 200 payload.
+      // Preserve tokens on transient 5xx responses so temporary server restarts do not log users out.
+      if (response.statusCode == 401 ||
+          response.statusCode == 403 ||
+          response.statusCode == 200) {
+        await TokenStorage.clearTokens();
+        onAuthenticationLost?.call();
+      }
       return false;
     } catch (_) {
-      await TokenStorage.clearTokens();
-      onAuthenticationLost?.call();
+      // Transient network or timeout errors must not destroy valid stored tokens.
       return false;
     }
   }
