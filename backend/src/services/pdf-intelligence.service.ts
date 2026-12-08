@@ -285,6 +285,7 @@ export class PdfIntelligenceService {
 
     const rawLang = (options.language || "en").trim();
     const langKey = rawLang.toLowerCase();
+    const baseLangKey = langKey.split(/[-_\s]/)[0];
     const isAutoDetect =
       langKey === "auto" ||
       langKey === "auto detect" ||
@@ -296,8 +297,9 @@ export class PdfIntelligenceService {
     } else {
       const matched =
         SUPPORTED_LANGUAGES[langKey] ||
+        SUPPORTED_LANGUAGES[baseLangKey] ||
         Object.values(SUPPORTED_LANGUAGES).find(
-          (v) => v.toLowerCase() === langKey
+          (v) => v.toLowerCase() === langKey || v.toLowerCase() === baseLangKey
         );
       if (!matched) {
         throw new AppError(
@@ -333,8 +335,8 @@ Respond in valid JSON format with this exact structure:
   "pageReferences": [{"page": 1, "topic": "Brief topic"}]
 }`;
 
-    // Map-reduce chunking for large documents so content is never silently truncated
-    const CHUNK_SIZE = 12000;
+    // Map-reduce chunking for very large documents so content is never silently truncated
+    const CHUNK_SIZE = 60000;
     let combinedContext = fullText;
     if (fullText.length > CHUNK_SIZE) {
       const chunks: string[] = [];
@@ -368,7 +370,12 @@ Respond in valid JSON format with this exact structure:
 
     let parsedResponse: any = {};
     try {
-      parsedResponse = JSON.parse(completion.text);
+      const cleanedJson = completion.text
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      parsedResponse = JSON.parse(cleanedJson);
     } catch {
       // Fallback if provider didn't return strict JSON
       parsedResponse = {

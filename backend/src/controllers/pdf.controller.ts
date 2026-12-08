@@ -53,6 +53,49 @@ export class PdfController {
   }
 
   /**
+   * Saves output buffer to Cloud Vault only when the user has active Cloud Access
+   * and saveToVault is not disabled; otherwise returns fileBase64 inline so FREE
+   * users and local-vault workflows receive the real generated output file.
+   */
+  private static async persistOrInlineResult(
+    req: Request,
+    userId: string,
+    buffer: Buffer,
+    options: {
+      title: string;
+      originalName: string;
+      mimeType?: string;
+      description?: string;
+    }
+  ): Promise<{ savedDoc: any | null; fileBase64?: string }> {
+    const cloudAccess = await checkCloudAccessForUser(userId, "POST");
+    const shouldSaveToVault =
+      cloudAccess.allowed &&
+      req.body?.saveToVault !== "false" &&
+      req.body?.saveToVault !== false;
+
+    let savedDoc: any | null = null;
+    if (shouldSaveToVault) {
+      savedDoc = await DocumentService.saveBufferAsDocument(userId, buffer, {
+        title: options.title,
+        originalName: options.originalName,
+        mimeType: options.mimeType,
+        description: options.description,
+      });
+    }
+
+    const returnBase64 =
+      !savedDoc ||
+      req.body?.returnBase64 === "true" ||
+      req.body?.returnBase64 === true;
+
+    return {
+      savedDoc,
+      fileBase64: returnBase64 ? buffer.toString("base64") : undefined,
+    };
+  }
+
+  /**
    * 1. POST /api/pdf/merge
    */
   public static async merge(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -97,20 +140,32 @@ export class PdfController {
 
       const title = typeof req.body.title === "string" ? req.body.title : undefined;
       const { mergedBytes, totalPages } = await PdfService.mergePdfBuffers(buffersToMerge);
+      const outFileName = `${title || "Merged_Document"}.pdf`;
 
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, mergedBytes, {
-        title: title || `Merged Document - ${buffersToMerge.length} files`,
-        originalName: `${title || "Merged_Document"}.pdf`,
-        description: `Merged from ${buffersToMerge.length} source documents (${totalPages} total pages)`,
-      });
+      const { savedDoc, fileBase64 } = await PdfController.persistOrInlineResult(
+        req,
+        req.user.id,
+        Buffer.from(mergedBytes),
+        {
+          title: title || `Merged Document - ${buffersToMerge.length} files`,
+          originalName: outFileName,
+          description: `Merged from ${buffersToMerge.length} source documents (${totalPages} total pages)`,
+        }
+      );
 
       res.status(201).json({
         message: "PDF documents merged successfully",
-        document: {
-          ...savedDoc,
-          totalPages,
-          downloadUrl: `/api/documents/${savedDoc.id}/download`,
-        },
+        totalPages,
+        fileName: outFileName,
+        fileBase64,
+        pdfBase64: fileBase64,
+        document: savedDoc
+          ? {
+              ...savedDoc,
+              totalPages,
+              downloadUrl: `/api/documents/${savedDoc.id}/download`,
+            }
+          : null,
       });
     } catch (err) {
       next(err);
@@ -470,15 +525,18 @@ export class PdfController {
 
       const result = await PdfAdvancedService.compressPdf(buffer, level);
 
-      let savedDoc = null;
-      if (req.body?.saveToVault !== "false" && req.body?.saveToVault !== false) {
-        const baseName = originalName.replace(/\.pdf$/i, "");
-        savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.compressedBuffer, {
+      const baseName = originalName.replace(/\.pdf$/i, "");
+      const outFileName = `${baseName}_compressed.pdf`;
+      const { savedDoc, fileBase64 } = await PdfController.persistOrInlineResult(
+        req,
+        req.user.id,
+        result.compressedBuffer,
+        {
           title: `${baseName} (Compressed - ${result.reductionPercentage}%)`,
-          originalName: `${baseName}_compressed.pdf`,
+          originalName: outFileName,
           description: `PDF compressed with ${level} preset. Saved ${result.reductionPercentage}% space.`,
-        });
-      }
+        }
+      );
 
       res.status(200).json({
         message: result.isReduced
@@ -489,6 +547,9 @@ export class PdfController {
         reductionPercentage: result.reductionPercentage,
         isReduced: result.isReduced,
         level: result.level,
+        fileName: outFileName,
+        fileBase64,
+        pdfBase64: fileBase64,
         document: savedDoc,
       });
     } catch (err) {
@@ -653,18 +714,29 @@ export class PdfController {
 
       const result = await PdfAdvancedService.wordToPdf(buffer, originalName);
 
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.pdfBuffer, {
-        title: result.title,
-        originalName: `${result.title}.pdf`,
-        description: `Converted from Word document (${originalName})`,
-      });
+      const outFileName = `${result.title}.pdf`;
+      const { savedDoc, fileBase64 } = await PdfController.persistOrInlineResult(
+        req,
+        req.user.id,
+        result.pdfBuffer,
+        {
+          title: result.title,
+          originalName: outFileName,
+          description: `Converted from Word document (${originalName})`,
+        }
+      );
 
       res.status(201).json({
         message: "Word document converted to PDF successfully",
-        document: {
-          ...savedDoc,
-          totalPages: result.totalPages,
-        },
+        document: savedDoc
+          ? {
+              ...savedDoc,
+              totalPages: result.totalPages,
+            }
+          : null,
+        fileName: outFileName,
+        fileBase64,
+        pdfBase64: fileBase64,
         totalPages: result.totalPages,
         title: result.title,
       });
@@ -685,18 +757,29 @@ export class PdfController {
 
       const result = await PdfAdvancedService.powerpointToPdf(buffer, originalName);
 
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.pdfBuffer, {
-        title: result.title,
-        originalName: `${result.title}.pdf`,
-        description: `Converted from PowerPoint presentation (${originalName})`,
-      });
+      const outFileName = `${result.title}.pdf`;
+      const { savedDoc, fileBase64 } = await PdfController.persistOrInlineResult(
+        req,
+        req.user.id,
+        result.pdfBuffer,
+        {
+          title: result.title,
+          originalName: outFileName,
+          description: `Converted from PowerPoint presentation (${originalName})`,
+        }
+      );
 
       res.status(201).json({
         message: "PowerPoint presentation converted to PDF successfully",
-        document: {
-          ...savedDoc,
-          totalSlides: result.totalSlides,
-        },
+        document: savedDoc
+          ? {
+              ...savedDoc,
+              totalSlides: result.totalSlides,
+            }
+          : null,
+        fileName: outFileName,
+        fileBase64,
+        pdfBase64: fileBase64,
         totalSlides: result.totalSlides,
         title: result.title,
       });
@@ -724,15 +807,24 @@ export class PdfController {
       const result = await PdfAdvancedService.excelToPdf(buffer, options);
 
       const baseName = originalName.replace(/\.(xlsx|xls)$/i, "");
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.pdfBuffer, {
-        title: baseName,
-        originalName: `${baseName}.pdf`,
-        description: `Converted from Excel workbook (${result.sheetCount} sheets, ${result.totalRows} rows)`,
-      });
+      const outFileName = `${baseName}.pdf`;
+      const { savedDoc, fileBase64 } = await PdfController.persistOrInlineResult(
+        req,
+        req.user.id,
+        result.pdfBuffer,
+        {
+          title: baseName,
+          originalName: outFileName,
+          description: `Converted from Excel workbook (${result.sheetCount} sheets, ${result.totalRows} rows)`,
+        }
+      );
 
       res.status(201).json({
         message: "Excel workbook converted to PDF successfully",
         document: savedDoc,
+        fileName: outFileName,
+        fileBase64,
+        pdfBase64: fileBase64,
         sheetCount: result.sheetCount,
         totalRows: result.totalRows,
         sheetsConverted: result.sheetsConverted,
@@ -850,17 +942,25 @@ export class PdfController {
 
       const baseName = originalName.replace(/\.pdf$/i, "");
       const result = await PdfAdvancedService.pdfToWord(buffer, baseName);
+      const outFileName = `${baseName}.docx`;
 
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.docxBuffer, {
-        title: baseName,
-        originalName: `${baseName}.docx`,
-        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        description: `Editable DOCX converted from ${originalName}`,
-      });
+      const { savedDoc, fileBase64 } = await PdfController.persistOrInlineResult(
+        req,
+        req.user.id,
+        result.docxBuffer,
+        {
+          title: baseName,
+          originalName: outFileName,
+          mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          description: `Editable DOCX converted from ${originalName}`,
+        }
+      );
 
       res.status(201).json({
         message: "PDF converted to editable Word document successfully",
         document: savedDoc,
+        fileName: outFileName,
+        fileBase64,
         title: result.title,
         totalParagraphs: result.totalParagraphs,
       });
@@ -881,17 +981,25 @@ export class PdfController {
 
       const baseName = originalName.replace(/\.pdf$/i, "");
       const result = await PdfAdvancedService.pdfToPowerpoint(buffer, baseName);
+      const outFileName = `${baseName}.pptx`;
 
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.pptxBuffer, {
-        title: baseName,
-        originalName: `${baseName}.pptx`,
-        mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        description: `PowerPoint presentation converted from ${originalName} (${result.totalSlides} slides)`,
-      });
+      const { savedDoc, fileBase64 } = await PdfController.persistOrInlineResult(
+        req,
+        req.user.id,
+        result.pptxBuffer,
+        {
+          title: baseName,
+          originalName: outFileName,
+          mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+          description: `PowerPoint presentation converted from ${originalName} (${result.totalSlides} slides)`,
+        }
+      );
 
       res.status(201).json({
         message: "PDF converted to PowerPoint presentation successfully",
         document: savedDoc,
+        fileName: outFileName,
+        fileBase64,
         title: result.title,
         totalSlides: result.totalSlides,
       });
@@ -912,17 +1020,25 @@ export class PdfController {
 
       const baseName = originalName.replace(/\.pdf$/i, "");
       const result = await PdfAdvancedService.pdfToExcel(buffer, baseName);
+      const outFileName = `${baseName}.xlsx`;
 
-      const savedDoc = await DocumentService.saveBufferAsDocument(req.user.id, result.xlsxBuffer, {
-        title: baseName,
-        originalName: `${baseName}.xlsx`,
-        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        description: `Excel spreadsheet extracted from ${originalName} (${result.rowCount} rows, ${result.columnCount} columns)`,
-      });
+      const { savedDoc, fileBase64 } = await PdfController.persistOrInlineResult(
+        req,
+        req.user.id,
+        result.xlsxBuffer,
+        {
+          title: baseName,
+          originalName: outFileName,
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          description: `Excel spreadsheet extracted from ${originalName} (${result.rowCount} rows, ${result.columnCount} columns)`,
+        }
+      );
 
       res.status(201).json({
         message: "PDF converted to Excel spreadsheet successfully",
         document: savedDoc,
+        fileName: outFileName,
+        fileBase64,
         rowCount: result.rowCount,
         columnCount: result.columnCount,
         previewRows: result.previewRows,
