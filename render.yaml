@@ -28,6 +28,8 @@ services:
         value: gemini-2.5-flash
       - key: GEMINI_TIMEOUT_MS
         value: "30000"
+      - key: ALLOW_STAGING_REGISTRATION
+        value: "true"
       # Neon Pooled Connection String (use -pooler endpoint with pgbouncer=true&sslmode=require&connect_timeout=15&pool_timeout=15)
       - key: DATABASE_URL
         sync: false

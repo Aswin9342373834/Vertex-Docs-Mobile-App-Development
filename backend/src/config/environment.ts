@@ -80,6 +80,10 @@ const envSchema = z.object({
   LEGAL_DOCUMENTS_APPROVED: z
     .preprocess((val) => val === "true" || val === true, z.boolean())
     .default(false),
+  // Staging-only registration flag (must remain false in production)
+  ALLOW_STAGING_REGISTRATION: z
+    .preprocess((val) => val === "true" || val === true, z.boolean())
+    .default(false),
   // Google OAuth 2.0 / OpenID Connect
   GOOGLE_WEB_CLIENT_ID: z.string().optional().default(""),
 });

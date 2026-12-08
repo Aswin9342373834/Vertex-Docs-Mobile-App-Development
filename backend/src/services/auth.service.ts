@@ -45,13 +45,15 @@ export class AuthService {
   public static async register(input: RegisterInput): Promise<RegisterResponse> {
     const isProduction = (env.NODE_ENV || "development").toLowerCase() === "production";
     const isLegalApproved = Boolean(env.LEGAL_DOCUMENTS_APPROVED);
+    const isStagingRegistrationEnabled = Boolean(env.ALLOW_STAGING_REGISTRATION);
 
     // Hard gate: Do not permit public production registration with unapproved draft legal documents
-    if (isProduction && !isLegalApproved) {
+    // unless explicitly enabled for authorized staging testing via ALLOW_STAGING_REGISTRATION=true.
+    if (isProduction && !isLegalApproved && !isStagingRegistrationEnabled) {
       throw new AppError(
         503,
         "ServiceUnavailable",
-        "Public account registration is temporarily paused pending formal legal document publication."
+        "Public account registration is temporarily paused pending formal legal document publication. Internal testers must use an authorized staging account or contact the team lead."
       );
     }
 
