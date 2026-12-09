@@ -195,10 +195,6 @@ export class AuthService {
       });
     }
 
-    await prisma.consentAuditLog.createMany({
-      data: auditEntries,
-    });
-
     const accessToken = signAccessToken({
       id: user.id,
       email: user.email,
@@ -209,17 +205,21 @@ export class AuthService {
     const tokenHash = hashToken(rawRefreshToken);
     const expiresAt = getRefreshTokenExpiresAt();
 
-    await prisma.refreshToken.create({
-      data: {
-        tokenHash,
-        userId: user.id,
-        expiresAt,
-        deviceInfo: "Mobile App",
-        lastActiveAt: new Date(),
-      },
-    });
-
-    await PresenceService.recordHeartbeat(user.id).catch(() => {});
+    await Promise.all([
+      prisma.consentAuditLog.createMany({
+        data: auditEntries,
+      }),
+      prisma.refreshToken.create({
+        data: {
+          tokenHash,
+          userId: user.id,
+          expiresAt,
+          deviceInfo: "Mobile App",
+          lastActiveAt: now,
+        },
+      }),
+      PresenceService.recordHeartbeat(user.id, { skipSessionTouch: true }).catch(() => {}),
+    ]);
     adminEventsBus.emitDomainEvent("USER_REGISTERED");
 
     const hasCloudAccess =
@@ -368,46 +368,52 @@ export class AuthService {
     const rawRefreshToken = generateRefreshTokenString();
     const tokenHash = hashToken(rawRefreshToken);
     const expiresAt = getRefreshTokenExpiresAt();
+    const loginTimestamp = new Date();
 
-    await prisma.refreshToken.create({
-      data: {
-        tokenHash,
+    const postLoginWrites: Promise<unknown>[] = [
+      prisma.refreshToken.create({
+        data: {
+          tokenHash,
+          userId: user.id,
+          expiresAt,
+          deviceInfo: input.deviceInfo || "Mobile App",
+          ipAddress: input.ipAddress || null,
+          lastActiveAt: loginTimestamp,
+        },
+      }),
+      prisma.user.update({
+        where: { id: user.id },
+        data: { lastLoginAt: loginTimestamp },
+      }),
+      AdminAuditService.recordLoginAttempt({
         userId: user.id,
-        expiresAt,
-        deviceInfo: input.deviceInfo || "Mobile App",
-        ipAddress: input.ipAddress || null,
-        lastActiveAt: new Date(),
-      },
-    });
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-
-    await AdminAuditService.recordLoginAttempt({
-      userId: user.id,
-      email: user.email,
-      role: user.role,
-      success: true,
-      ipAddress: input.ipAddress,
-      userAgent: input.userAgent,
-    });
-
-    if (isAdminRole(user.role)) {
-      await AdminAuditService.log({
-        actorId: user.id,
-        actorEmail: user.email,
-        actorRole: user.role,
-        action: "ADMIN_LOGIN_SUCCESS",
-        targetType: "USER",
-        targetId: user.id,
-        result: "SUCCESS",
-        metadata: { deviceInfo: input.deviceInfo || "Unknown" },
+        email: user.email,
+        role: user.role,
+        success: true,
         ipAddress: input.ipAddress,
         userAgent: input.userAgent,
-      });
+      }),
+      PresenceService.recordHeartbeat(user.id, { skipSessionTouch: true }).catch(() => {}),
+    ];
+
+    if (isAdminRole(user.role)) {
+      postLoginWrites.push(
+        AdminAuditService.log({
+          actorId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          action: "ADMIN_LOGIN_SUCCESS",
+          targetType: "USER",
+          targetId: user.id,
+          result: "SUCCESS",
+          metadata: { deviceInfo: input.deviceInfo || "Unknown" },
+          ipAddress: input.ipAddress,
+          userAgent: input.userAgent,
+        })
+      );
     }
+
+    await Promise.all(postLoginWrites);
 
     const plan = (user.storagePlan || "FREE").toUpperCase();
     const status = (user.subscriptionStatus || "FREE").toUpperCase();
@@ -416,8 +422,8 @@ export class AuthService {
       plan === "PRO_MONTHLY" ||
       plan === "PRO_YEARLY" ||
       status === "ACTIVE";
-    const now = new Date();
-    const hasPastExpiry = user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < now;
+    const hasPastExpiry =
+      user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < loginTimestamp;
     const isExpired =
       status === "EXPIRED" ||
       hasPastExpiry ||
@@ -434,7 +440,6 @@ export class AuthService {
         ]
       : undefined;
 
-    await PresenceService.recordHeartbeat(user.id).catch(() => {});
     adminEventsBus.emitDomainEvent("USER_LOGIN");
 
     return {
@@ -616,17 +621,21 @@ export class AuthService {
     const rawRefreshToken = generateRefreshTokenString();
     const tokenHash = hashToken(rawRefreshToken);
     const expiresAt = getRefreshTokenExpiresAt();
+    const now = new Date();
 
-    await prisma.refreshToken.create({
-      data: {
-        tokenHash,
-        userId: user.id,
-        expiresAt,
-        deviceInfo: input.deviceInfo || "Mobile App (Google)",
-        ipAddress: input.ipAddress || null,
-        lastActiveAt: new Date(),
-      },
-    });
+    await Promise.all([
+      prisma.refreshToken.create({
+        data: {
+          tokenHash,
+          userId: user.id,
+          expiresAt,
+          deviceInfo: input.deviceInfo || "Mobile App (Google)",
+          ipAddress: input.ipAddress || null,
+          lastActiveAt: now,
+        },
+      }),
+      PresenceService.recordHeartbeat(user.id, { skipSessionTouch: true }).catch(() => {}),
+    ]);
 
     const plan = (user.storagePlan || "FREE").toUpperCase();
     const status = (user.subscriptionStatus || "FREE").toUpperCase();
@@ -635,13 +644,11 @@ export class AuthService {
       plan === "PRO_MONTHLY" ||
       plan === "PRO_YEARLY" ||
       status === "ACTIVE";
-    const now = new Date();
     const hasPastExpiry = user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < now;
     const isExpired =
       status === "EXPIRED" ||
       hasPastExpiry ||
       (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
-    await PresenceService.recordHeartbeat(user.id).catch(() => {});
     adminEventsBus.emitDomainEvent("USER_LOGIN");
 
     const hasCloudAccess = isPaidPlan && !isExpired && status !== "FREE";
