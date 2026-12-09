@@ -84,6 +84,8 @@ const envSchema = z.object({
   ALLOW_STAGING_REGISTRATION: z
     .preprocess((val) => val === "true" || val === true, z.boolean())
     .default(false),
+  // Optional comma-separated allowlist of approved tester emails or @domains for staging
+  STAGING_ALLOWED_EMAILS: z.string().optional().default(""),
   // Google OAuth 2.0 / OpenID Connect
   GOOGLE_WEB_CLIENT_ID: z.string().optional().default(""),
 });

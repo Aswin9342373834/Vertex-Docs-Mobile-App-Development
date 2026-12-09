@@ -57,6 +57,29 @@ export class AuthService {
       );
     }
 
+    // Optional staging allowlist: if STAGING_ALLOWED_EMAILS is configured while legal docs are draft,
+    // restrict registration to approved tester emails or @domains.
+    const allowlistRaw = (env.STAGING_ALLOWED_EMAILS || "").trim();
+    if (!isLegalApproved && isStagingRegistrationEnabled && allowlistRaw.length > 0) {
+      const normalizedEmail = input.email.trim().toLowerCase();
+      const allowedEntries = allowlistRaw
+        .split(",")
+        .map((entry) => entry.trim().toLowerCase())
+        .filter((entry) => entry.length > 0);
+      const isAllowed = allowedEntries.some((entry) =>
+        entry.startsWith("@")
+          ? normalizedEmail.endsWith(entry)
+          : normalizedEmail === entry
+      );
+      if (!isAllowed) {
+        throw new AppError(
+          403,
+          "Forbidden",
+          "Staging registration is restricted to approved tester emails. Please contact your team lead for access."
+        );
+      }
+    }
+
     const existing = await prisma.user.findUnique({
       where: { email: input.email },
       select: { id: true },
