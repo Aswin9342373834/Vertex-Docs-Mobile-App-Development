@@ -27,8 +27,22 @@ export interface AdminEventBrokerAdapter {
   publish(event: AdminDomainEvent): void | Promise<void>;
 }
 
+export interface AdminEventBusDiagnostics {
+  transport: "process-local-event-emitter";
+  multiInstanceSupported: false;
+  activeListeners: number;
+  emittedCount: number;
+}
+
+/**
+ * Process-local event bus for immediate SSE snapshot pushes within a single
+ * Node.js backend instance. Does NOT broadcast across horizontally scaled
+ * instances; cross-instance updates rely on periodic PostgreSQL-backed SSE
+ * snapshots and REST polling.
+ */
 class AdminEventsBus extends EventEmitter {
   private externalAdapter: AdminEventBrokerAdapter | null = null;
+  private emittedCount = 0;
 
   public setExternalAdapter(adapter: AdminEventBrokerAdapter | null): void {
     this.externalAdapter = adapter;
@@ -39,6 +53,7 @@ class AdminEventsBus extends EventEmitter {
   }
 
   public emitDomainEvent(type: AdminDomainEventType): void {
+    this.emittedCount += 1;
     const event: AdminDomainEvent = {
       type,
       timestamp: new Date().toISOString(),
@@ -55,6 +70,15 @@ class AdminEventsBus extends EventEmitter {
    */
   public receiveExternalEvent(event: AdminDomainEvent): void {
     this.emit("domain-event", event);
+  }
+
+  public getDiagnostics(): AdminEventBusDiagnostics {
+    return {
+      transport: "process-local-event-emitter",
+      multiInstanceSupported: false,
+      activeListeners: this.listenerCount("domain-event"),
+      emittedCount: this.emittedCount,
+    };
   }
 }
 
