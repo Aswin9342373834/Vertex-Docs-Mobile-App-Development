@@ -16,6 +16,7 @@
     "test:phase8": "tsx src/tests/phase8-production-audit.test.ts",
     "test:auth": "tsx src/tests/auth.test.ts",
     "test:admin": "tsx src/tests/admin-control-center.test.ts",
+    "test:startup": "tsx src/tests/startup-migrations.test.ts",
     "test:ollama": "tsx src/tests/ollama.test.ts",
     "test:rate-limit": "tsx src/tests/rate-limiting.test.ts",
     "test:pdf": "tsx src/tests/pdf-merge.test.ts",
