@@ -160,13 +160,8 @@ class _VertexSummarizerScreenState extends State<VertexSummarizerScreen> {
       if (!await file.exists()) {
         throw Exception('Attached PDF file no longer exists on device.');
       }
-      final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) {
-        throw Exception('Attached PDF file is empty (0 bytes).');
-      }
-
-      final res = await AiIntelligenceApiService.summarize(
-        fileBytes: bytes,
+      final res = await AiIntelligenceApiService.summarizeWithOcrFallback(
+        file: file,
         fileName: widget.fileName,
         mode: _mode,
         customInstruction: _mode == SummaryMode.custom

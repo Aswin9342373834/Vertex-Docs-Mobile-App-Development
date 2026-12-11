@@ -62,6 +62,13 @@ class AiAssistantProvider extends ChangeNotifier {
   static const Set<String> vertexWorkspaceToolIds = {};
 
   static const Set<String> _interactiveToolIds = {
+    'pdf_merge',
+    'pdf_organize',
+    'pdf_scan_to_pdf',
+    'pdf_page_numbers',
+    'pdf_watermark',
+    'pdf_crop',
+    'pdf_edit',
     'pdf_split_by_size',
     'pdf_split_by_text',
     'pdf_split_in_half',
@@ -446,24 +453,32 @@ class AiAssistantProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Fetches real-time quota, plan usage, and VertexAI status from backend
+  /// Fetches real-time quota, plan usage, and VertexAI status from backend in parallel
   Future<void> loadUsage() async {
-    try {
-      final usageModel = await AiApiService.getUsage();
+    final results = await Future.wait<Object?>([
+      AiApiService.getUsage().then<Object?>((v) => v).catchError((e) {
+        if (kDebugMode) {
+          debugPrint('[AiAssistantProvider] Failed to load usage: $e');
+        }
+        return null;
+      }),
+      AiApiService.getStatus().then<Object?>((v) => v).catchError((e) {
+        debugPrint('[AI-DIAGNOSTIC] VertexAI status check failed: $e');
+        return null;
+      }),
+    ]);
+
+    final usageModel = results[0] as AssistantUsageModel?;
+    if (usageModel != null) {
       _usage = usageModel;
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('[AiAssistantProvider] Failed to load usage: $e');
-      }
+    } else {
       _usage ??= AssistantUsageModel.initialFree();
     }
 
-    // Verify VertexAI (Gemini-backed) service status
-    try {
-      final status = await AiApiService.getStatus();
+    final status = results[1] as Map<String, dynamic>?;
+    if (status != null) {
       _isAiOnline = status['online'] == true || status['configured'] == true;
-    } catch (e) {
-      debugPrint('[AI-DIAGNOSTIC] VertexAI status check failed: $e');
+    } else {
       _isAiOnline = false;
     }
 
@@ -612,6 +627,38 @@ class AiAssistantProvider extends ChangeNotifier {
   }
 
   // ==================== SEND MESSAGE & VERTEXAI (GEMINI) ROUTING ====================
+
+  /// Returns true only when the prompt requires transmitting data to Cloud AI.
+  /// Local PDF tools and local follow-up actions do not require Cloud AI consent.
+  bool requiresCloudAiConsentForPrompt(String prompt) {
+    if (isLocalAi) return false;
+    final clean = prompt.trim();
+    if (clean.isEmpty) return false;
+
+    final resolvedPending = _resolvePendingToolWithReply(clean);
+    if (resolvedPending != null &&
+        !AiToolOrchestrator.isCloudAiTool(resolvedPending.toolId)) {
+      return false;
+    }
+
+    if (_isFollowUpProceedCommand(clean)) {
+      final recovered = _recoverPendingToolIntent();
+      if (recovered != null &&
+          !AiToolOrchestrator.isCloudAiTool(recovered.toolId)) {
+        return false;
+      }
+    }
+
+    if (!_isExploratoryQuestion(clean)) {
+      final directIntent = AiToolOrchestrator.detectIntent(clean);
+      if (directIntent != null &&
+          !AiToolOrchestrator.isCloudAiTool(directIntent.toolId)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
 
   /// Sends a message inside the active conversation via Gemini-backed VertexAI
   Future<void> sendMessage(
@@ -815,7 +862,7 @@ class AiAssistantProvider extends ChangeNotifier {
       return false;
     }
 
-    if (files.isEmpty) {
+    if (files.isEmpty && toolIntent.toolId != 'pdf_scan_to_pdf') {
       _pendingToolIntent = toolIntent;
       _messages.add(
         AiMessageModel(
@@ -1093,6 +1140,27 @@ class AiAssistantProvider extends ChangeNotifier {
       }
     }
     _pendingToolIntent = null;
+
+    // Fast path: dispatch deterministic local PDF tools immediately without
+    // waiting on a Gemini LLM round-trip or triggering Cloud AI transmission.
+    if (!_isExploratoryQuestion(cleanText)) {
+      final localToolIntent = AiToolOrchestrator.detectIntent(cleanText);
+      if (localToolIntent != null &&
+          !AiToolOrchestrator.isCloudAiTool(localToolIntent.toolId)) {
+        try {
+          final files = await resolveAttachedFilesForExecution();
+          await _dispatchToolIntentWithFiles(
+            localToolIntent,
+            files,
+            convId: _currentConversation?.id,
+          );
+        } finally {
+          _isSending = false;
+          notifyListeners();
+        }
+        return;
+      }
+    }
 
     final int usedVoiceSeconds = voiceDurationSeconds ?? _lastVoiceDurationSeconds;
     bool usageChargedForThisTurn = false;
@@ -1800,12 +1868,19 @@ class AiAssistantProvider extends ChangeNotifier {
     String? convId,
     Map<String, dynamic> prefillParams = const {},
   }) {
-    final firstFile = files.first;
+    final firstFile = files.isNotEmpty ? files.first : null;
+    final firstPath = firstFile?.path ?? '';
+    final firstName = firstFile != null
+        ? firstPath.split(RegExp(r'[/\\]')).last
+        : 'New Scan';
+    final firstSize = firstFile != null && firstFile.existsSync()
+        ? firstFile.lengthSync()
+        : 0;
     final operationId = _nextOperationId(toolId);
     final msgId = 'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
     _activeOperations[operationId] = {
       'toolId': toolId,
-      'filePath': firstFile.path,
+      'filePath': firstPath,
       'messageId': msgId,
     };
     _messages.add(
@@ -1813,8 +1888,9 @@ class AiAssistantProvider extends ChangeNotifier {
         id: msgId,
         conversationId: convId ?? _currentConversation?.id ?? '',
         sender: 'ASSISTANT',
-        content:
-            'Configure options for $toolName on "${firstFile.path.split(RegExp(r'[/\\]')).last}" and confirm.',
+        content: firstFile != null
+            ? 'Configure options for $toolName on "$firstName" and confirm.'
+            : 'Capture or select pages for $toolName and tap Generate PDF.',
         status: 'AWAITING_TOOL_PARAMS',
         modelName: 'VertexAI',
         toolCall: {
@@ -1822,26 +1898,26 @@ class AiAssistantProvider extends ChangeNotifier {
           'toolId': toolId,
           'toolName': toolName,
           'label': label,
-          'inputFilePath': firstFile.path,
+          'inputFilePath': firstPath,
           'inputFilePaths': files.map((f) => f.path).toList(),
-          'fileName': firstFile.path.split(RegExp(r'[/\\]')).last,
-          'originalSizeBytes': firstFile.lengthSync(),
+          'fileName': firstName,
+          'originalSizeBytes': firstSize,
           if (prefillParams.isNotEmpty) 'prefillParams': prefillParams,
           'status': 'AWAITING_TOOL_PARAMS',
         },
         createdAt: DateTime.now(),
       ),
     );
-    if (vertexWorkspaceToolIds.contains(toolId)) {
+    if (vertexWorkspaceToolIds.contains(toolId) && firstFile != null) {
       _pendingWorkspaceLaunch = {
         'operationId': operationId,
         'messageId': msgId,
         'toolId': toolId,
         'toolName': toolName,
         'label': label,
-        'inputFilePath': firstFile.path,
-        'fileName': firstFile.path.split(RegExp(r'[/\\]')).last,
-        'originalSizeBytes': firstFile.lengthSync(),
+        'inputFilePath': firstPath,
+        'fileName': firstName,
+        'originalSizeBytes': firstSize,
         'prefillParams': prefillParams,
       };
     }
@@ -1940,21 +2016,37 @@ class AiAssistantProvider extends ChangeNotifier {
       return;
     }
     final activeOp = expectedOpId != null ? _activeOperations[expectedOpId] : null;
-    if (activeOp != null && activeOp['filePath'] != filePath) {
+    final isMultiFile = _isMultiFileTool(toolId);
+    if (!isMultiFile &&
+        toolId != 'pdf_scan_to_pdf' &&
+        activeOp != null &&
+        activeOp['filePath'] != filePath) {
       return;
     }
 
     final resolvedFiles = <File>[];
     if (filePaths != null && filePaths.isNotEmpty) {
       for (final p in filePaths) {
+        if (p.isEmpty) continue;
         final f = File(p);
         if (f.existsSync()) resolvedFiles.add(f);
       }
-    } else {
+    } else if (filePath.isNotEmpty) {
       final f = File(filePath);
       if (f.existsSync()) resolvedFiles.add(f);
       for (final af in attachedLocalFiles) {
         if (af.path != filePath) resolvedFiles.add(af);
+      }
+    }
+    if (resolvedFiles.isEmpty && toolId == 'pdf_scan_to_pdf') {
+      final genPath = params['generatedFilePath']?.toString();
+      if (genPath != null && genPath.isNotEmpty && File(genPath).existsSync()) {
+        resolvedFiles.add(File(genPath));
+      } else if (params['imagePaths'] is List) {
+        for (final p in (params['imagePaths'] as List)) {
+          final f = File(p.toString());
+          if (f.existsSync()) resolvedFiles.add(f);
+        }
       }
     }
     if (resolvedFiles.isEmpty) return;

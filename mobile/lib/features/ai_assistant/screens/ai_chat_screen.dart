@@ -43,6 +43,7 @@ class _AiChatScreenState extends State<AiChatScreen>
   final TextEditingController _inputController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   bool _initialized = false;
+  bool _isCheckingConsent = false;
 
   // Voice recording state
   bool _isRecording = false;
@@ -120,22 +121,43 @@ class _AiChatScreenState extends State<AiChatScreen>
 
   Future<void> _handleSendMessage() async {
     final text = _inputController.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || _isCheckingConsent) return;
 
     final provider = context.read<AiAssistantProvider>();
 
-    // Zero cloud consent required for local Ollama; only require Cloud AI consent for cloud providers
-    if (!provider.isLocalAi) {
-      final auth = context.read<AuthProvider>();
-      if (auth.currentUser?.cloudAiConsent != true) {
-        final consented = await CloudAiConsentDialog.show(context);
+    // Zero cloud consent required for local Ollama or local PDF tools;
+    // only require Cloud AI consent when the request transmits data to Cloud AI.
+    if (provider.requiresCloudAiConsentForPrompt(text)) {
+      _isCheckingConsent = true;
+      try {
+        final auth = context.read<AuthProvider>();
+        final hasValidConsent = await auth.ensureConsentStateLoaded();
         if (!mounted) return;
-        if (consented) {
-          await auth.updateCloudAiConsent(true);
+        if (!hasValidConsent) {
+          final consented = await CloudAiConsentDialog.show(context);
           if (!mounted) return;
-        } else {
-          return;
+          if (consented) {
+            final updated = await auth.updateCloudAiConsent(true);
+            if (!mounted) return;
+            if (!updated && auth.currentUser?.cloudAiConsent != true) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    auth.errorMessage ??
+                        'Unable to enable Cloud AI consent. Please sign in and try again.',
+                  ),
+                  backgroundColor: AppColors.error,
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+              return;
+            }
+          } else {
+            return;
+          }
         }
+      } finally {
+        _isCheckingConsent = false;
       }
     }
 

@@ -32,7 +32,7 @@ class ApiClient {
   /// Does not modify stored preferences or require authentication.
   static Future<http.Response> checkHealthDirect({
     String? baseUrl,
-    Duration timeout = const Duration(seconds: 5),
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     final base = baseUrl != null && baseUrl.trim().isNotEmpty
         ? ApiConfig.normalizeUrl(baseUrl)
@@ -213,9 +213,11 @@ class ApiClient {
         extraHeaders: headers,
       );
       final timeoutDuration =
-          path.contains('/ollama/') || path.contains('/assistant/')
-          ? const Duration(seconds: 45)
-          : const Duration(seconds: 15);
+          path.contains('/ollama/') ||
+                  path.contains('/assistant/') ||
+                  path.contains('/pdf/')
+          ? const Duration(seconds: 90)
+          : const Duration(seconds: 45);
       final response = await _client
           .get(Uri.parse(resolvedUrl), headers: finalHeaders)
           .timeout(timeoutDuration);
@@ -258,9 +260,12 @@ class ApiClient {
           ? (body is String ? body : jsonEncode(body))
           : null;
       final timeoutDuration =
-          path.contains('/ollama/') || path.contains('/assistant/')
-          ? const Duration(seconds: 60)
-          : const Duration(seconds: 15);
+          path.contains('/ollama/') ||
+                  path.contains('/assistant/') ||
+                  path.contains('/pdf/') ||
+                  path.contains('/ai/')
+          ? const Duration(seconds: 120)
+          : const Duration(seconds: 45);
       final response = await _client
           .post(
             Uri.parse(resolvedUrl),
@@ -319,7 +324,7 @@ class ApiClient {
             headers: finalHeaders,
             body: encodedBody,
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 45));
 
       if (response.statusCode == 401 && requiresAuth) {
         final refreshed = await _attemptTokenRefresh();
@@ -334,7 +339,7 @@ class ApiClient {
                 headers: retriedHeaders,
                 body: encodedBody,
               )
-              .timeout(const Duration(seconds: 15));
+              .timeout(const Duration(seconds: 45));
           return _handleResponse(retryResponse);
         }
       }
@@ -364,7 +369,7 @@ class ApiClient {
           : null;
       final response = await _client
           .put(Uri.parse(resolvedUrl), headers: finalHeaders, body: encodedBody)
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 45));
 
       if (response.statusCode == 401 && requiresAuth) {
         final refreshed = await _attemptTokenRefresh();
@@ -379,7 +384,7 @@ class ApiClient {
                 headers: retriedHeaders,
                 body: encodedBody,
               )
-              .timeout(const Duration(seconds: 15));
+              .timeout(const Duration(seconds: 45));
           return _handleResponse(retryResponse);
         }
       }
@@ -405,7 +410,7 @@ class ApiClient {
       );
       final response = await _client
           .delete(Uri.parse(resolvedUrl), headers: finalHeaders)
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 45));
 
       if (response.statusCode == 401 && requiresAuth) {
         final refreshed = await _attemptTokenRefresh();
@@ -416,7 +421,7 @@ class ApiClient {
           );
           final retryResponse = await _client
               .delete(Uri.parse(resolvedUrl), headers: retriedHeaders)
-              .timeout(const Duration(seconds: 15));
+              .timeout(const Duration(seconds: 45));
           return _handleResponse(retryResponse);
         }
       }
@@ -468,7 +473,7 @@ class ApiClient {
         }
 
         final streamed = await request.send().timeout(
-          const Duration(seconds: 45),
+          const Duration(seconds: 120),
         );
         return await http.Response.fromStream(streamed);
       }
@@ -499,7 +504,7 @@ class ApiClient {
       final headers = await _getHeaders(requiresAuth: requiresAuth);
       final response = await _client
           .get(Uri.parse(resolvedUrl), headers: headers)
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 90));
 
       if (response.statusCode == 401 && requiresAuth) {
         final refreshed = await _attemptTokenRefresh();
@@ -507,7 +512,7 @@ class ApiClient {
           final retriedHeaders = await _getHeaders(requiresAuth: true);
           final retryResponse = await _client
               .get(Uri.parse(resolvedUrl), headers: retriedHeaders)
-              .timeout(const Duration(seconds: 30));
+              .timeout(const Duration(seconds: 90));
           if (retryResponse.statusCode >= 200 &&
               retryResponse.statusCode < 300) {
             return retryResponse.bodyBytes;
@@ -558,7 +563,7 @@ class ApiClient {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'refreshToken': refreshToken}),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);

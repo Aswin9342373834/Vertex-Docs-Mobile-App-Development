@@ -16,6 +16,7 @@ import '../../pdf_intelligence/models/ocr_models.dart';
 import '../../pdf_intelligence/services/intelligent_ocr_engine.dart';
 import '../models/pdf_operation_models.dart';
 import 'merge_pdf_engine.dart';
+import 'unicode_pdf_font_helper.dart';
 
 /// Item specification for organizing, reordering, rotating, duplicating, and inserting pages
 class OrganizePageItem {
@@ -4442,10 +4443,43 @@ class LocalPdfService {
   }
 
   /// 14. WORD TO PDF ON-DEVICE
+  static String _sanitizeWinAnsi(String text) {
+    if (text.isEmpty) return '';
+    final normalized = text
+        .replaceAll(RegExp(r'[\u2018\u2019\u201A\u2032]'), "'")
+        .replaceAll(RegExp(r'[\u201C\u201D\u201E\u2033]'), '"')
+        .replaceAll(RegExp(r'[\u2013\u2014\u2212]'), '-')
+        .replaceAll(RegExp(r'[\u2022\u25E6\u25AA\u25AB\u25CF\u2023]'), '*')
+        .replaceAll('\u2026', '...')
+        .replaceAll(RegExp(r'[\u00A0\u2000-\u200B\u202F\u205F\u3000\uFEFF]'), ' ')
+        .replaceAll('\u2192', '->')
+        .replaceAll('\u2190', '<-')
+        .replaceAll('\u21D2', '=>')
+        .replaceAll(RegExp(r'[\u2713\u2714]'), '[v]')
+        .replaceAll(RegExp(r'[\u2717\u2718]'), '[x]')
+        .replaceAll('\u20B9', 'Rs.')
+        .replaceAll('\u20AC', 'EUR')
+        .replaceAll('\u00A9', '(c)')
+        .replaceAll('\u00AE', '(R)')
+        .replaceAll('\u2122', '(TM)')
+        .replaceAll('\t', '    ')
+        .replaceAll('\r', '');
+    final sb = StringBuffer();
+    for (final rune in normalized.runes) {
+      if (rune == 10 || (rune >= 0x20 && rune <= 0x7E) || (rune >= 0xA0 && rune <= 0xFF)) {
+        sb.writeCharCode(rune);
+      } else {
+        sb.write(' ');
+      }
+    }
+    return sb.toString();
+  }
+
   /// Converts real DOCX/DOC documents into fully formatted, paginated PDF documents.
   static Future<LocalPdfResult> convertWordToPdfOnDevice({
     required File file,
     String? outputTitle,
+    File? customOutputFile,
   }) async {
     final bytes = await file.readAsBytes();
     if (bytes.isEmpty) {
@@ -4519,7 +4553,7 @@ class LocalPdfService {
     if (paragraphs.isEmpty) {
       final rawText = utf8.decode(bytes, allowMalformed: true);
       final cleanLines = rawText
-          .replaceAll(RegExp(r'[^\x20-\x7E\n\r\t]'), ' ')
+          .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), ' ')
           .split(RegExp(r'[\r\n]+'))
           .map((l) => l.trim())
           .where((l) => l.length > 2)
@@ -4539,6 +4573,17 @@ class LocalPdfService {
               'Converted from Word document: ${file.path.split(RegExp(r"[\\/]")).last}'));
     }
 
+    await UnicodePdfFontHelper.ensureLoaded();
+    final useUnicodeFonts = UnicodePdfFontHelper.hasUnicodeFonts;
+
+    String prepareText(String input) {
+      final cleaned = input
+          .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '')
+          .replaceAll('\t', '    ')
+          .replaceAll('\r', '');
+      return useUnicodeFonts ? cleaned : _sanitizeWinAnsi(cleaned);
+    }
+
     final sf.PdfDocument doc = sf.PdfDocument();
     doc.pageSettings.margins.all = 40;
     doc.pageSettings.size = sf.PdfPageSize.a4;
@@ -4547,19 +4592,19 @@ class LocalPdfService {
     final pageWidth = currentPage.getClientSize().width;
     final pageHeight = currentPage.getClientSize().height;
 
-    final titleFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 18,
-        style: sf.PdfFontStyle.bold);
-    final headingFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 13,
-        style: sf.PdfFontStyle.bold);
-    final bodyFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
-
     final titleBrush = sf.PdfSolidBrush(sf.PdfColor(0x71, 0x38, 0xF0));
     final headingBrush = sf.PdfSolidBrush(sf.PdfColor(0x49, 0x20, 0xB9));
     final bodyBrush = sf.PdfSolidBrush(sf.PdfColor(0x17, 0x14, 0x2D));
 
     double currentY = 0;
 
-    currentPage.graphics.drawString(title, titleFont,
+    final safeTitle = prepareText(title);
+    final titleFont = useUnicodeFonts
+        ? UnicodePdfFontHelper.selectFont(text: safeTitle, size: 18, bold: true)
+        : sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 18,
+            style: sf.PdfFontStyle.bold);
+
+    currentPage.graphics.drawString(safeTitle, titleFont,
         brush: titleBrush, bounds: Rect.fromLTWH(0, currentY, pageWidth, 28));
     currentY += 28;
     currentPage.graphics.drawLine(
@@ -4570,28 +4615,75 @@ class LocalPdfService {
     currentY += 16;
 
     for (final p in paragraphs) {
-      final font = p.isTitle
-          ? titleFont
-          : (p.isHeading ? headingFont : bodyFont);
+      final fontSize = p.isTitle ? 18.0 : (p.isHeading ? 13.0 : 10.0);
+      final isBold = p.isTitle || p.isHeading;
       final brush = p.isTitle
           ? titleBrush
           : (p.isHeading ? headingBrush : bodyBrush);
       final spacing = p.isHeading ? 12.0 : 6.0;
 
-      final element =
-          sf.PdfTextElement(text: p.text, font: font, brush: brush);
-      final layoutFormat =
-          sf.PdfLayoutFormat(layoutType: sf.PdfLayoutType.paginate);
+      final safeText = prepareText(p.text);
+      if (safeText.trim().isEmpty) continue;
 
-      final result = element.draw(
-        page: currentPage,
-        bounds: Rect.fromLTWH(0, currentY, pageWidth, pageHeight - currentY),
-        format: layoutFormat,
-      );
+      final runs = useUnicodeFonts
+          ? UnicodePdfFontHelper.splitRuns(
+              text: safeText,
+              size: fontSize,
+              bold: isBold,
+            )
+          : <({String text, sf.PdfFont font})>[
+              (
+                text: safeText,
+                font: sf.PdfStandardFont(
+                  sf.PdfFontFamily.helvetica,
+                  fontSize,
+                  style: isBold ? sf.PdfFontStyle.bold : sf.PdfFontStyle.regular,
+                ),
+              ),
+            ];
 
-      if (result != null) {
-        currentPage = result.page;
-        currentY = result.bounds.bottom + spacing;
+      if (runs.length <= 1) {
+        final font = runs.isNotEmpty
+            ? runs.first.font
+            : UnicodePdfFontHelper.selectFont(
+                text: safeText,
+                size: fontSize,
+                bold: isBold,
+              );
+        final element =
+            sf.PdfTextElement(text: safeText, font: font, brush: brush);
+        final layoutFormat =
+            sf.PdfLayoutFormat(layoutType: sf.PdfLayoutType.paginate);
+
+        final result = element.draw(
+          page: currentPage,
+          bounds: Rect.fromLTWH(0, currentY, pageWidth, pageHeight - currentY),
+          format: layoutFormat,
+        );
+
+        if (result != null) {
+          currentPage = result.page;
+          currentY = result.bounds.bottom + spacing;
+        }
+      } else {
+        // Mixed-script paragraph (e.g. English + Tamil + Math): render each script run sequentially
+        for (final run in runs) {
+          if (run.text.isEmpty) continue;
+          final element =
+              sf.PdfTextElement(text: run.text, font: run.font, brush: brush);
+          final layoutFormat =
+              sf.PdfLayoutFormat(layoutType: sf.PdfLayoutType.paginate);
+          final result = element.draw(
+            page: currentPage,
+            bounds: Rect.fromLTWH(0, currentY, pageWidth, pageHeight - currentY),
+            format: layoutFormat,
+          );
+          if (result != null) {
+            currentPage = result.page;
+            currentY = result.bounds.bottom + 2.0;
+          }
+        }
+        currentY += spacing;
       }
     }
 
@@ -4606,23 +4698,38 @@ class LocalPdfService {
       final headerRow = grid.headers.add(1)[0];
       final firstRow = table.first;
       for (int c = 0; c < maxCols; c++) {
-        headerRow.cells[c].value = c < firstRow.length ? firstRow[c] : '';
+        final cellVal = c < firstRow.length ? prepareText(firstRow[c]) : '';
+        headerRow.cells[c].value = cellVal;
         headerRow.cells[c].style.backgroundBrush =
             sf.PdfSolidBrush(sf.PdfColor(0x71, 0x38, 0xF0));
         headerRow.cells[c].style.textBrush =
             sf.PdfSolidBrush(sf.PdfColor(0xFF, 0xFF, 0xFF));
-        headerRow.cells[c].style.font = sf.PdfStandardFont(
-            sf.PdfFontFamily.helvetica, 9,
-            style: sf.PdfFontStyle.bold);
+        headerRow.cells[c].style.font = useUnicodeFonts
+            ? UnicodePdfFontHelper.selectFont(
+                text: cellVal,
+                size: 9,
+                bold: true,
+              )
+            : sf.PdfStandardFont(
+                sf.PdfFontFamily.helvetica,
+                9,
+                style: sf.PdfFontStyle.bold,
+              );
       }
 
       for (int r = 1; r < table.length; r++) {
         final dataRow = grid.rows.add();
         final row = table[r];
         for (int c = 0; c < maxCols; c++) {
-          dataRow.cells[c].value = c < row.length ? row[c] : '';
-          dataRow.cells[c].style.font =
-              sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8);
+          final cellVal = c < row.length ? prepareText(row[c]) : '';
+          dataRow.cells[c].value = cellVal;
+          dataRow.cells[c].style.font = useUnicodeFonts
+              ? UnicodePdfFontHelper.selectFont(
+                  text: cellVal,
+                  size: 8,
+                  bold: false,
+                )
+              : sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8);
           if (r % 2 == 1) {
             dataRow.cells[c].style.backgroundBrush =
                 sf.PdfSolidBrush(sf.PdfColor(0xF8, 0xF7, 0xFC));
@@ -4671,9 +4778,14 @@ class LocalPdfService {
     final outBytes = await doc.save();
     doc.dispose();
 
-    final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final targetFile = File('${vaultDir.path}/${title}_$timestamp.pdf');
+    final File targetFile;
+    if (customOutputFile != null) {
+      targetFile = customOutputFile;
+    } else {
+      final vaultDir = await getLocalVaultDirectory();
+      targetFile = File('${vaultDir.path}/${title}_$timestamp.pdf');
+    }
     await targetFile.writeAsBytes(outBytes, flush: true);
 
     final docModel = DocumentModel(
@@ -4886,8 +4998,8 @@ class LocalPdfService {
     final outBytes = await doc.save();
     doc.dispose();
 
-    final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final vaultDir = await getLocalVaultDirectory();
     final targetFile = File('${vaultDir.path}/${title}_$timestamp.pdf');
     await targetFile.writeAsBytes(outBytes, flush: true);
 
@@ -5071,8 +5183,8 @@ class LocalPdfService {
     final outBytes = await doc.save();
     doc.dispose();
 
-    final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final vaultDir = await getLocalVaultDirectory();
     final targetFile = File('${vaultDir.path}/${title}_$timestamp.pdf');
     await targetFile.writeAsBytes(outBytes, flush: true);
 

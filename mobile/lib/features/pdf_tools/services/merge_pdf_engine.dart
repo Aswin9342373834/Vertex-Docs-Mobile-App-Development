@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -330,91 +331,95 @@ class MergePdfEngine {
       );
     }
 
-    final pageCount = doc.pages.count;
-    final pages = <PdfPageInfo>[];
-    bool hasPortrait = false;
-    bool hasLandscape = false;
-    Size? firstSize;
-    bool hasMixedSizes = false;
-
-    sf.PdfTextExtractor? extractor;
     try {
-      extractor = sf.PdfTextExtractor(doc);
-    } catch (_) {}
+      final pageCount = doc.pages.count;
+      final pages = <PdfPageInfo>[];
+      bool hasPortrait = false;
+      bool hasLandscape = false;
+      Size? firstSize;
+      bool hasMixedSizes = false;
 
-    for (int i = 0; i < pageCount; i++) {
-      final page = doc.pages[i];
-      final size = page.size;
-      final isRotated = page.rotation == sf.PdfPageRotateAngle.rotateAngle90 ||
-          page.rotation == sf.PdfPageRotateAngle.rotateAngle270;
-      final effWidth = isRotated ? size.height : size.width;
-      final effHeight = isRotated ? size.width : size.height;
+      sf.PdfTextExtractor? extractor;
+      try {
+        extractor = sf.PdfTextExtractor(doc);
+      } catch (_) {}
 
-      final orientation = effWidth > effHeight
-          ? sf.PdfPageOrientation.landscape
-          : sf.PdfPageOrientation.portrait;
+      for (int i = 0; i < pageCount; i++) {
+        final page = doc.pages[i];
+        final size = page.size;
+        final isRotated = page.rotation == sf.PdfPageRotateAngle.rotateAngle90 ||
+            page.rotation == sf.PdfPageRotateAngle.rotateAngle270;
+        final effWidth = isRotated ? size.height : size.width;
+        final effHeight = isRotated ? size.width : size.height;
 
-      if (orientation == sf.PdfPageOrientation.portrait) {
-        hasPortrait = true;
-      } else {
-        hasLandscape = true;
+        final orientation = effWidth > effHeight
+            ? sf.PdfPageOrientation.landscape
+            : sf.PdfPageOrientation.portrait;
+
+        if (orientation == sf.PdfPageOrientation.portrait) {
+          hasPortrait = true;
+        } else {
+          hasLandscape = true;
+        }
+
+        if (firstSize == null) {
+          firstSize = size;
+        } else if ((firstSize.width - size.width).abs() > 2 ||
+            (firstSize.height - size.height).abs() > 2) {
+          hasMixedSizes = true;
+        }
+
+        String pageText = '';
+        if (extractor != null) {
+          try {
+            pageText = extractor.extractText(
+              startPageIndex: i,
+              endPageIndex: i,
+            ).trim();
+          } catch (_) {}
+        }
+
+        final isBlank = pageText.isEmpty;
+        final preview = pageText.length > 120
+            ? '${pageText.substring(0, 120)}...'
+            : pageText;
+
+        // Fingerprint combines normalized dimensions + text hash
+        final normalizedDims = '${size.width.round()}x${size.height.round()}';
+        final textSignature = pageText.isEmpty
+            ? 'blank'
+            : '${pageText.length}_${pageText.hashCode}';
+        final fingerprint = '$normalizedDims#$textSignature';
+
+        pages.add(
+          PdfPageInfo(
+            pageIndex: i + 1,
+            size: size,
+            orientation: orientation,
+            formatDescription: classifyPageFormat(size),
+            fingerprint: fingerprint,
+            isPotentiallyBlank: isBlank,
+            textPreview: preview,
+          ),
+        );
       }
 
-      if (firstSize == null) {
-        firstSize = size;
-      } else if ((firstSize.width - size.width).abs() > 2 ||
-          (firstSize.height - size.height).abs() > 2) {
-        hasMixedSizes = true;
-      }
-
-      String pageText = '';
-      if (extractor != null) {
-        try {
-          pageText = extractor.extractText(
-            startPageIndex: i,
-            endPageIndex: i,
-          ).trim();
-        } catch (_) {}
-      }
-
-      final isBlank = pageText.isEmpty;
-      final preview = pageText.length > 120
-          ? '${pageText.substring(0, 120)}...'
-          : pageText;
-
-      // Fingerprint combines normalized dimensions + text hash
-      final normalizedDims = '${size.width.round()}x${size.height.round()}';
-      final textSignature = pageText.isEmpty
-          ? 'blank'
-          : '${pageText.length}_${pageText.hashCode}';
-      final fingerprint = '$normalizedDims#$textSignature';
-
-      pages.add(
-        PdfPageInfo(
-          pageIndex: i + 1,
-          size: size,
-          orientation: orientation,
-          formatDescription: classifyPageFormat(size),
-          fingerprint: fingerprint,
-          isPotentiallyBlank: isBlank,
-          textPreview: preview,
-        ),
+      return PdfDocumentAnalysis(
+        file: file,
+        fileName: fileName,
+        fileSizeBytes: fileSize,
+        pageCount: pageCount,
+        isValid: true,
+        isEncrypted: isEncrypted,
+        pages: pages,
+        hasMixedOrientations: hasPortrait && hasLandscape,
+        hasMixedSizes: hasMixedSizes,
       );
+    } finally {
+      try {
+        doc.dispose();
+      } catch (_) {}
     }
-
-    doc.dispose();
-
-    return PdfDocumentAnalysis(
-      file: file,
-      fileName: fileName,
-      fileSizeBytes: fileSize,
-      pageCount: pageCount,
-      isValid: true,
-      isEncrypted: isEncrypted,
-      pages: pages,
-      hasMixedOrientations: hasPortrait && hasLandscape,
-      hasMixedSizes: hasMixedSizes,
-    );
   }
 
   /// Runs multi-document analysis: aggregates telemetry, checks duplicates & order recommendations.
@@ -601,215 +606,117 @@ class MergePdfEngine {
 
     onProgress?.call(0.05, 'Validating input files and security posture...');
 
-    // Use precomputed analysis if provided, otherwise analyze
-    final analysis = precomputedAnalysis ??
-        await analyzeDocumentSet(files, passwords: passwords);
-
-    // Validate that every input is valid
-    for (int i = 0; i < analysis.documentAnalyses.length; i++) {
-      final docAnalysis = analysis.documentAnalyses[i];
-      if (!docAnalysis.isValid) {
-        throw MergePdfException(
-          'File ${i + 1} ("${docAnalysis.fileName}") cannot be merged: ${docAnalysis.validationError ?? "Invalid PDF"}',
-          failedFileName: docAnalysis.fileName,
-          failedFileIndex: i,
-        );
-      }
-    }
-
     if (isCancelled?.call() == true) {
       throw const MergePdfException('Merge operation was cancelled by user.');
     }
 
-    onProgress?.call(0.15, 'Allocating destination PDF document...');
-    final sf.PdfDocument outputDocument = sf.PdfDocument();
-    outputDocument.pageSettings.margins.all = 0;
-
-    int inputPagesCount = 0;
-    int outputPagesCount = 0;
-    int duplicatesOmitted = 0;
-    final totalFiles = files.length;
-    final List<sf.PdfDocument> openSourceDocs = [];
-
-    try {
-      for (int fileIdx = 0; fileIdx < totalFiles; fileIdx++) {
-        if (isCancelled?.call() == true) {
-          throw const MergePdfException('Merge operation was cancelled by user.');
+    // Validate precomputed analysis if provided
+    if (precomputedAnalysis != null) {
+      for (int i = 0; i < precomputedAnalysis.documentAnalyses.length; i++) {
+        final docAnalysis = precomputedAnalysis.documentAnalyses[i];
+        if (!docAnalysis.isValid) {
+          throw MergePdfException(
+            'File ${i + 1} ("${docAnalysis.fileName}") cannot be merged: ${docAnalysis.validationError ?? "Invalid PDF"}',
+            failedFileName: docAnalysis.fileName,
+            failedFileIndex: i,
+          );
         }
+      }
+    }
 
-        final file = files[fileIdx];
-        final fileName = file.path.split(RegExp(r'[\\/]')).last;
-        final progress = 0.15 + (0.65 * (fileIdx / totalFiles));
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final rawTitle = outputTitle?.trim().isNotEmpty == true
+        ? outputTitle!.trim()
+        : 'Merged_Document_${timestamp % 10000}';
+    final safeFileName =
+        '${rawTitle.replaceAll(RegExp(r'[^a-zA-Z0-9_\-\.]'), '_')}.pdf';
 
-        onProgress?.call(
-          progress,
-          'Collation: File ${fileIdx + 1} of $totalFiles ("$fileName")...',
+    File targetFile;
+    if (customOutputFile != null) {
+      targetFile = customOutputFile;
+    } else {
+      final vaultDir = await getLocalVaultDirectory();
+      targetFile = File('${vaultDir.path}/$safeFileName');
+    }
+
+    onProgress?.call(0.20, 'Merging ${files.length} PDF documents in background...');
+
+    final isolateReq = _MergeIsolateRequest(
+      filePaths: files.map((f) => f.path).toList(),
+      passwords: passwords ?? const {},
+      excludedPageKeys: excludedPageKeys ?? const {},
+      targetPath: targetFile.path,
+    );
+
+    final isolateRes = await Isolate.run(() => _executeMergeInIsolate(isolateReq));
+
+    if (isCancelled?.call() == true) {
+      try {
+        if (await targetFile.exists()) await targetFile.delete();
+      } catch (_) {}
+      throw const MergePdfException('Merge operation was cancelled by user.');
+    }
+
+    onProgress?.call(0.96, 'Finalizing merged document...');
+    stopwatch.stop();
+
+    final telemetry = MergeTelemetry(
+      inputFilesCount: files.length,
+      inputPagesCount: isolateRes.inputPagesCount,
+      outputPageCount: isolateRes.outputPagesCount,
+      outputSizeBytes: isolateRes.fileSize,
+      duration: stopwatch.elapsed,
+      duplicatesOmitted: isolateRes.duplicatesOmitted,
+    );
+
+    final analysis = precomputedAnalysis ??
+        ComprehensiveMergeAnalysis(
+          documentAnalyses: [
+            for (int i = 0; i < files.length; i++)
+              PdfDocumentAnalysis(
+                file: files[i],
+                fileName: files[i].path.split(RegExp(r'[\\/]')).last,
+                fileSizeBytes: isolateRes.fileSizes[i],
+                pageCount: isolateRes.filePageCounts[i],
+                isValid: true,
+                isEncrypted: false,
+                pages: const [],
+                hasMixedOrientations: false,
+                hasMixedSizes: false,
+              ),
+          ],
+          totalFiles: files.length,
+          totalPages: isolateRes.inputPagesCount,
+          totalSizeBytes: isolateRes.fileSizes.fold(0, (a, b) => a + b),
+          hasMixedOrientations: false,
+          hasMixedSizes: false,
+          potentialBlankPagesCount: 0,
+          duplicateCandidates: const [],
         );
 
-        final Uint8List bytes = file.existsSync()
-            ? file.readAsBytesSync()
-            : await file.readAsBytes();
+    final documentId = 'local-merged-$timestamp';
+    final document = DocumentModel(
+      id: documentId,
+      title: rawTitle,
+      fileName: safeFileName,
+      fileSizeBytes: isolateRes.fileSize,
+      mimeType: 'application/pdf',
+      storagePath: targetFile.path,
+      syncStatus: SyncStatus.localOnly,
+      description:
+          'Merged PDF (${isolateRes.outputPagesCount} pages from ${files.length} source files)',
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
 
-        final pwd = passwords?[file.path];
-        sf.PdfDocument sourceDoc;
-        try {
-          if (pwd != null && pwd.isNotEmpty) {
-            sourceDoc = sf.PdfDocument(inputBytes: bytes, password: pwd);
-          } else {
-            sourceDoc = sf.PdfDocument(inputBytes: bytes);
-          }
-        } catch (e) {
-          throw MergePdfException(
-            'Failed to decrypt or load "$fileName": $e',
-            failedFileName: fileName,
-            failedFileIndex: fileIdx,
-          );
-        }
+    onProgress?.call(1.0, 'Merge completed successfully!');
 
-        openSourceDocs.add(sourceDoc);
-
-        final count = sourceDoc.pages.count;
-        inputPagesCount += count;
-
-        for (int pIdx = 0; pIdx < count; pIdx++) {
-          final pageNumber = pIdx + 1;
-          final pageKey = '$fileIdx-$pageNumber';
-
-          // Check if excluded due to confirmed duplicate removal
-          if (excludedPageKeys != null && excludedPageKeys.contains(pageKey)) {
-            duplicatesOmitted++;
-            continue;
-          }
-
-          final sf.PdfPage sourcePage = sourceDoc.pages[pIdx];
-          final sf.PdfTemplate template = sourcePage.createTemplate();
-
-          final sf.PdfSection section = outputDocument.sections!.add();
-          section.pageSettings.margins.all = 0;
-          if (sourcePage.size.width > sourcePage.size.height) {
-            section.pageSettings.orientation = sf.PdfPageOrientation.landscape;
-            section.pageSettings.size = Size(sourcePage.size.height, sourcePage.size.width);
-          } else {
-            section.pageSettings.orientation = sf.PdfPageOrientation.portrait;
-            section.pageSettings.size = sourcePage.size;
-          }
-
-          final sf.PdfPage newPage = section.pages.add();
-          newPage.rotation = sourcePage.rotation;
-          newPage.graphics.drawPdfTemplate(
-            template,
-            const Offset(0, 0),
-            sourcePage.size,
-          );
-          outputPagesCount++;
-        }
-      }
-
-      if (outputPagesCount == 0) {
-        throw const MergePdfException('Output document has no pages to save.');
-      }
-
-      if (isCancelled?.call() == true) {
-        throw const MergePdfException('Merge operation was cancelled by user.');
-      }
-
-      onProgress?.call(0.85, 'Rendering and encoding consolidated PDF streams...');
-      final List<int> mergedBytes = await outputDocument.save();
-      outputDocument.dispose();
-
-      for (final doc in openSourceDocs) {
-        try {
-          doc.dispose();
-        } catch (_) {}
-      }
-      openSourceDocs.clear();
-
-      onProgress?.call(0.92, 'Writing output document...');
-      File targetFile;
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final rawTitle = outputTitle?.trim().isNotEmpty == true
-          ? outputTitle!.trim()
-          : 'Merged_Document_${timestamp % 10000}';
-
-      final safeFileName =
-          '${rawTitle.replaceAll(RegExp(r'[^a-zA-Z0-9_\-\.]'), '_')}.pdf';
-
-      if (customOutputFile != null) {
-        targetFile = customOutputFile;
-        await targetFile.writeAsBytes(mergedBytes, flush: true);
-      } else {
-        final vaultDir = await getLocalVaultDirectory();
-        targetFile = File('${vaultDir.path}/$safeFileName');
-        await targetFile.writeAsBytes(mergedBytes, flush: true);
-      }
-
-      final fileSize = await targetFile.length();
-      if (fileSize == 0) {
-        throw const MergePdfException('Generated output file is empty (0 bytes).');
-      }
-
-      onProgress?.call(0.96, 'Performing post-merge integrity verification...');
-      // Re-verify output PDF
-      sf.PdfDocument verifyDoc;
-      try {
-        final verifyBytes = targetFile.readAsBytesSync();
-        verifyDoc = sf.PdfDocument(inputBytes: verifyBytes);
-        final verifiedCount = verifyDoc.pages.count;
-        verifyDoc.dispose();
-
-        if (verifiedCount != outputPagesCount) {
-          throw MergePdfException(
-            'Integrity check mismatch: expected $outputPagesCount pages, got $verifiedCount.',
-          );
-        }
-      } catch (e) {
-        throw MergePdfException('Output verification failed: $e');
-      }
-
-      stopwatch.stop();
-
-      final telemetry = MergeTelemetry(
-        inputFilesCount: totalFiles,
-        inputPagesCount: inputPagesCount,
-        outputPageCount: outputPagesCount,
-        outputSizeBytes: fileSize,
-        duration: stopwatch.elapsed,
-        duplicatesOmitted: duplicatesOmitted,
-      );
-
-      final documentId = 'local-merged-$timestamp';
-      final document = DocumentModel(
-        id: documentId,
-        title: rawTitle,
-        fileName: safeFileName,
-        fileSizeBytes: fileSize,
-        mimeType: 'application/pdf',
-        storagePath: targetFile.path,
-        syncStatus: SyncStatus.localOnly,
-        description: 'Merged PDF ($outputPagesCount pages from $totalFiles source files)',
-        createdAt: DateTime.now(),
-        updatedAt: DateTime.now(),
-      );
-
-      onProgress?.call(1.0, 'Merge completed successfully!');
-
-      return MergePdfEngineResult(
-        document: document,
-        outputFile: targetFile,
-        telemetry: telemetry,
-        analysis: analysis,
-      );
-    } catch (e) {
-      for (final doc in openSourceDocs) {
-        try {
-          doc.dispose();
-        } catch (_) {}
-      }
-      openSourceDocs.clear();
-      outputDocument.dispose();
-      if (e is MergePdfException) rethrow;
-      throw MergePdfException('Failed to merge documents: $e');
-    }
+    return MergePdfEngineResult(
+      document: document,
+      outputFile: targetFile,
+      telemetry: telemetry,
+      analysis: analysis,
+    );
   }
 
   /// Batch Merging: merges multiple distinct lists of files into separate output files.
@@ -836,5 +743,219 @@ class MergePdfEngine {
       results.add(res);
     }
     return results;
+  }
+}
+
+class _MergeIsolateRequest {
+  final List<String> filePaths;
+  final Map<String, String> passwords;
+  final Set<String> excludedPageKeys;
+  final String targetPath;
+
+  const _MergeIsolateRequest({
+    required this.filePaths,
+    required this.passwords,
+    required this.excludedPageKeys,
+    required this.targetPath,
+  });
+}
+
+class _MergeIsolateResponse {
+  final int inputPagesCount;
+  final int outputPagesCount;
+  final int fileSize;
+  final int duplicatesOmitted;
+  final List<int> fileSizes;
+  final List<int> filePageCounts;
+
+  const _MergeIsolateResponse({
+    required this.inputPagesCount,
+    required this.outputPagesCount,
+    required this.fileSize,
+    required this.duplicatesOmitted,
+    required this.fileSizes,
+    required this.filePageCounts,
+  });
+}
+
+Future<_MergeIsolateResponse> _executeMergeInIsolate(_MergeIsolateRequest req) async {
+  final sf.PdfDocument outputDocument = sf.PdfDocument();
+  outputDocument.pageSettings.margins.all = 0;
+
+  int inputPagesCount = 0;
+  int outputPagesCount = 0;
+  int duplicatesOmitted = 0;
+  final fileSizes = <int>[];
+  final filePageCounts = <int>[];
+  final openSourceDocs = <sf.PdfDocument>[];
+
+  try {
+    for (int fileIdx = 0; fileIdx < req.filePaths.length; fileIdx++) {
+      final path = req.filePaths[fileIdx];
+      final file = File(path);
+      final fileName = path.split(RegExp(r'[\\/]')).last;
+
+      if (!await file.exists()) {
+        throw MergePdfException(
+          'File ${fileIdx + 1} ("$fileName") does not exist on device storage.',
+          failedFileName: fileName,
+          failedFileIndex: fileIdx,
+        );
+      }
+
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        throw MergePdfException(
+          'File ${fileIdx + 1} ("$fileName") is empty (0 bytes).',
+          failedFileName: fileName,
+          failedFileIndex: fileIdx,
+        );
+      }
+
+      final headerSlice = bytes.take(min(bytes.length, 1024)).toList();
+      final headerString = latin1.decode(headerSlice, allowInvalid: true);
+      if (!headerString.contains('%PDF-')) {
+        throw MergePdfException(
+          'File ${fileIdx + 1} ("$fileName") is not a valid PDF.',
+          failedFileName: fileName,
+          failedFileIndex: fileIdx,
+        );
+      }
+
+      fileSizes.add(bytes.length);
+
+      final pwd = req.passwords[path];
+      sf.PdfDocument sourceDoc;
+      try {
+        if (pwd != null && pwd.isNotEmpty) {
+          sourceDoc = sf.PdfDocument(inputBytes: bytes, password: pwd);
+        } else {
+          sourceDoc = sf.PdfDocument(inputBytes: bytes);
+        }
+      } catch (e) {
+        throw MergePdfException(
+          'Failed to decrypt or load "$fileName": $e',
+          failedFileName: fileName,
+          failedFileIndex: fileIdx,
+        );
+      }
+
+      openSourceDocs.add(sourceDoc);
+      final count = sourceDoc.pages.count;
+      filePageCounts.add(count);
+      inputPagesCount += count;
+
+      for (int pIdx = 0; pIdx < count; pIdx++) {
+        final pageNumber = pIdx + 1;
+        final pageKey = '$fileIdx-$pageNumber';
+        if (req.excludedPageKeys.contains(pageKey)) {
+          duplicatesOmitted++;
+          continue;
+        }
+
+        final sourcePage = sourceDoc.pages[pIdx];
+        final rawSize = sourcePage.size;
+        final safeSize = (rawSize.width > 0 && rawSize.height > 0)
+            ? rawSize
+            : const Size(595.28, 841.89);
+
+        final sf.PdfTemplate template;
+        try {
+          template = sourcePage.createTemplate();
+        } catch (e) {
+          throw MergePdfException(
+            'Failed to render page $pageNumber of "$fileName": $e',
+            failedFileName: fileName,
+            failedFileIndex: fileIdx,
+          );
+        }
+
+        final sections = outputDocument.sections;
+        if (sections == null) {
+          throw const MergePdfException('Unable to initialize output PDF sections.');
+        }
+        final section = sections.add();
+        section.pageSettings.margins.all = 0;
+        if (safeSize.width > safeSize.height) {
+          section.pageSettings.orientation = sf.PdfPageOrientation.landscape;
+          section.pageSettings.size = Size(safeSize.height, safeSize.width);
+        } else {
+          section.pageSettings.orientation = sf.PdfPageOrientation.portrait;
+          section.pageSettings.size = safeSize;
+        }
+
+        final newPage = section.pages.add();
+        newPage.rotation = sourcePage.rotation;
+        newPage.graphics.drawPdfTemplate(
+          template,
+          const Offset(0, 0),
+          safeSize,
+        );
+        outputPagesCount++;
+      }
+    }
+
+    if (outputPagesCount == 0) {
+      throw const MergePdfException('Output document has no pages to save.');
+    }
+
+    final List<int> mergedBytes = await outputDocument.save();
+    outputDocument.dispose();
+
+    for (final doc in openSourceDocs) {
+      try {
+        doc.dispose();
+      } catch (_) {}
+    }
+    openSourceDocs.clear();
+
+    final targetFile = File(req.targetPath);
+    await targetFile.writeAsBytes(mergedBytes, flush: true);
+    final fileSize = await targetFile.length();
+    if (fileSize == 0) {
+      throw const MergePdfException('Generated output file is empty (0 bytes).');
+    }
+
+    sf.PdfDocument? verifyDoc;
+    try {
+      final verifyBytes = mergedBytes is Uint8List
+          ? mergedBytes
+          : Uint8List.fromList(mergedBytes);
+      verifyDoc = sf.PdfDocument(inputBytes: verifyBytes);
+      final verifiedCount = verifyDoc.pages.count;
+      if (verifiedCount != outputPagesCount) {
+        throw MergePdfException(
+          'Integrity check mismatch: expected $outputPagesCount pages, got $verifiedCount.',
+        );
+      }
+    } catch (e) {
+      if (e is MergePdfException) rethrow;
+      throw MergePdfException('Output verification failed: $e');
+    } finally {
+      try {
+        verifyDoc?.dispose();
+      } catch (_) {}
+    }
+
+    return _MergeIsolateResponse(
+      inputPagesCount: inputPagesCount,
+      outputPagesCount: outputPagesCount,
+      fileSize: fileSize,
+      duplicatesOmitted: duplicatesOmitted,
+      fileSizes: fileSizes,
+      filePageCounts: filePageCounts,
+    );
+  } catch (e) {
+    for (final doc in openSourceDocs) {
+      try {
+        doc.dispose();
+      } catch (_) {}
+    }
+    openSourceDocs.clear();
+    try {
+      outputDocument.dispose();
+    } catch (_) {}
+    if (e is MergePdfException) rethrow;
+    throw MergePdfException('Failed to merge documents: $e');
   }
 }

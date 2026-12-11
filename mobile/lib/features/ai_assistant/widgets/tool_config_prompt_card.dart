@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
@@ -10,6 +11,8 @@ import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/page_range_parser.dart';
 import '../../pdf_intelligence/models/ai_summary_model.dart';
 import '../../pdf_intelligence/models/pdf_translation_model.dart';
+import '../../pdf_tools/screens/edit_pdf_screen.dart';
+import '../../pdf_tools/screens/scan_to_pdf_screen.dart';
 import '../../pdf_tools/services/advanced_split_mix_engine.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
 import '../../pdf_tools/services/metadata_structure_engine.dart';
@@ -131,6 +134,43 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   final List<Map<String, dynamic>> _workflowSteps = [];
   String _nextStepToolId = 'pdf_grayscale';
 
+  // Organize PDF
+  final List<Map<String, dynamic>> _organizePages = [];
+
+  // Scan to PDF
+  final List<String> _scanImagePaths = [];
+  bool _scanFitToA4 = true;
+  String? _scanStatusMessage;
+
+  // Add Page Numbers
+  final TextEditingController _pnStartCtrl = TextEditingController(text: '1');
+  final TextEditingController _pnRangeCtrl = TextEditingController();
+  String _pnRangeMode = 'All Pages';
+  String _pnFormat = 'Page {n} of {total}';
+  String _pnPosition = 'bottomCenter';
+  double _pnFontSize = 12.0;
+  int _pnColorValue = 0xFF000000;
+
+  // Add Watermark
+  final TextEditingController _wmTextCtrl = TextEditingController(text: 'CONFIDENTIAL');
+  final TextEditingController _wmRangeCtrl = TextEditingController();
+  String _wmRangeMode = 'All Pages';
+  bool _wmIsImage = false;
+  String? _wmImagePath;
+  double _wmFontSize = 42.0;
+  double _wmOpacity = 0.30;
+  double _wmRotation = -45.0;
+  String _wmPosition = 'diagonal';
+  int _wmColorValue = 0xFF9E9E9E;
+
+  // Crop PDF
+  double _cropLeft = 20.0;
+  double _cropTop = 20.0;
+  double _cropRight = 20.0;
+  double _cropBottom = 20.0;
+  String _cropScope = 'All Pages';
+  final TextEditingController _cropRangeCtrl = TextEditingController(text: '1');
+
   static const Map<String, String> _workflowSupportedTools = {
     'pdf_grayscale': 'Grayscale PDF',
     'pdf_resize': 'Resize PDF (A4)',
@@ -182,6 +222,17 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     if (widget.toolId == 'automated_workflows') {
       _applyWorkflowTemplate('scan_process');
     }
+    if (widget.toolId == 'pdf_watermark' && p['text'] is String && (p['text'] as String).trim().isNotEmpty) {
+      _wmTextCtrl.text = p['text'].toString().trim();
+    }
+    if (widget.toolId == 'pdf_page_numbers') {
+      if (p['startNumber'] is num) _pnStartCtrl.text = (p['startNumber'] as num).toInt().toString();
+      if (p['position'] is String) _pnPosition = p['position'].toString();
+      if (p['pageRange'] is String && (p['pageRange'] as String).trim().isNotEmpty) {
+        _pnRangeMode = 'Custom Range';
+        _pnRangeCtrl.text = p['pageRange'].toString();
+      }
+    }
   }
 
   void _applyWorkflowTemplate(String templateId) {
@@ -225,6 +276,11 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     _customMixOrderCtrl.dispose();
     _workflowNameCtrl.dispose();
     _ocrRangeCtrl.dispose();
+    _pnStartCtrl.dispose();
+    _pnRangeCtrl.dispose();
+    _wmTextCtrl.dispose();
+    _wmRangeCtrl.dispose();
+    _cropRangeCtrl.dispose();
     super.dispose();
   }
 
@@ -234,7 +290,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       if (file.existsSync()) {
         final bytes = await file.readAsBytes();
         if (widget.toolId == 'pdf_remove_pages' ||
-            widget.toolId == 'pdf_extract_pages') {
+            widget.toolId == 'pdf_extract_pages' ||
+            widget.toolId == 'pdf_organize' ||
+            widget.toolId == 'pdf_page_numbers' ||
+            widget.toolId == 'pdf_watermark' ||
+            widget.toolId == 'pdf_crop' ||
+            widget.toolId == 'pdf_edit') {
           _pdfBytes = bytes;
         }
         try {
@@ -244,6 +305,21 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         } catch (_) {
           // Damaged PDFs (e.g. Repair PDF) may fail strict parsing; allow tool config to open.
           _pageCount = 0;
+        }
+        if (widget.toolId == 'pdf_organize' && _pageCount > 0) {
+          _organizePages
+            ..clear()
+            ..addAll(
+              List.generate(
+                _pageCount,
+                (i) => <String, dynamic>{
+                  'id': 'p_$i',
+                  'originalPageIndex': i,
+                  'rotation': 0,
+                  'isDeleted': false,
+                },
+              ),
+            );
         }
       }
       if (widget.toolId == 'pdf_split_by_bookmarks') {
@@ -256,7 +332,9 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         _selectedAnnotationTypes.addAll(_annotationCounts.keys);
       } else if (widget.toolId == 'pdf_deskew') {
         _deskewAngle = await DeskewPdfEngine.detectSkewAngle(File(widget.filePath));
-      } else if (widget.toolId == 'pdf_alternate_mix' || widget.toolId == 'pdf_compare') {
+      } else if (widget.toolId == 'pdf_alternate_mix' ||
+          widget.toolId == 'pdf_compare' ||
+          widget.toolId == 'pdf_merge') {
         for (final p in _orderedPaths) {
           final f = File(p);
           if (f.existsSync()) {
@@ -350,6 +428,23 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           return _orderedPaths.length >= 2 && _customMixOrderCtrl.text.trim().isNotEmpty;
         }
         return _orderedPaths.length >= 2;
+      case 'pdf_merge':
+        return _orderedPaths.length >= 2;
+      case 'pdf_organize':
+        return _organizePages.any((p) => p['isDeleted'] != true);
+      case 'pdf_scan_to_pdf':
+        return _scanImagePaths.isNotEmpty;
+      case 'pdf_page_numbers':
+        if (_pnRangeMode == 'Custom Range') {
+          final maxP = _pageCount > 0 ? _pageCount : 9999;
+          return PageRangeParser.parse(_pnRangeCtrl.text.trim(), maxP).isNotEmpty;
+        }
+        return true;
+      case 'pdf_watermark':
+        if (_wmIsImage) return _wmImagePath != null && File(_wmImagePath!).existsSync();
+        return _wmTextCtrl.text.trim().isNotEmpty;
+      case 'pdf_edit':
+        return false; // Launched via Open Interactive PDF Editor button
       default:
         return true;
     }
@@ -437,6 +532,47 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'automated_workflows':
         params['workflowName'] = _workflowNameCtrl.text.trim();
         params['steps'] = _workflowSteps;
+        break;
+      case 'pdf_organize':
+        params['pages'] = _organizePages;
+        break;
+      case 'pdf_scan_to_pdf':
+        params['imagePaths'] = List<String>.from(_scanImagePaths);
+        params['fitToA4'] = _scanFitToA4;
+        break;
+      case 'pdf_page_numbers':
+        params['position'] = _pnPosition;
+        params['format'] = _pnFormat;
+        params['startNumber'] = int.tryParse(_pnStartCtrl.text.trim()) ?? 1;
+        params['fontSize'] = _pnFontSize;
+        params['colorValue'] = _pnColorValue;
+        if (_pnRangeMode == 'Custom Range' && _pageCount > 0) {
+          params['pages'] = PageRangeParser.parse(_pnRangeCtrl.text.trim(), _pageCount);
+        }
+        break;
+      case 'pdf_watermark':
+        params['isImage'] = _wmIsImage;
+        params['imagePath'] = _wmImagePath;
+        params['text'] = _wmTextCtrl.text.trim();
+        params['fontSize'] = _wmFontSize;
+        params['opacity'] = _wmOpacity;
+        params['rotation'] = _wmRotation;
+        params['position'] = _wmPosition;
+        params['colorValue'] = _wmColorValue;
+        if (_wmRangeMode == 'Custom Range' && _pageCount > 0) {
+          params['pages'] = PageRangeParser.parse(_wmRangeCtrl.text.trim(), _pageCount);
+        }
+        break;
+      case 'pdf_crop':
+        params['left'] = _cropLeft;
+        params['top'] = _cropTop;
+        params['right'] = _cropRight;
+        params['bottom'] = _cropBottom;
+        if (_cropScope == 'Current Page') {
+          params['pages'] = [_currentPreviewPage];
+        } else if (_cropScope == 'Selected Pages' && _pageCount > 0) {
+          params['pages'] = PageRangeParser.parse(_cropRangeCtrl.text.trim(), _pageCount);
+        }
         break;
     }
     widget.onConfirm(params, _orderedPaths);
@@ -535,6 +671,18 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return 'Run OCR';
       case 'pdf_summarize':
         return 'Generate Summary';
+      case 'pdf_merge':
+        return 'Merge ${_orderedPaths.length} PDFs';
+      case 'pdf_organize':
+        return 'Apply Changes';
+      case 'pdf_scan_to_pdf':
+        return 'Generate PDF (${_scanImagePaths.length})';
+      case 'pdf_page_numbers':
+        return 'Apply Page Numbers';
+      case 'pdf_watermark':
+        return 'Apply Watermark';
+      case 'pdf_crop':
+        return 'Apply Crop';
       default:
         return 'Confirm ${widget.toolName}';
     }
@@ -647,6 +795,20 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return _buildRepairPdfBody(isDark);
       case 'pdf_ocr':
         return _buildOcrPdfBody(isDark);
+      case 'pdf_merge':
+        return _buildMergePdfBody(isDark);
+      case 'pdf_organize':
+        return _buildOrganizePdfBody(isDark);
+      case 'pdf_scan_to_pdf':
+        return _buildScanToPdfBody(isDark);
+      case 'pdf_page_numbers':
+        return _buildPageNumbersBody(isDark);
+      case 'pdf_watermark':
+        return _buildWatermarkBody(isDark);
+      case 'pdf_crop':
+        return _buildCropPdfBody(isDark);
+      case 'pdf_edit':
+        return _buildEditPdfBody(isDark);
       case 'pdf_split_by_size':
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1928,6 +2090,729 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
               onSelected: (_) => setState(() => _ocrExportFormat = fmt.$1),
             );
           }).toList(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMergePdfBody(bool isDark) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Reorder or remove PDFs below (${_orderedPaths.length} selected):',
+          style: TextStyle(fontSize: 12, color: isDark ? Colors.white70 : const Color(0xFF475569)),
+        ),
+        const SizedBox(height: 8),
+        for (int i = 0; i < _orderedPaths.length; i++)
+          Builder(builder: (_) {
+            final path = _orderedPaths[i];
+            final name = path.split(RegExp(r'[/\\]')).last;
+            final size = _fileSizes[path] ?? (File(path).existsSync() ? File(path).lengthSync() : 0);
+            final pages = _filePageCounts[path];
+            return Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF14231A) : Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  Text('${i + 1}.', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: AiAgentTheme.primaryGreen)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                        Text(
+                          '${FileUtils.formatBytes(size)}${pages != null ? " • $pages pages" : ""}',
+                          style: TextStyle(fontSize: 10.5, color: isDark ? Colors.white54 : Colors.black54),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    onPressed: i > 0 ? () => setState(() {
+                      final item = _orderedPaths.removeAt(i);
+                      _orderedPaths.insert(i - 1, item);
+                    }) : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    onPressed: i < _orderedPaths.length - 1 ? () => setState(() {
+                      final item = _orderedPaths.removeAt(i);
+                      _orderedPaths.insert(i + 1, item);
+                    }) : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 16, color: Colors.redAccent),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    onPressed: _orderedPaths.length > 2 ? () => setState(() => _orderedPaths.removeAt(i)) : null,
+                  ),
+                ],
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
+  Widget _buildOrganizePdfBody(bool isDark) {
+    final activeCount = _organizePages.where((p) => p['isDeleted'] != true).length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${widget.fileName} • $activeCount/${_organizePages.length} active pages',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : const Color(0xFF334155)),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 185,
+          child: ReorderableListView.builder(
+            scrollDirection: Axis.horizontal,
+            itemCount: _organizePages.length,
+            onReorder: (oldIndex, newIndex) {
+              setState(() {
+                if (newIndex > oldIndex) newIndex -= 1;
+                final item = _organizePages.removeAt(oldIndex);
+                _organizePages.insert(newIndex, item);
+              });
+            },
+            itemBuilder: (_, idx) {
+              final item = _organizePages[idx];
+              final origIdx = (item['originalPageIndex'] as num).toInt();
+              final rot = (item['rotation'] as num?)?.toInt() ?? 0;
+              final deleted = item['isDeleted'] == true;
+              return Container(
+                key: ValueKey(item['id']),
+                width: 112,
+                margin: const EdgeInsets.only(right: 8),
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: deleted
+                      ? Colors.red.withValues(alpha: 0.08)
+                      : (isDark ? const Color(0xFF14231A) : Colors.white),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: deleted ? Colors.redAccent : AiAgentTheme.primaryGreen.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => _showPageZoomPreview(origIdx),
+                        child: Opacity(
+                          opacity: deleted ? 0.35 : 1.0,
+                          child: RotatedBox(
+                            quarterTurns: (rot ~/ 90) % 4,
+                            child: FutureBuilder<Uint8List?>(
+                              future: _getThumbFuture(origIdx),
+                              builder: (_, snap) {
+                                if (snap.hasData && snap.data != null) {
+                                  return Image.memory(snap.data!, fit: BoxFit.contain);
+                                }
+                                return const Center(child: Icon(Icons.picture_as_pdf_rounded, size: 28, color: AiAgentTheme.primaryGreen));
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text('Page ${origIdx + 1}', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700)),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        InkWell(
+                          onTap: () => setState(() => item['rotation'] = (rot + 90) % 360),
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(Icons.rotate_right_rounded, size: 16, color: AiAgentTheme.primaryGreen),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => setState(() => item['isDeleted'] = !deleted),
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(
+                              deleted ? Icons.restore_from_trash_rounded : Icons.delete_outline_rounded,
+                              size: 16,
+                              color: deleted ? AiAgentTheme.primaryGreen : Colors.redAccent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Long-press and drag pages to reorder, tap rotate or delete.',
+          style: TextStyle(fontSize: 10.5, color: isDark ? Colors.white54 : Colors.black54),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _pickScanImage(ImageSource source) async {
+    try {
+      final picker = ImagePicker();
+      if (source == ImageSource.camera) {
+        final photo = await picker.pickImage(source: ImageSource.camera, imageQuality: 85);
+        if (photo != null && mounted) {
+          setState(() {
+            _scanImagePaths.add(photo.path);
+            _scanStatusMessage = null;
+          });
+        }
+      } else {
+        final imgs = await picker.pickMultiImage(imageQuality: 85);
+        if (imgs.isNotEmpty && mounted) {
+          setState(() {
+            _scanImagePaths.addAll(imgs.map((e) => e.path));
+            _scanStatusMessage = null;
+          });
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _scanStatusMessage = 'Camera/gallery access denied or unavailable: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _openFullScanner() async {
+    final resultPath = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => const ScanToPdfScreen(returnResultToChat: true),
+      ),
+    );
+    if (resultPath != null && resultPath.isNotEmpty && File(resultPath).existsSync()) {
+      widget.onConfirm({'generatedFilePath': resultPath}, [resultPath]);
+    }
+  }
+
+  Widget _buildScanToPdfBody(bool isDark) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            ElevatedButton.icon(
+              onPressed: () => _pickScanImage(ImageSource.camera),
+              icon: const Icon(Icons.camera_alt_rounded, size: 15),
+              label: const Text('Camera Scan', style: TextStyle(fontSize: 11.5)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AiAgentTheme.primaryGreen,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => _pickScanImage(ImageSource.gallery),
+              icon: const Icon(Icons.photo_library_outlined, size: 15),
+              label: const Text('Gallery', style: TextStyle(fontSize: 11.5)),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AiAgentTheme.primaryGreen,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: _openFullScanner,
+              icon: const Icon(Icons.document_scanner_rounded, size: 15),
+              label: const Text('Full Scanner', style: TextStyle(fontSize: 11.5)),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AiAgentTheme.primaryGreen,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+            ),
+          ],
+        ),
+        if (_scanStatusMessage != null) ...[
+          const SizedBox(height: 6),
+          Text(_scanStatusMessage!, style: const TextStyle(fontSize: 11, color: Colors.redAccent)),
+        ],
+        if (_scanImagePaths.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 110,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              itemCount: _scanImagePaths.length,
+              itemBuilder: (_, idx) {
+                final p = _scanImagePaths[idx];
+                return Container(
+                  width: 84,
+                  margin: const EdgeInsets.only(right: 6),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.4)),
+                  ),
+                  child: Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: Image.file(File(p), fit: BoxFit.cover, width: 84, height: 110),
+                      ),
+                      Positioned(
+                        top: 2,
+                        right: 2,
+                        child: InkWell(
+                          onTap: () => setState(() => _scanImagePaths.removeAt(idx)),
+                          child: Container(
+                            decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+                            padding: const EdgeInsets.all(3),
+                            child: const Icon(Icons.close_rounded, size: 12, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          CheckboxListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            activeColor: AiAgentTheme.primaryGreen,
+            title: const Text('Fit scanned pages to A4', style: TextStyle(fontSize: 11.5)),
+            value: _scanFitToA4,
+            onChanged: (v) => setState(() => _scanFitToA4 = v ?? true),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPageNumbersBody(bool isDark) {
+    final previewNum = _pnFormat
+        .replaceAll('{n}', (int.tryParse(_pnStartCtrl.text.trim()) ?? 1).toString())
+        .replaceAll('{total}', (_pageCount > 0 ? _pageCount : 1).toString());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${widget.fileName} • ${FileUtils.formatBytes(widget.originalSizeBytes)} • $_pageCount pages',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 11.5, color: isDark ? Colors.white70 : const Color(0xFF475569)),
+        ),
+        const SizedBox(height: 8),
+        if (_pdfBytes != null && _pageCount > 0)
+          SizedBox(
+            height: 130,
+            child: Center(
+              child: FutureBuilder<Uint8List?>(
+                future: _getPreviewFuture(_currentPreviewPage - 1),
+                builder: (_, snap) {
+                  if (snap.hasData && snap.data != null) {
+                    return Stack(
+                      children: [
+                        Image.memory(snap.data!, fit: BoxFit.contain),
+                        Positioned.fill(
+                          child: Align(
+                            alignment: _pnPosition == 'topLeft'
+                                ? Alignment.topLeft
+                                : _pnPosition == 'topCenter'
+                                    ? Alignment.topCenter
+                                    : _pnPosition == 'topRight'
+                                        ? Alignment.topRight
+                                        : _pnPosition == 'bottomLeft'
+                                            ? Alignment.bottomLeft
+                                            : _pnPosition == 'bottomRight'
+                                                ? Alignment.bottomRight
+                                                : Alignment.bottomCenter,
+                            child: Container(
+                              margin: const EdgeInsets.all(6),
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.85),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                previewNum,
+                                style: TextStyle(
+                                  fontSize: (_pnFontSize * 0.7).clamp(8, 14),
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(_pnColorValue),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+                  return const Icon(Icons.picture_as_pdf_rounded, size: 40, color: AiAgentTheme.primaryGreen);
+                },
+              ),
+            ),
+          ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _pnStartCtrl,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(labelText: 'Start #', isDense: true),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 2,
+              child: DropdownButtonFormField<String>(
+                value: _pnFormat,
+                isDense: true,
+                decoration: const InputDecoration(labelText: 'Format', isDense: true),
+                items: const [
+                  DropdownMenuItem(value: '{n}', child: Text('1, 2, 3')),
+                  DropdownMenuItem(value: 'Page {n}', child: Text('Page 1')),
+                  DropdownMenuItem(value: 'Page {n} of {total}', child: Text('Page 1 of N')),
+                  DropdownMenuItem(value: '{n}/{total}', child: Text('1/N')),
+                ],
+                onChanged: (v) => setState(() => _pnFormat = v ?? _pnFormat),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            ('topLeft', 'Top Left'),
+            ('topCenter', 'Top Center'),
+            ('topRight', 'Top Right'),
+            ('bottomLeft', 'Bottom Left'),
+            ('bottomCenter', 'Bottom Center'),
+            ('bottomRight', 'Bottom Right'),
+          ].map((pos) {
+            final sel = _pnPosition == pos.$1;
+            return ChoiceChip(
+              label: Text(pos.$2, style: const TextStyle(fontSize: 10.5)),
+              selected: sel,
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: sel ? Colors.white : null),
+              onSelected: (_) => setState(() => _pnPosition = pos.$1),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Text('Font ${_pnFontSize.round()}pt', style: const TextStyle(fontSize: 11.5)),
+            Expanded(
+              child: Slider(
+                value: _pnFontSize,
+                min: 8,
+                max: 24,
+                divisions: 16,
+                activeColor: AiAgentTheme.primaryGreen,
+                onChanged: (v) => setState(() => _pnFontSize = v),
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          children: [
+            ('All Pages', 'All Pages'),
+            ('Custom Range', 'Custom Range'),
+          ].map((m) {
+            final sel = _pnRangeMode == m.$1;
+            return ChoiceChip(
+              label: Text(m.$2, style: const TextStyle(fontSize: 11)),
+              selected: sel,
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: sel ? Colors.white : null),
+              onSelected: (_) => setState(() => _pnRangeMode = m.$1),
+            );
+          }).toList(),
+        ),
+        if (_pnRangeMode == 'Custom Range') ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _pnRangeCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(labelText: 'Page range (e.g. 1-5)', isDense: true),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildWatermarkBody(bool isDark) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_pdfBytes != null && _pageCount > 0)
+          SizedBox(
+            height: 120,
+            child: Center(
+              child: FutureBuilder<Uint8List?>(
+                future: _getPreviewFuture(0),
+                builder: (_, snap) {
+                  if (snap.hasData && snap.data != null) {
+                    return Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Image.memory(snap.data!, fit: BoxFit.contain),
+                        Opacity(
+                          opacity: _wmOpacity.clamp(0.1, 1.0),
+                          child: Transform.rotate(
+                            angle: _wmRotation * 3.14159 / 180.0,
+                            child: _wmIsImage && _wmImagePath != null
+                                ? Image.file(File(_wmImagePath!), width: 64, height: 64, fit: BoxFit.contain)
+                                : Text(
+                                    _wmTextCtrl.text.trim().isEmpty ? 'WATERMARK' : _wmTextCtrl.text.trim(),
+                                    style: TextStyle(
+                                      fontSize: (_wmFontSize * 0.4).clamp(10, 24),
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(_wmColorValue),
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+                  return const Icon(Icons.picture_as_pdf_rounded, size: 40, color: AiAgentTheme.primaryGreen);
+                },
+              ),
+            ),
+          ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          children: [
+            ChoiceChip(
+              label: const Text('Text Watermark', style: TextStyle(fontSize: 11)),
+              selected: !_wmIsImage,
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: !_wmIsImage ? Colors.white : null),
+              onSelected: (_) => setState(() => _wmIsImage = false),
+            ),
+            ChoiceChip(
+              label: const Text('Image Watermark', style: TextStyle(fontSize: 11)),
+              selected: _wmIsImage,
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: _wmIsImage ? Colors.white : null),
+              onSelected: (_) => setState(() => _wmIsImage = true),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (!_wmIsImage)
+          TextField(
+            controller: _wmTextCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(labelText: 'Watermark text', isDense: true),
+          )
+        else
+          OutlinedButton.icon(
+            onPressed: () async {
+              final img = await ImagePicker().pickImage(source: ImageSource.gallery);
+              if (img != null && mounted) setState(() => _wmImagePath = img.path);
+            },
+            icon: const Icon(Icons.image_outlined, size: 16),
+            label: Text(_wmImagePath != null ? _wmImagePath!.split(RegExp(r'[/\\]')).last : 'Select Watermark Image'),
+          ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Text('Opacity ${(_wmOpacity * 100).round()}%', style: const TextStyle(fontSize: 11)),
+            Expanded(
+              child: Slider(
+                value: _wmOpacity,
+                min: 0.1,
+                max: 1.0,
+                divisions: 9,
+                activeColor: AiAgentTheme.primaryGreen,
+                onChanged: (v) => setState(() => _wmOpacity = v),
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            (-45.0, '-45°'),
+            (0.0, '0°'),
+            (45.0, '45°'),
+          ].map((r) {
+            final sel = _wmRotation == r.$1;
+            return ChoiceChip(
+              label: Text(r.$2, style: const TextStyle(fontSize: 11)),
+              selected: sel,
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: sel ? Colors.white : null),
+              onSelected: (_) => setState(() => _wmRotation = r.$1),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCropPdfBody(bool isDark) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_pdfBytes != null && _pageCount > 0) ...[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('Page $_currentPreviewPage of $_pageCount', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+              Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                    onPressed: _currentPreviewPage > 1 ? () => setState(() => _currentPreviewPage--) : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                    onPressed: _currentPreviewPage < _pageCount ? () => setState(() => _currentPreviewPage++) : null,
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _cropLeft = 0;
+                      _cropTop = 0;
+                      _cropRight = 0;
+                      _cropBottom = 0;
+                    }),
+                    child: const Text('Reset', style: TextStyle(fontSize: 11)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          SizedBox(
+            height: 130,
+            child: Center(
+              child: FutureBuilder<Uint8List?>(
+                future: _getPreviewFuture(_currentPreviewPage - 1),
+                builder: (_, snap) {
+                  if (snap.hasData && snap.data != null) {
+                    return Container(
+                      decoration: BoxDecoration(border: Border.all(color: AiAgentTheme.primaryGreen, width: 1.5)),
+                      padding: EdgeInsets.fromLTRB(
+                        (_cropLeft * 0.12).clamp(0, 24),
+                        (_cropTop * 0.12).clamp(0, 24),
+                        (_cropRight * 0.12).clamp(0, 24),
+                        (_cropBottom * 0.12).clamp(0, 24),
+                      ),
+                      child: Image.memory(snap.data!, fit: BoxFit.contain),
+                    );
+                  }
+                  return const Icon(Icons.crop_rounded, size: 40, color: AiAgentTheme.primaryGreen);
+                },
+              ),
+            ),
+          ),
+        ],
+        for (final entry in [
+          ('Left', _cropLeft, (double v) => setState(() => _cropLeft = v)),
+          ('Top', _cropTop, (double v) => setState(() => _cropTop = v)),
+          ('Right', _cropRight, (double v) => setState(() => _cropRight = v)),
+          ('Bottom', _cropBottom, (double v) => setState(() => _cropBottom = v)),
+        ])
+          Row(
+            children: [
+              SizedBox(width: 56, child: Text('${entry.$1}: ${entry.$2.round()}', style: const TextStyle(fontSize: 11))),
+              Expanded(
+                child: Slider(
+                  value: entry.$2,
+                  min: 0,
+                  max: 150,
+                  activeColor: AiAgentTheme.primaryGreen,
+                  onChanged: entry.$3,
+                ),
+              ),
+            ],
+          ),
+        Wrap(
+          spacing: 6,
+          children: ['All Pages', 'Current Page', 'Selected Pages'].map((scope) {
+            final sel = _cropScope == scope;
+            return ChoiceChip(
+              label: Text(scope, style: const TextStyle(fontSize: 10.5)),
+              selected: sel,
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: sel ? Colors.white : null),
+              onSelected: (_) => setState(() => _cropScope = scope),
+            );
+          }).toList(),
+        ),
+        if (_cropScope == 'Selected Pages') ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _cropRangeCtrl,
+            decoration: const InputDecoration(labelText: 'Pages (e.g. 1-3, 5)', isDense: true),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildEditPdfBody(bool isDark) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${widget.fileName} • $_pageCount pages. Add text, images, highlights, and annotations.',
+          style: TextStyle(fontSize: 12, color: isDark ? Colors.white70 : const Color(0xFF475569)),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            onPressed: () async {
+              final resultPath = await Navigator.of(context).push<String>(
+                MaterialPageRoute(
+                  builder: (_) => EditPdfScreen(
+                    initialFile: File(widget.filePath),
+                    initialFileName: widget.fileName,
+                    returnResultToChat: true,
+                  ),
+                ),
+              );
+              if (resultPath != null && resultPath.isNotEmpty && File(resultPath).existsSync()) {
+                widget.onConfirm({'generatedFilePath': resultPath}, [resultPath]);
+              }
+            },
+            icon: const Icon(Icons.edit_document, size: 17),
+            label: const Text('Open Interactive PDF Editor'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AiAgentTheme.primaryGreen,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
         ),
       ],
     );

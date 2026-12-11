@@ -1,3 +1,6 @@
+import dns from "dns";
+import net from "net";
+import tls from "tls";
 import { PrismaClient } from "@prisma/client";
 
 declare global {
@@ -5,18 +8,65 @@ declare global {
   var __prisma: PrismaClient | undefined;
 }
 
-export const prisma =
-  global.__prisma ||
-  new PrismaClient({
+/**
+ * Ensures Neon pooled (-pooler) connection strings include pgbouncer=true
+ * so Prisma disables prepared statements and avoids 42P05 errors without
+ * altering the configured environment variable.
+ */
+function normalizeDatabaseUrl(rawUrl?: string): string | undefined {
+  if (!rawUrl || !rawUrl.trim()) return undefined;
+  let url = rawUrl;
+  if (url.includes("-pooler.") && !/[?&]pgbouncer=/i.test(url)) {
+    const sep = url.includes("?") ? "&" : "?";
+    url = `${url}${sep}pgbouncer=true`;
+  }
+  if (!/[?&]connect_timeout=/i.test(url)) {
+    const sep = url.includes("?") ? "&" : "?";
+    url = `${url}${sep}connect_timeout=15`;
+  }
+  if (!/[?&]pool_timeout=/i.test(url)) {
+    const sep = url.includes("?") ? "&" : "?";
+    url = `${url}${sep}pool_timeout=20`;
+  }
+  return url;
+}
+
+const normalizedDbUrl = normalizeDatabaseUrl(process.env.DATABASE_URL);
+
+function createPrismaClient(dbUrl?: string): PrismaClient {
+  return new PrismaClient({
+    ...(dbUrl ? { datasources: { db: { url: dbUrl } } } : {}),
     log:
       process.env.NODE_ENV === "development"
         ? ["query", "error", "warn"]
         : ["error"],
   });
+}
+
+let activePrisma: PrismaClient = global.__prisma || createPrismaClient(normalizedDbUrl);
 
 if (process.env.NODE_ENV !== "production") {
-  global.__prisma = prisma;
+  global.__prisma = activePrisma;
 }
+
+export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
+  get(_target, prop) {
+    const value = Reflect.get(activePrisma, prop, activePrisma);
+    return typeof value === "function" ? value.bind(activePrisma) : value;
+  },
+  set(_target, prop, value) {
+    return Reflect.set(activePrisma, prop, value, activePrisma);
+  },
+  has(_target, prop) {
+    return Reflect.has(activePrisma, prop);
+  },
+  ownKeys() {
+    return Reflect.ownKeys(activePrisma);
+  },
+  getOwnPropertyDescriptor(_target, prop) {
+    return Reflect.getOwnPropertyDescriptor(activePrisma, prop);
+  },
+});
 
 export type DatabaseErrorCategory = "connectivity" | "auth" | "schema" | "unknown";
 
@@ -70,6 +120,192 @@ const state: DatabaseConnectionState = {
 let inFlightConnect: Promise<boolean> | null = null;
 let backgroundReconnectTimer: NodeJS.Timeout | null = null;
 let isShuttingDown = false;
+let dnsRelayServer: net.Server | null = null;
+let dnsRelayPromise: Promise<boolean> | null = null;
+const dnsRelaySockets = new Set<net.Socket>();
+
+const PG_SSL_REQUEST = Buffer.from([0x00, 0x00, 0x00, 0x08, 0x04, 0xd2, 0x16, 0x2f]);
+
+function checkOsDns(hostname: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), 3000);
+    dns.lookup(hostname, (err) => {
+      clearTimeout(timer);
+      resolve(!err);
+    });
+  });
+}
+
+function resolveWithPublicDns(hostname: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const resolver = new dns.Resolver({ timeout: 2500, tries: 1 });
+    resolver.setServers(["8.8.8.8", "1.1.1.1", "9.9.9.9"]);
+    resolver.resolve4(hostname, (err, addresses) => {
+      if (!err && addresses && addresses.length > 0) {
+        return resolve(addresses);
+      }
+      reject(err || new Error(`No A records found for ${hostname}`));
+    });
+  });
+}
+
+/**
+ * When the local OS/router DNS refuses queries for the database host (e.g. RCODE_REFUSED),
+ * starts a local loopback TLS-SNI relay resolved via public DNS (8.8.8.8 / 1.1.1.1)
+ * and points Prisma at the loopback relay while preserving full TLS verification to Neon.
+ */
+async function ensureDnsFallbackRelayIfNeeded(): Promise<boolean> {
+  if (dnsRelayServer || isShuttingDown) return Boolean(dnsRelayServer);
+  if (!normalizedDbUrl) return false;
+
+  if (dnsRelayPromise) return dnsRelayPromise;
+
+  dnsRelayPromise = (async () => {
+    let parsed: URL;
+    try {
+      parsed = new URL(normalizedDbUrl);
+    } catch {
+      return false;
+    }
+
+    const targetHost = parsed.hostname;
+    if (!targetHost || targetHost === "localhost" || targetHost === "127.0.0.1" || targetHost === "::1") {
+      return false;
+    }
+
+    const osDnsOk = await checkOsDns(targetHost);
+    if (osDnsOk) {
+      return false;
+    }
+
+    let resolvedIps: string[];
+    try {
+      resolvedIps = await resolveWithPublicDns(targetHost);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[Prisma] Public DNS fallback resolution failed for ${targetHost}: ${msg}`);
+      return false;
+    }
+
+    const targetPort = Number(parsed.port || "5432");
+    let ipIndex = 0;
+
+    const server = net.createServer((clientSocket) => {
+      clientSocket.pause();
+      dnsRelaySockets.add(clientSocket);
+
+      const ip = resolvedIps[ipIndex % resolvedIps.length];
+      ipIndex += 1;
+
+      const rawSocket = net.connect({ host: ip, port: targetPort });
+      dnsRelaySockets.add(rawSocket);
+      rawSocket.setTimeout(10000);
+
+      let tlsSocket: tls.TLSSocket | null = null;
+
+      const cleanup = () => {
+        dnsRelaySockets.delete(clientSocket);
+        dnsRelaySockets.delete(rawSocket);
+        if (tlsSocket) dnsRelaySockets.delete(tlsSocket);
+        if (!clientSocket.destroyed) clientSocket.destroy();
+        if (!rawSocket.destroyed) rawSocket.destroy();
+        if (tlsSocket && !tlsSocket.destroyed) tlsSocket.destroy();
+      };
+
+      rawSocket.on("timeout", cleanup);
+      rawSocket.on("error", (err) => {
+        console.warn(`[Prisma Relay] Upstream TCP error (${ip}:${targetPort}): ${err.message}`);
+        // Refresh IPs in background for subsequent connections
+        resolveWithPublicDns(targetHost)
+          .then((fresh) => {
+            if (fresh.length > 0) resolvedIps = fresh;
+          })
+          .catch(() => {});
+        cleanup();
+      });
+      clientSocket.on("error", cleanup);
+      clientSocket.on("close", cleanup);
+
+      rawSocket.once("connect", () => {
+        rawSocket.setTimeout(0);
+        rawSocket.write(PG_SSL_REQUEST);
+      });
+
+      rawSocket.once("data", (chunk) => {
+        if (chunk.length === 0 || chunk[0] !== 0x53) {
+          console.warn("[Prisma Relay] Upstream PostgreSQL server rejected SSLRequest.");
+          cleanup();
+          return;
+        }
+
+        tlsSocket = tls.connect(
+          {
+            socket: rawSocket,
+            servername: targetHost,
+            rejectUnauthorized: true,
+          },
+          () => {
+            clientSocket.pipe(tlsSocket!);
+            tlsSocket!.pipe(clientSocket);
+            clientSocket.resume();
+          }
+        );
+
+        dnsRelaySockets.add(tlsSocket);
+        tlsSocket.on("error", (err) => {
+          console.warn(`[Prisma Relay] Upstream TLS error: ${err.message}`);
+          cleanup();
+        });
+        tlsSocket.on("close", cleanup);
+      });
+    });
+
+    const relayPort = await new Promise<number>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        if (addr && typeof addr === "object") {
+          resolve(addr.port);
+        } else {
+          reject(new Error("Failed to bind local DNS fallback relay"));
+        }
+      });
+    });
+
+    dnsRelayServer = server;
+
+    const relayUrl = new URL(normalizedDbUrl);
+    relayUrl.hostname = "127.0.0.1";
+    relayUrl.port = String(relayPort);
+    // Loopback hop is local; upstream Neon leg enforces full TLS + SNI verification
+    relayUrl.searchParams.set("sslmode", "disable");
+    relayUrl.searchParams.delete("channel_binding");
+
+    const relayUrlStr = relayUrl.toString();
+    process.env.DATABASE_URL = relayUrlStr;
+
+    const previousPrisma = activePrisma;
+    activePrisma = createPrismaClient(relayUrlStr);
+    if (process.env.NODE_ENV !== "production") {
+      global.__prisma = activePrisma;
+    }
+    await previousPrisma.$disconnect().catch(() => {});
+
+    console.warn(
+      `[Prisma] OS DNS failed for ${targetHost}; activated local TLS-SNI relay on 127.0.0.1:${relayPort} -> ${resolvedIps[0]}:${targetPort}.`
+    );
+    return true;
+  })()
+    .catch((err) => {
+      console.warn("[Prisma] Failed to initialize DNS fallback relay:", err);
+      return false;
+    })
+    .finally(() => {
+      dnsRelayPromise = null;
+    });
+
+  return dnsRelayPromise;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -160,6 +396,7 @@ export async function connectWithRetry(options: RetryOptions = {}): Promise<bool
           return false;
         }
 
+        await ensureDnsFallbackRelayIfNeeded();
         await prisma.$disconnect().catch(() => {});
         const delayMs = computeBackoffMs(attempt, baseDelayMs, maxDelayMs);
         await sleep(delayMs);
@@ -201,6 +438,7 @@ export async function executeWithRetry<T>(
       }
 
       const delayMs = computeBackoffMs(attempt, baseDelayMs, maxDelayMs);
+      await ensureDnsFallbackRelayIfNeeded();
       await prisma.$disconnect().catch(() => {});
       await sleep(delayMs);
       await prisma.$connect().catch(() => {});
@@ -269,6 +507,15 @@ export function stopBackgroundReconnect(): void {
 export async function disconnectPrisma(): Promise<void> {
   isShuttingDown = true;
   stopBackgroundReconnect();
-  await prisma.$disconnect();
+  await activePrisma.$disconnect();
+  for (const sock of dnsRelaySockets) {
+    if (!sock.destroyed) sock.destroy();
+  }
+  dnsRelaySockets.clear();
+  if (dnsRelayServer) {
+    const srv = dnsRelayServer;
+    dnsRelayServer = null;
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
 }
 

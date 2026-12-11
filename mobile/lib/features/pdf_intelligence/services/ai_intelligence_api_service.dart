@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/network/api_exceptions.dart';
+import '../../pdf_tools/services/pdf_conversion_api_service.dart';
 import '../models/ai_document_history_model.dart';
 import '../models/ai_summary_model.dart';
 import '../models/markdown_conversion_model.dart';
@@ -84,8 +88,64 @@ class AiIntelligenceApiService {
       requiresAuth: true,
     );
 
-    final data = response['data'] as Map<String, dynamic>;
+    final rawData = response is Map && response['data'] is Map
+        ? response['data'] as Map
+        : (response is Map ? response : <String, dynamic>{});
+    final data = Map<String, dynamic>.from(rawData);
     return AiSummaryResult.fromJson(data);
+  }
+
+  /// Summarizes a PDF and falls back to OCR if the backend reports an image-only/scanned PDF.
+  static Future<AiSummaryResult> summarizeWithOcrFallback({
+    required File file,
+    required String fileName,
+    required SummaryMode mode,
+    String? customInstruction,
+    String? language,
+    String? summaryLength,
+    void Function(String stage)? onStageChange,
+  }) async {
+    final bytes = await file.readAsBytes();
+    try {
+      return await summarize(
+        fileBytes: bytes,
+        fileName: fileName,
+        mode: mode,
+        customInstruction: customInstruction,
+        language: language,
+        summaryLength: summaryLength,
+      );
+    } on ApiException catch (e) {
+      final lower = e.message.toLowerCase();
+      final isScanned = e.errorType == 'EmptyPdfError' ||
+          lower.contains('no extractable text') ||
+          lower.contains('image-only scan');
+      if (!isScanned) rethrow;
+
+      onStageChange?.call('Scanned PDF detected — running OCR');
+      try {
+        final ocrResult = await PdfConversionApiService.ocrPdf(file: file);
+        final ocrPath = ocrResult.document.storagePath;
+        if (ocrPath == null || ocrPath.isEmpty || !File(ocrPath).existsSync()) {
+          throw Exception('OCR could not extract readable text from this scanned PDF.');
+        }
+        final ocrBytes = await File(ocrPath).readAsBytes();
+        onStageChange?.call('Summarizing extracted OCR text');
+        return await summarize(
+          fileBytes: ocrBytes,
+          fileName: fileName,
+          mode: mode,
+          customInstruction: customInstruction,
+          language: language,
+          summaryLength: summaryLength,
+        );
+      } catch (ocrErr) {
+        final msg = ocrErr.toString().replaceFirst('Exception: ', '');
+        throw Exception(
+          'This appears to be a scanned PDF and OCR could not extract readable text ($msg).',
+        );
+      }
+    }
   }
 
   /// Calls the backend PDF Translator endpoint (/api/pdf/ai/translate) with authentication.

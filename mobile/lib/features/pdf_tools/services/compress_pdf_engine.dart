@@ -258,13 +258,58 @@ class CompressPdfEngine {
     for (final match in imageRegex.allMatches(latinString)) {
       try {
         final matchPos = match.start;
-        final dictStart = latinString.lastIndexOf('<<', matchPos);
-        final streamMatch = RegExp(r'stream\r?\n').firstMatch(latinString.substring(matchPos));
-        if (dictStart == -1 || streamMatch == null) continue;
 
-        final streamStart = matchPos + streamMatch.end;
-        final dictEnd = matchPos + streamMatch.start;
+        // Walk backwards from matchPos to find the enclosing top-level '<<'
+        // rather than a nested dictionary like /DecodeParms << ... >>.
+        int depth = 0;
+        int dictStart = -1;
+        for (int i = matchPos - 1; i >= 1; i--) {
+          if (latinString.codeUnitAt(i) == 62 && latinString.codeUnitAt(i - 1) == 62) {
+            depth++;
+            i--;
+          } else if (latinString.codeUnitAt(i) == 60 && latinString.codeUnitAt(i - 1) == 60) {
+            if (depth == 0) {
+              dictStart = i - 1;
+              break;
+            }
+            depth--;
+            i--;
+          }
+        }
+        if (dictStart == -1) continue;
+
+        // Walk forward from dictStart to find the matching '>>'
+        int fwdDepth = 0;
+        int dictCloseEnd = -1;
+        for (int i = dictStart; i < latinString.length - 1; i++) {
+          if (latinString.codeUnitAt(i) == 60 && latinString.codeUnitAt(i + 1) == 60) {
+            fwdDepth++;
+            i++;
+          } else if (latinString.codeUnitAt(i) == 62 && latinString.codeUnitAt(i + 1) == 62) {
+            fwdDepth--;
+            i++;
+            if (fwdDepth == 0) {
+              dictCloseEnd = i + 1;
+              break;
+            }
+          }
+        }
+        if (dictCloseEnd == -1 || dictCloseEnd <= matchPos) continue;
+
+        // Ensure 'stream' immediately follows '>>' (only whitespace between)
+        final afterDict = latinString.substring(
+          dictCloseEnd,
+          (dictCloseEnd + 32).clamp(0, latinString.length),
+        );
+        final streamMatch = RegExp(r'^\s*stream\r?\n').firstMatch(afterDict);
+        if (streamMatch == null) continue;
+
+        final streamStart = dictCloseEnd + streamMatch.end;
+        final dictEnd = dictCloseEnd;
         final dictText = latinString.substring(dictStart, dictEnd);
+
+        // Skip indirect /Length references (e.g., /Length 12 0 R) to avoid corrupting stream bounds
+        if (RegExp(r'/Length\s+\d+\s+\d+\s+R').hasMatch(dictText)) continue;
 
         int width = 0;
         final wMatch = RegExp(r'/Width\s+(\d+)').firstMatch(dictText);
@@ -285,6 +330,13 @@ class CompressPdfEngine {
         if (streamLen > 0 && latinString.codeUnitAt(streamStart + streamLen - 1) == 13) streamLen--;
 
         if (streamLen <= 0 || (streamStart + streamLen) > bytes.length) continue;
+
+        // Prevent overlapping ranges
+        final blockEnd = endStreamIndex + 'endstream'.length;
+        final overlaps = list.any((existing) =>
+            !(blockEnd <= existing.dictStart ||
+              dictStart >= existing.streamEnd + 'endstream'.length));
+        if (overlaps) continue;
 
         final rawBytes = bytes.sublist(streamStart, streamStart + streamLen);
         list.add(_EmbeddedImageStream(
@@ -358,23 +410,25 @@ class CompressPdfEngine {
     }
   }
 
-  /// Recalculates cross reference byte offsets for all objects in the modified PDF
-  static Uint8List _rebuildXrefTable(List<int> bytes) {
+  /// Recalculates cross reference byte offsets for all objects in the modified PDF.
+  /// Returns null if the PDF uses compressed XRef streams (PDF 1.5+) without a traditional trailer.
+  static Uint8List? _rebuildXrefTable(List<int> bytes) {
     final latin = latin1.decode(bytes, allowInvalid: true);
     final objRegex = RegExp(r'(\d+)\s+(\d+)\s+obj');
     final matches = objRegex.allMatches(latin).toList();
-    if (matches.isEmpty) return Uint8List.fromList(bytes);
+    if (matches.isEmpty) return null;
 
     final trailerIdx = latin.lastIndexOf('trailer');
+    if (trailerIdx == -1) return null;
+
     String trailerDict = '';
-    if (trailerIdx != -1) {
-      final trailerPart = latin.substring(trailerIdx);
-      final startDict = trailerPart.indexOf('<<');
-      final endDict = trailerPart.indexOf('>>');
-      if (startDict != -1 && endDict != -1) {
-        trailerDict = trailerPart.substring(startDict, endDict + 2);
-      }
+    final trailerPart = latin.substring(trailerIdx);
+    final startDict = trailerPart.indexOf('<<');
+    final endDict = trailerPart.indexOf('>>');
+    if (startDict != -1 && endDict != -1) {
+      trailerDict = trailerPart.substring(startDict, endDict + 2);
     }
+    if (!trailerDict.contains('/Root')) return null;
 
     final offsetMap = <int, int>{};
     int maxObjNum = 0;
@@ -401,12 +455,8 @@ class CompressPdfEngine {
 
     final xrefOffset = cleanBody.length + 2;
     sb.write('trailer\r\n');
-    if (trailerDict.isNotEmpty) {
-      final updatedTrailer = trailerDict.replaceAll(RegExp(r'/Size\s+\d+'), '/Size ${maxObjNum + 1}');
-      sb.write('$updatedTrailer\r\n');
-    } else {
-      sb.write('<< /Size ${maxObjNum + 1} >>\r\n');
-    }
+    final updatedTrailer = trailerDict.replaceAll(RegExp(r'/Size\s+\d+'), '/Size ${maxObjNum + 1}');
+    sb.write('$updatedTrailer\r\n');
     sb.write('startxref\r\n');
     sb.write('$xrefOffset\r\n');
     sb.write('%%EOF\r\n');
@@ -536,45 +586,58 @@ class CompressPdfEngine {
       }
 
       if (imagesOptimized > 0) {
-        workingBytes = _rebuildXrefTable(bufferList);
+        final rebuilt = _rebuildXrefTable(bufferList);
+        if (rebuilt != null) {
+          workingBytes = rebuilt;
+        } else {
+          imagesOptimized = 0;
+        }
       }
     }
 
     doc.dispose();
 
-    // 4. Structural Re-encoding & Stream Compaction via Syncfusion
-    final workingDoc = sf.PdfDocument(inputBytes: workingBytes);
-
-    // Apply metadata stripping if enabled
-    if (config.advanced.removeMetadata) {
-      workingDoc.documentInformation.title = '';
-      workingDoc.documentInformation.author = '';
-      workingDoc.documentInformation.subject = '';
-      workingDoc.documentInformation.keywords = '';
-      workingDoc.documentInformation.creator = '';
-      workingDoc.documentInformation.producer = 'Vertex Docs Mobile';
+    // 4. Structural Re-encoding & Stream Compaction via Syncfusion (with safe fallback)
+    Future<List<int>?> trySyncfusionCompress(Uint8List sourceBytes) async {
+      sf.PdfDocument? wDoc;
+      sf.PdfDocument? vDoc;
+      try {
+        wDoc = sf.PdfDocument(inputBytes: sourceBytes);
+        if (config.advanced.removeMetadata) {
+          wDoc.documentInformation.title = '';
+          wDoc.documentInformation.author = '';
+          wDoc.documentInformation.subject = '';
+          wDoc.documentInformation.keywords = '';
+          wDoc.documentInformation.creator = '';
+          wDoc.documentInformation.producer = 'Vertex Docs Mobile';
+        }
+        wDoc.compressionLevel = config.preset == CompressionPreset.low
+            ? sf.PdfCompressionLevel.normal
+            : sf.PdfCompressionLevel.best;
+        final saved = await wDoc.save();
+        vDoc = sf.PdfDocument(inputBytes: saved);
+        if (vDoc.pages.count == pageCount) {
+          return saved;
+        }
+        return null;
+      } catch (_) {
+        return null;
+      } finally {
+        wDoc?.dispose();
+        vDoc?.dispose();
+      }
     }
 
-    // Compression level
-    workingDoc.compressionLevel = config.preset == CompressionPreset.low
-        ? sf.PdfCompressionLevel.normal
-        : sf.PdfCompressionLevel.best;
-
-    final compressedBytes = await workingDoc.save();
-    workingDoc.dispose();
-
-    // 5. Validation Check: Reopen output and verify structure and page count
-    final validationDoc = sf.PdfDocument(inputBytes: compressedBytes);
-    final outputPageCount = validationDoc.pages.count;
-    validationDoc.dispose();
-
-    if (outputPageCount != pageCount) {
-      throw FormatException('Validation failed: Output page count ($outputPageCount) does not match original ($pageCount).');
+    List<int>? compressedBytes = await trySyncfusionCompress(workingBytes);
+    if (compressedBytes == null && workingBytes != originalBytes) {
+      // Spliced image stream was incompatible with Syncfusion; retry cleanly on original bytes
+      imagesOptimized = 0;
+      compressedBytes = await trySyncfusionCompress(originalBytes);
     }
 
-    // 6. Size Comparison & Non-Expansion Guarantee
-    final int compressedSize = compressedBytes.length;
-    final bool isReduced = compressedSize < originalSize;
+    // 5. Size Comparison & Non-Expansion Guarantee
+    final int compressedSize = compressedBytes?.length ?? originalSize;
+    final bool isReduced = compressedBytes != null && compressedSize < originalSize;
     Uint8List finalOutputBytes;
     int finalSize;
     double reductionPercentage;

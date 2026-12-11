@@ -3,7 +3,8 @@ import 'dart:io';
 import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show Offset;
+import 'package:flutter/material.dart' show Color, Offset;
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:http/http.dart' as http;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
@@ -119,6 +120,21 @@ class DiscoveredToolIntent {
 /// parameters, sequences multi-step workflows, and executes the actual
 /// production PDF processing engines on device or via backend API.
 class AiToolOrchestrator {
+  static const Set<String> _cloudAiToolIds = {
+    'pdf_summarize',
+    'ai_pdf_summarizer',
+    'summarize_pdf',
+    'ai-summarizer',
+    'pdf_translate',
+    'pdf_translator',
+  };
+
+  /// Returns true only for tools that transmit document content to Cloud AI
+  /// (e.g. summarization, translation). Local PDF tools return false.
+  static bool isCloudAiTool(String toolId) {
+    return _cloudAiToolIds.contains(toolId.trim().toLowerCase());
+  }
+
   /// Detects natural language intentions across all 74 Vertex Docs tools.
   static DiscoveredToolIntent? detectIntent(String prompt) {
     final lower = prompt.toLowerCase().trim();
@@ -144,27 +160,41 @@ class AiToolOrchestrator {
     }
 
     // -------------------------------------------------------------------------
-    // 1. CONVERT FROM PDF
+    // 1. CONVERT FROM PDF (AND IMAGE-TO-WORD VIA OCR)
     // -------------------------------------------------------------------------
     if (lower.contains('pdf to word') ||
+        lower.contains('jpg to word') ||
+        lower.contains('jpeg to word') ||
+        lower.contains('png to word') ||
+        lower.contains('image to word') ||
+        lower.contains('photo to word') ||
+        lower.contains('picture to word') ||
+        lower.contains('scan to word') ||
         lower.contains('convert to docx') ||
+        lower.contains('convert into docx') ||
         lower.contains('convert to word') ||
+        lower.contains('convert into word') ||
+        lower.contains('into word') ||
+        lower.contains('into a word') ||
+        lower.contains('into docx') ||
         lower.contains('make it a word') ||
         lower.contains('convert pdf to word') ||
-        (lower.contains('convert') && lower.contains('word document'))) {
+        (lower.contains('convert') && lower.contains('word'))) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_to_word',
-        toolName: 'PDF to Word',
-        label: 'Convert PDF to Word (DOCX)',
+        toolName: 'PDF / Image to Word',
+        label: 'Convert to Word (DOCX)',
         category: 'convert_from',
         targetFormat: 'docx',
-        acknowledgment: "I'll convert your PDF into an editable Word document.",
+        acknowledgment: "I'll convert your document into an editable Word (DOCX) file.",
       );
     }
 
     if (lower.contains('pdf to excel') ||
         lower.contains('convert to excel') ||
+        lower.contains('convert into excel') ||
         lower.contains('convert to xlsx') ||
+        lower.contains('convert into xlsx') ||
         (lower.contains('convert') && lower.contains('spreadsheet'))) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_to_excel',
@@ -179,7 +209,10 @@ class AiToolOrchestrator {
     if (lower.contains('pdf to powerpoint') ||
         lower.contains('pdf to ppt') ||
         lower.contains('convert to ppt') ||
+        lower.contains('convert into ppt') ||
+        lower.contains('convert into powerpoint') ||
         lower.contains('convert to slides') ||
+        lower.contains('convert into slides') ||
         lower.contains('presentation')) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_to_powerpoint',
@@ -193,7 +226,9 @@ class AiToolOrchestrator {
 
     if (lower.contains('pdf to jpg') ||
         lower.contains('convert to jpg') ||
+        lower.contains('convert into jpg') ||
         lower.contains('convert to images') ||
+        lower.contains('convert into images') ||
         lower.contains('extract to jpg')) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_to_jpg',
@@ -205,7 +240,25 @@ class AiToolOrchestrator {
       );
     }
 
-    if (lower.contains('pdf to png') || lower.contains('convert to png')) {
+    if (lower.contains('pdf to pdf/a') ||
+        lower.contains('pdf to pdfa') ||
+        lower.contains('convert to pdf/a') ||
+        lower.contains('convert to pdfa') ||
+        lower.contains('archival pdf') ||
+        lower.contains('iso 19005')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_to_pdfa',
+        toolName: 'PDF to PDF/A',
+        label: 'Convert PDF to PDF/A',
+        category: 'convert_from',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll convert your PDF into ISO-archival PDF/A format.",
+      );
+    }
+
+    if (lower.contains('pdf to png') ||
+        lower.contains('convert to png') ||
+        lower.contains('convert into png')) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_to_png',
         toolName: 'PDF to PNG',
@@ -218,7 +271,9 @@ class AiToolOrchestrator {
 
     if (lower.contains('pdf to text') ||
         lower.contains('extract text') ||
-        lower.contains('convert to txt')) {
+        lower.contains('convert to txt') ||
+        lower.contains('convert into txt') ||
+        lower.contains('convert into text')) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_to_text',
         toolName: 'PDF to Text',
@@ -231,6 +286,7 @@ class AiToolOrchestrator {
 
     if (lower.contains('pdf to markdown') ||
         lower.contains('convert to markdown') ||
+        lower.contains('convert into markdown') ||
         lower.contains('export markdown')) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_to_markdown',
@@ -302,6 +358,20 @@ class AiToolOrchestrator {
         category: 'convert_to',
         targetFormat: 'pdf',
         acknowledgment: "I'll assemble your images into a PDF document.",
+      );
+    }
+
+    if (lower.contains('html to pdf') ||
+        lower.contains('webpage to pdf') ||
+        lower.contains('web page to pdf') ||
+        lower.contains('convert html to pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'html_to_pdf',
+        toolName: 'HTML to PDF',
+        label: 'Convert HTML to PDF',
+        category: 'convert_to',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll convert your HTML document into a PDF file.",
       );
     }
 
@@ -437,6 +507,48 @@ class AiToolOrchestrator {
         category: 'organize',
         targetFormat: 'pdf',
         acknowledgment: 'Opening Extract Pages so you can preview and select pages to extract.',
+      );
+    }
+
+    if (lower.contains('organize') ||
+        lower.contains('organise') ||
+        lower.contains('oranganize') ||
+        lower.contains('organiz') ||
+        lower.contains('reorganize') ||
+        lower.contains('reorganise') ||
+        lower.contains('reorder') ||
+        lower.contains('re-order') ||
+        lower.contains('rearrange') ||
+        lower.contains('re-arrange') ||
+        lower.contains('arrange page') ||
+        lower.contains('sort page') ||
+        lower.contains('organize-pdf') ||
+        lower.contains('pdf_organize')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_organize',
+        toolName: 'Organize PDF',
+        label: 'Reorder, Rotate & Delete PDF Pages',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Opening Organize PDF so you can reorder, rotate, or delete pages.',
+      );
+    }
+
+    if (lower.contains('scan to pdf') ||
+        lower.contains('scan pdf') ||
+        lower.contains('scan document') ||
+        lower.contains('camera scan') ||
+        lower.contains('scan page') ||
+        lower.contains('document scanner') ||
+        lower.contains('scan-to-pdf') ||
+        lower.contains('pdf_scan_to_pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_scan_to_pdf',
+        toolName: 'Scan to PDF',
+        label: 'Scan Physical Pages to PDF',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Opening Scan to PDF so you can capture pages and generate a PDF.',
       );
     }
     if ((lower.contains('alternate') && lower.contains('mix')) ||
@@ -699,7 +811,73 @@ class AiToolOrchestrator {
         category: 'security',
         params: {'text': wmText},
         targetFormat: 'pdf',
-        acknowledgment: "I'll stamp a '$wmText' watermark across the pages of your PDF.",
+        acknowledgment: "Configure your watermark options for your PDF and tap Apply Watermark.",
+      );
+    }
+
+    if (lower.contains('page number') ||
+        lower.contains('page numbers') ||
+        lower.contains('number page') ||
+        lower.contains('pagination') ||
+        lower.contains('numbering') ||
+        lower.contains('add-page-numbers') ||
+        lower.contains('pdf_page_numbers')) {
+      final params = <String, dynamic>{};
+      final startMatch = RegExp(r'start(?:ing)?\s*(?:at|from|with)?\s*(\d+)').firstMatch(lower);
+      if (startMatch != null) {
+        params['startNumber'] = int.tryParse(startMatch.group(1) ?? '') ?? 1;
+      }
+      if (lower.contains('top left')) params['position'] = 'topLeft';
+      if (lower.contains('top center')) params['position'] = 'topCenter';
+      if (lower.contains('top right')) params['position'] = 'topRight';
+      if (lower.contains('bottom left')) params['position'] = 'bottomLeft';
+      if (lower.contains('bottom center')) params['position'] = 'bottomCenter';
+      if (lower.contains('bottom right')) params['position'] = 'bottomRight';
+      final rangeMatch = RegExp(r'\b(\d+\s*-\s*\d+)\b').firstMatch(lower);
+      if (rangeMatch != null) {
+        params['pageRange'] = rangeMatch.group(1)!.replaceAll(' ', '');
+      }
+      return DiscoveredToolIntent(
+        toolId: 'pdf_page_numbers',
+        toolName: 'Add Page Numbers',
+        label: 'Add Page Numbers to PDF',
+        category: 'edit',
+        params: params,
+        targetFormat: 'pdf',
+        acknowledgment: 'Configure page numbering options for your PDF and tap Apply Page Numbers.',
+      );
+    }
+
+    if (lower.contains('crop pdf') ||
+        lower.contains('crop page') ||
+        lower.contains('trim margin') ||
+        lower.contains('crop margin') ||
+        lower.contains('crop-pdf') ||
+        lower.contains('pdf_crop') ||
+        lower.trim() == 'crop') {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_crop',
+        toolName: 'Crop PDF',
+        label: 'Crop PDF Page Margins',
+        category: 'edit',
+        targetFormat: 'pdf',
+        acknowledgment: 'Adjust crop margins on the preview and tap Apply Crop.',
+      );
+    }
+
+    if (lower.contains('edit pdf') ||
+        lower.contains('modify pdf') ||
+        lower.contains('add text to pdf') ||
+        lower.contains('annotate pdf') ||
+        lower.contains('edit-pdf') ||
+        lower.contains('pdf_edit')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_edit',
+        toolName: 'Edit PDF',
+        label: 'Edit & Annotate PDF',
+        category: 'edit',
+        targetFormat: 'pdf',
+        acknowledgment: 'Opening Edit PDF so you can add text, images, highlights, and annotations.',
       );
     }
 
@@ -920,25 +1098,255 @@ class AiToolOrchestrator {
           acknowledgment: "I'll compress your PDF document to significantly reduce its size.",
         );
       case 'pdf_to_excel':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_to_excel',
+          toolName: 'PDF to Excel',
+          label: 'Convert PDF to Excel (XLSX)',
+          category: 'convert_from',
+          targetFormat: 'xlsx',
+          acknowledgment: "I'll convert your PDF tables into an Excel spreadsheet.",
+        );
       case 'pdf_to_powerpoint':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_to_powerpoint',
+          toolName: 'PDF to PowerPoint',
+          label: 'Convert PDF to PowerPoint (PPTX)',
+          category: 'convert_from',
+          targetFormat: 'pptx',
+          acknowledgment: "I'll convert your PDF pages into PowerPoint presentation slides.",
+        );
       case 'pdf_to_jpg':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_to_jpg',
+          toolName: 'PDF to JPG',
+          label: 'Convert PDF to JPG Images',
+          category: 'convert_from',
+          targetFormat: 'jpg',
+          acknowledgment: "I'll convert your PDF pages into high-resolution JPG images.",
+        );
+      case 'pdf_to_pdfa':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_to_pdfa',
+          toolName: 'PDF to PDF/A',
+          label: 'Convert PDF to PDF/A',
+          category: 'convert_from',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your PDF into ISO-archival PDF/A format.",
+        );
       case 'pdf_to_png':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_to_png',
+          toolName: 'PDF to PNG',
+          label: 'Convert PDF to PNG Images',
+          category: 'convert_from',
+          targetFormat: 'png',
+          acknowledgment: "I'll render your PDF pages as transparent PNG images.",
+        );
       case 'pdf_to_text':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_to_text',
+          toolName: 'PDF to Text',
+          label: 'Extract Plain Text (TXT)',
+          category: 'convert_from',
+          targetFormat: 'txt',
+          acknowledgment: "I'll extract the plain text content from your PDF document.",
+        );
       case 'pdf_to_markdown':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_to_markdown',
+          toolName: 'PDF to Markdown',
+          label: 'Convert to Structured Markdown (MD)',
+          category: 'convert_from',
+          targetFormat: 'md',
+          acknowledgment: "I'll convert your PDF structure and headings into clean Markdown.",
+        );
       case 'pdf_extract_images':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_extract_images',
+          toolName: 'Extract Images',
+          label: 'Extract Embedded Images from PDF',
+          category: 'convert_from',
+          targetFormat: 'zip',
+          acknowledgment: "I'll extract all embedded image assets from your PDF.",
+        );
       case 'excel_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'excel_to_pdf',
+          toolName: 'Excel to PDF',
+          label: 'Convert Excel to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your spreadsheet table into a PDF document.",
+        );
       case 'powerpoint_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'powerpoint_to_pdf',
+          toolName: 'PowerPoint to PDF',
+          label: 'Convert PowerPoint to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your PowerPoint presentation into a PDF document.",
+        );
       case 'jpg_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'jpg_to_pdf',
+          toolName: 'Image to PDF',
+          label: 'Convert Image to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll assemble your images into a PDF document.",
+        );
+      case 'html_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'html_to_pdf',
+          toolName: 'HTML to PDF',
+          label: 'Convert HTML to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your HTML document into a PDF file.",
+        );
       case 'csv_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'csv_to_pdf',
+          toolName: 'CSV to PDF',
+          label: 'Convert CSV to PDF Table',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll format your CSV data into a styled PDF table.",
+        );
       case 'txt_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'txt_to_pdf',
+          toolName: 'Text to PDF',
+          label: 'Convert Text to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll format your plain text into a PDF document.",
+        );
       case 'epub_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'epub_to_pdf',
+          toolName: 'EPUB to PDF',
+          label: 'Convert EPUB eBook to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your EPUB book pages into a PDF.",
+        );
       case 'pdf_grayscale':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_grayscale',
+          toolName: 'Grayscale PDF',
+          label: 'Convert PDF to Grayscale',
+          category: 'optimize',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert all color pages and graphics to clean monochrome grayscale.",
+        );
       case 'pdf_flatten':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_flatten',
+          toolName: 'Flatten PDF',
+          label: 'Flatten Form Fields and Annotations',
+          category: 'optimize',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll flatten all annotations and interactive form fields into non-editable page content.",
+        );
       case 'pdf_rotate':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_rotate',
+          toolName: 'Rotate PDF',
+          label: 'Rotate PDF Pages',
+          category: 'edit',
+          params: {'angle': 90},
+          targetFormat: 'pdf',
+          acknowledgment: "I'll rotate your PDF pages.",
+        );
       case 'pdf_reverse_pages':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_reverse_pages',
+          toolName: 'Reverse Pages',
+          label: 'Reverse PDF Page Order',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll reverse the page order of your PDF.",
+        );
       case 'pdf_protect':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_protect',
+          toolName: 'Protect PDF',
+          label: 'Encrypt PDF with Password',
+          category: 'security',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll protect your PDF with password encryption.",
+        );
       case 'pdf_unlock':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_unlock',
+          toolName: 'Unlock PDF',
+          label: 'Remove PDF Password',
+          category: 'security',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll unlock your PDF document.",
+        );
       case 'pdf_watermark':
+      case 'add-watermark':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_watermark',
+          toolName: 'Add Watermark',
+          label: 'Add Watermark to PDF',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment: "Configure your watermark options for your PDF and tap Apply Watermark.",
+        );
+      case 'pdf_organize':
+      case 'organize-pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_organize',
+          toolName: 'Organize PDF',
+          label: 'Reorder, Rotate & Delete PDF Pages',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Opening Organize PDF so you can reorder, rotate, or delete pages.',
+        );
+      case 'pdf_scan_to_pdf':
+      case 'scan-to-pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_scan_to_pdf',
+          toolName: 'Scan to PDF',
+          label: 'Scan Physical Pages to PDF',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Opening Scan to PDF so you can capture pages and generate a PDF.',
+        );
+      case 'pdf_page_numbers':
+      case 'add-page-numbers':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_page_numbers',
+          toolName: 'Add Page Numbers',
+          label: 'Add Page Numbers to PDF',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment: 'Configure page numbering options for your PDF and tap Apply Page Numbers.',
+        );
+      case 'pdf_crop':
+      case 'crop-pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_crop',
+          toolName: 'Crop PDF',
+          label: 'Crop PDF Page Margins',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment: 'Adjust crop margins on the preview and tap Apply Crop.',
+        );
+      case 'pdf_edit':
+      case 'edit-pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_edit',
+          toolName: 'Edit PDF',
+          label: 'Edit & Annotate PDF',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment: 'Opening Edit PDF so you can add text, images, highlights, and annotations.',
+        );
       case 'pdf_ocr':
       case 'ocr_pdf':
       case 'ocr-pdf':
@@ -1214,15 +1622,25 @@ class AiToolOrchestrator {
       final bytes = await file.readAsBytes();
 
       if (lower.endsWith('.pdf')) {
-        final doc = sf.PdfDocument(inputBytes: bytes);
-        final pageCount = doc.pages.count;
-        doc.dispose();
-        if (pageCount <= 0) {
-          return ToolExecutionResult.failure(
-            toolId: result.toolId,
-            toolName: result.toolName,
-            errorMessage: 'Generated PDF has 0 pages.',
-          );
+        if (result.toolId == 'pdf_protect') {
+          if (bytes.length < 5 || String.fromCharCodes(bytes.take(5)) != '%PDF-') {
+            return ToolExecutionResult.failure(
+              toolId: result.toolId,
+              toolName: result.toolName,
+              errorMessage: 'Generated protected PDF has an invalid header.',
+            );
+          }
+        } else {
+          final doc = sf.PdfDocument(inputBytes: bytes);
+          final pageCount = doc.pages.count;
+          doc.dispose();
+          if (pageCount <= 0) {
+            return ToolExecutionResult.failure(
+              toolId: result.toolId,
+              toolName: result.toolName,
+              errorMessage: 'Generated PDF has 0 pages.',
+            );
+          }
         }
       } else if (lower.endsWith('.zip') ||
           lower.endsWith('.docx') ||
@@ -1287,6 +1705,17 @@ class AiToolOrchestrator {
     );
   }
 
+  static String _requireOutputPath(String? outPath, String toolName) {
+    if (outPath == null || outPath.trim().isEmpty) {
+      throw Exception('$toolName did not produce an output file.');
+    }
+    final file = File(outPath);
+    if (!file.existsSync() || file.lengthSync() == 0) {
+      throw Exception('$toolName output file is missing or empty.');
+    }
+    return outPath;
+  }
+
   static Future<ToolExecutionResult> _executeToolInternal({
     required String toolId,
     required File inputFile,
@@ -1298,9 +1727,19 @@ class AiToolOrchestrator {
   }) async {
     switch (toolId) {
         // -------------------------------------------------------------
-        // CONVERT FROM PDF
+        // CONVERT FROM PDF / IMAGE TO WORD
         // -------------------------------------------------------------
         case 'pdf_to_word':
+        case 'image_to_word':
+          if (_isImageFile(inputFile.path)) {
+            return await _convertImageToWordViaOcr(
+              inputFile: inputFile,
+              originalName: originalName,
+              cleanBaseName: cleanBaseName,
+              toolId: toolId,
+              onStageChange: onStageChange,
+            );
+          }
           onStageChange?.call('Generating Word (DOCX) document');
           final res = await PdfConversionApiService.convertPdfToWord(
             file: inputFile,
@@ -1364,6 +1803,21 @@ class AiToolOrchestrator {
             outputFileSize: firstImage.lengthSync(),
             outputMimeType: res.zipFile != null ? 'application/zip' : 'image/jpeg',
             completionMessage: 'Successfully converted ${res.totalImages} pages to JPG images.',
+          );
+
+        case 'pdf_to_pdfa':
+          onStageChange?.call('Converting PDF to archival PDF/A-1b standard');
+          final res = await LocalPdfService.pdfToPdfA(inputFile);
+          final outPath = _requireOutputPath(res.document.storagePath, 'PDF to PDF/A');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'PDF to PDF/A',
+            outputFilePath: outPath,
+            outputFileName: outPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(outPath).lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'PDF converted to ISO-archival PDF/A-1b successfully.',
           );
 
         case 'pdf_to_png':
@@ -1519,7 +1973,7 @@ class AiToolOrchestrator {
         case 'word_to_pdf':
           onStageChange?.call('Converting Word document to PDF');
           final res = await PdfConversionApiService.convertWordToPdf(file: inputFile);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Word to PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1534,7 +1988,7 @@ class AiToolOrchestrator {
         case 'excel_to_pdf':
           onStageChange?.call('Rendering spreadsheet table to PDF');
           final res = await PdfConversionApiService.convertExcelToPdf(file: inputFile);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Excel to PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1549,7 +2003,7 @@ class AiToolOrchestrator {
         case 'powerpoint_to_pdf':
           onStageChange?.call('Rendering presentation slides to PDF');
           final res = await PdfConversionApiService.convertPowerpointToPdf(file: inputFile);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'PowerPoint to PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1567,7 +2021,7 @@ class AiToolOrchestrator {
               .where((f) => f.existsSync())
               .toList();
           final res = await LocalPdfService.scanToPdf(imageFiles: imageFiles);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Image to PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1582,7 +2036,7 @@ class AiToolOrchestrator {
         case 'txt_to_pdf':
           onStageChange?.call('Formatting text into PDF');
           final res = await DocumentConversionEngine.convertTxtToPdf(file: inputFile);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Text to PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1594,10 +2048,25 @@ class AiToolOrchestrator {
             completionMessage: 'Text document converted to PDF successfully.',
           );
 
+        case 'html_to_pdf':
+          onStageChange?.call('Converting HTML to PDF');
+          final res = await LocalPdfService.htmlToPdf(inputFile.path);
+          final outPath = _requireOutputPath(res.document.storagePath, 'HTML to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'HTML to PDF',
+            outputFilePath: outPath,
+            outputFileName: outPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(outPath).lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'HTML document converted to PDF successfully.',
+          );
+
         case 'csv_to_pdf':
           onStageChange?.call('Generating styled PDF table from CSV');
           final res = await DocumentConversionEngine.convertCsvToPdf(file: inputFile);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'CSV to PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1612,7 +2081,7 @@ class AiToolOrchestrator {
         case 'epub_to_pdf':
           onStageChange?.call('Converting EPUB eBook chapters to PDF');
           final res = await DocumentConversionEngine.convertEpubToPdf(file: inputFile);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'EPUB to PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1777,7 +2246,7 @@ class AiToolOrchestrator {
             );
           }
           final res = await LocalPdfService.mergePdfs(files: mergeFiles);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Merge PDFs');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1968,7 +2437,7 @@ class AiToolOrchestrator {
             file: inputFile,
             pagesToRemove: pagesToRemove,
           );
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Remove Pages');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1999,7 +2468,7 @@ class AiToolOrchestrator {
             file: inputFile,
             pagesToExtract: pagesToExtract,
           );
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Extract Pages');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -2129,7 +2598,7 @@ class AiToolOrchestrator {
           final degrees = (params['degrees'] as num?)?.toInt() ?? 90;
           onStageChange?.call('Rotating document pages');
           final res = await LocalPdfService.rotatePdf(file: inputFile, degrees: degrees);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Rotate PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -2144,7 +2613,7 @@ class AiToolOrchestrator {
         case 'pdf_reverse_pages':
           onStageChange?.call('Inverting page order');
           final res = await ReversePageOrderEngine.reversePages(file: inputFile);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Reverse Pages');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -2170,7 +2639,7 @@ class AiToolOrchestrator {
           }
           onStageChange?.call('Applying AES-256 password protection');
           final res = await LocalPdfService.protectPdf(file: inputFile, userPassword: pass);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Protect PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -2186,7 +2655,7 @@ class AiToolOrchestrator {
           final unlockPass = params['password']?.toString() ?? '';
           onStageChange?.call('Removing password restrictions');
           final res = await LocalPdfService.unlockPdf(file: inputFile, password: unlockPass);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final outPath = _requireOutputPath(res.document.storagePath, 'Unlock PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -2200,9 +2669,35 @@ class AiToolOrchestrator {
 
         case 'pdf_watermark':
           final wmText = params['text']?.toString() ?? 'CONFIDENTIAL';
-          onStageChange?.call('Stamping watermark across all pages');
-          final res = await LocalPdfService.addWatermark(file: inputFile, watermarkText: wmText);
-          final outPath = res.document.storagePath ?? inputFile.path;
+          final wmImagePath = params['imagePath']?.toString();
+          final wmIsImage = params['isImage'] == true &&
+              wmImagePath != null &&
+              wmImagePath.isNotEmpty &&
+              File(wmImagePath).existsSync();
+          final wmFontSize = (params['fontSize'] as num?)?.toDouble() ?? 42.0;
+          final wmOpacity = (params['opacity'] as num?)?.toDouble() ?? 0.3;
+          final wmRotation = (params['rotation'] as num?)?.toDouble() ?? -45.0;
+          final wmColorVal = (params['colorValue'] as num?)?.toInt();
+          final wmColor = wmColorVal != null ? Color(wmColorVal) : const Color(0xFF9E9E9E);
+          final wmPos = params['position']?.toString() ?? 'diagonal';
+          final wmPagesRaw = params['pages'] as List?;
+          final wmPages = wmPagesRaw?.map((e) => (e as num).toInt()).toList();
+          onStageChange?.call('Stamping watermark across pages');
+          final res = await LocalPdfService.addWatermarkAdvanced(
+            file: inputFile,
+            config: WatermarkConfig(
+              isImage: wmIsImage,
+              text: wmText,
+              imageFile: wmIsImage ? File(wmImagePath) : null,
+              fontSize: wmFontSize,
+              color: wmColor,
+              opacity: wmOpacity,
+              rotationDegrees: wmRotation,
+              position: wmPos,
+              pages: wmPages,
+            ),
+          );
+          final outPath = _requireOutputPath(res.document.storagePath, 'Watermark PDF');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -2211,7 +2706,192 @@ class AiToolOrchestrator {
             outputFileName: outPath.split(RegExp(r'[/\\]')).last,
             outputFileSize: File(outPath).lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'Watermark "$wmText" stamped successfully.',
+            completionMessage: wmIsImage
+                ? 'Image watermark stamped successfully.'
+                : 'Watermark "$wmText" stamped successfully.',
+          );
+
+        case 'pdf_organize':
+          onStageChange?.call('Reordering & rotating PDF pages');
+          final rawPages = params['pages'] as List?;
+          if (rawPages == null || rawPages.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Organize PDF',
+              errorMessage: 'Please configure page order, rotation, or deletions before applying.',
+            );
+          }
+          final pageItems = <OrganizePageItem>[];
+          for (int idx = 0; idx < rawPages.length; idx++) {
+            final item = rawPages[idx];
+            if (item is Map) {
+              pageItems.add(
+                OrganizePageItem(
+                  id: item['id']?.toString() ?? 'p_$idx',
+                  originalPageIndex: (item['originalPageIndex'] as num).toInt(),
+                  sourceFile: inputFile,
+                  sourceFileName: inputFile.path.split(RegExp(r'[/\\]')).last,
+                  rotation: (item['rotation'] as num?)?.toInt() ?? 0,
+                  isDeleted: item['isDeleted'] == true,
+                ),
+              );
+            }
+          }
+          final orgRes = await LocalPdfService.organizePdf(
+            file: inputFile,
+            pages: pageItems,
+          );
+          final orgOutPath = _requireOutputPath(orgRes.document.storagePath, 'Organize PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Organize PDF',
+            outputFilePath: orgOutPath,
+            outputFileName: orgOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(orgOutPath).lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'Organized PDF saved (${orgRes.pageCount} page(s)).',
+          );
+
+        case 'pdf_scan_to_pdf':
+          final preGenerated = params['generatedFilePath']?.toString();
+          if (preGenerated != null && preGenerated.isNotEmpty && File(preGenerated).existsSync()) {
+            return ToolExecutionResult(
+              success: true,
+              toolId: toolId,
+              toolName: 'Scan to PDF',
+              outputFilePath: preGenerated,
+              outputFileName: preGenerated.split(RegExp(r'[/\\]')).last,
+              outputFileSize: File(preGenerated).lengthSync(),
+              outputMimeType: 'application/pdf',
+              completionMessage: 'Scanned PDF generated successfully.',
+            );
+          }
+          final imagePathsRaw = params['imagePaths'] as List?;
+          final scanImages = <File>[];
+          if (imagePathsRaw != null) {
+            for (final p in imagePathsRaw) {
+              final f = File(p.toString());
+              if (f.existsSync()) scanImages.add(f);
+            }
+          } else if (inputFile.existsSync()) {
+            final lowerPath = inputFile.path.toLowerCase();
+            if (lowerPath.endsWith('.jpg') ||
+                lowerPath.endsWith('.jpeg') ||
+                lowerPath.endsWith('.png') ||
+                lowerPath.endsWith('.webp')) {
+              scanImages.add(inputFile);
+            }
+          }
+          if (scanImages.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Scan to PDF',
+              errorMessage: 'Please capture or select at least one page image to generate a PDF.',
+            );
+          }
+          onStageChange?.call('Converting ${scanImages.length} scanned page(s) to PDF');
+          final scanRes = await LocalPdfService.scanToPdf(
+            imageFiles: scanImages,
+            fitToA4: params['fitToA4'] != false,
+          );
+          final scanOutPath = _requireOutputPath(scanRes.document.storagePath, 'Scan to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Scan to PDF',
+            outputFilePath: scanOutPath,
+            outputFileName: scanOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(scanOutPath).lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'Created ${scanRes.pageCount}-page scanned PDF.',
+          );
+
+        case 'pdf_page_numbers':
+          onStageChange?.call('Adding page numbers to PDF');
+          final pnPosStr = params['position']?.toString() ?? 'bottomCenter';
+          final pnPos = PageNumberPosition.values.firstWhere(
+            (e) => e.name == pnPosStr,
+            orElse: () => PageNumberPosition.bottomCenter,
+          );
+          final pnFormat = params['format']?.toString() ?? 'Page {n} of {total}';
+          final pnStart = (params['startNumber'] as num?)?.toInt() ?? 1;
+          final pnFontSize = (params['fontSize'] as num?)?.toDouble() ?? 12.0;
+          final pnColorVal = (params['colorValue'] as num?)?.toInt();
+          final pnColor = pnColorVal != null ? Color(pnColorVal) : const Color(0xFF000000);
+          final pnPagesRaw = params['pages'] as List?;
+          final pnPages = pnPagesRaw?.map((e) => (e as num).toInt()).toList();
+          final pnRes = await LocalPdfService.addPageNumbersAdvanced(
+            file: inputFile,
+            config: PageNumberConfig(
+              position: pnPos,
+              format: pnFormat,
+              startNumber: pnStart,
+              fontSize: pnFontSize,
+              color: pnColor,
+              pages: pnPages,
+            ),
+          );
+          final pnOutPath = _requireOutputPath(pnRes.document.storagePath, 'Add Page Numbers');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Add Page Numbers',
+            outputFilePath: pnOutPath,
+            outputFileName: pnOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(pnOutPath).lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'Added page numbers across ${pnRes.pageCount} page(s).',
+          );
+
+        case 'pdf_crop':
+          onStageChange?.call('Cropping PDF pages');
+          final cropLeft = (params['left'] as num?)?.toDouble() ?? 0.0;
+          final cropTop = (params['top'] as num?)?.toDouble() ?? 0.0;
+          final cropRight = (params['right'] as num?)?.toDouble() ?? 0.0;
+          final cropBottom = (params['bottom'] as num?)?.toDouble() ?? 0.0;
+          final cropPagesRaw = params['pages'] as List?;
+          final cropPages = cropPagesRaw?.map((e) => (e as num).toInt()).toList();
+          final cropRes = await LocalPdfService.cropPdf(
+            file: inputFile,
+            cropConfig: CropBoxConfig(
+              left: cropLeft,
+              top: cropTop,
+              right: cropRight,
+              bottom: cropBottom,
+            ),
+            pages: cropPages,
+          );
+          final cropOutPath = _requireOutputPath(cropRes.document.storagePath, 'Crop PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Crop PDF',
+            outputFilePath: cropOutPath,
+            outputFileName: cropOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(cropOutPath).lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'Cropped PDF saved (${cropRes.pageCount} page(s)).',
+          );
+
+        case 'pdf_edit':
+          final editedFilePath = params['generatedFilePath']?.toString();
+          if (editedFilePath != null && editedFilePath.isNotEmpty && File(editedFilePath).existsSync()) {
+            return ToolExecutionResult(
+              success: true,
+              toolId: toolId,
+              toolName: 'Edit PDF',
+              outputFilePath: editedFilePath,
+              outputFileName: editedFilePath.split(RegExp(r'[/\\]')).last,
+              outputFileSize: File(editedFilePath).lengthSync(),
+              outputMimeType: 'application/pdf',
+              completionMessage: 'Edited PDF saved successfully.',
+            );
+          }
+          return ToolExecutionResult.failure(
+            toolId: toolId,
+            toolName: 'Edit PDF',
+            errorMessage: 'Please open the PDF editor, apply your edits, and tap Save Changes.',
           );
 
         // -------------------------------------------------------------
@@ -2460,14 +3140,14 @@ class AiToolOrchestrator {
             );
           }
           onStageChange?.call('Analyzing full PDF with Gemini AI (${summaryMode.label})');
-          final bytes = await inputFile.readAsBytes();
-          final summaryResult = await AiIntelligenceApiService.summarize(
-            fileBytes: bytes,
+          final summaryResult = await AiIntelligenceApiService.summarizeWithOcrFallback(
+            file: inputFile,
             fileName: originalName,
             mode: summaryMode,
             customInstruction: customInstruction,
             language: language,
             summaryLength: summaryLength,
+            onStageChange: onStageChange,
           );
           if (summaryResult.summary.trim().isEmpty) {
             return ToolExecutionResult.failure(
@@ -3273,5 +3953,96 @@ class AiToolOrchestrator {
             errorMessage: 'Tool "$toolId" execution is pending or not mapped.',
           );
     }
+  }
+
+  static bool _isImageFile(String path) {
+    final lower = path.toLowerCase();
+    return lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.bmp');
+  }
+
+  /// Converts a JPG/PNG/WEBP image into an editable Word (.docx) document via OCR.
+  static Future<ToolExecutionResult> _convertImageToWordViaOcr({
+    required File inputFile,
+    required String originalName,
+    required String cleanBaseName,
+    required String toolId,
+    void Function(String stage)? onStageChange,
+  }) async {
+    onStageChange?.call('Running OCR on image');
+    String extractedText = '';
+
+    // 1. Primary: On-device Google ML Kit OCR directly on the image
+    TextRecognizer? recognizer;
+    try {
+      recognizer = TextRecognizer(script: TextRecognitionScript.latin);
+      final inputImage = InputImage.fromFile(inputFile);
+      final recognized = await recognizer.processImage(inputImage);
+      extractedText = recognized.text.trim();
+    } catch (e) {
+      debugPrint('[AI-ORCHESTRATOR] ML Kit image OCR fallback: $e');
+    } finally {
+      try {
+        await recognizer?.close();
+      } catch (_) {}
+    }
+
+    // 2. Fallback: Convert image -> PDF and run backend/hybrid OCR if ML Kit returned empty
+    if (extractedText.isEmpty) {
+      try {
+        onStageChange?.call('Extracting text via OCR service');
+        final scanRes = await LocalPdfService.scanToPdf(imageFiles: [inputFile]);
+        final tempPdfPath = scanRes.document.storagePath;
+        if (tempPdfPath != null && File(tempPdfPath).existsSync()) {
+          final ocrRes = await PdfConversionApiService.ocrPdf(
+            file: File(tempPdfPath),
+          );
+          extractedText = (ocrRes.fullText ??
+                  ocrRes.pages.map((p) => p.text).join('\n'))
+              .trim();
+        }
+      } catch (e) {
+        debugPrint('[AI-ORCHESTRATOR] Image-to-PDF OCR fallback warning: $e');
+      }
+    }
+
+    onStageChange?.call('Generating Word (DOCX) document');
+    final paragraphs = extractedText.isNotEmpty
+        ? extractedText
+            .split(RegExp(r'\r?\n'))
+            .map((line) => line.trim())
+            .where((line) => line.isNotEmpty)
+            .toList()
+        : <String>[
+            'OCR completed for "$originalName". No recognizable text was detected in the image.',
+          ];
+
+    final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+    final outFile = File('${vaultDir.path}/${cleanBaseName}_Converted.docx');
+    await DocxBuilder.saveDocxFile(
+      targetFile: outFile,
+      title: cleanBaseName,
+      paragraphs: paragraphs,
+    );
+
+    final size = outFile.existsSync() ? outFile.lengthSync() : 0;
+    return ToolExecutionResult(
+      success: true,
+      toolId: toolId,
+      toolName: 'Image to Word (OCR)',
+      outputFilePath: outFile.path,
+      outputFileName: outFile.path.split(RegExp(r'[/\\]')).last,
+      outputFileSize: size,
+      originalFileSize: inputFile.lengthSync(),
+      outputMimeType:
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      textContent: extractedText.isNotEmpty ? extractedText : null,
+      completionMessage: extractedText.isNotEmpty
+          ? 'Converted image to Word document (DOCX) via OCR (${extractedText.split(RegExp(r'\s+')).length} words extracted).'
+          : 'Generated Word document (DOCX) from "$originalName" (no readable text detected in image).',
+    );
   }
 }

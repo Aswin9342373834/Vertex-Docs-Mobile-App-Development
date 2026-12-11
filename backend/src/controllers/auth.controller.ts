@@ -117,4 +117,18 @@ export class AuthController {
       next(err);
     }
   }
+
+  public static async updateCloudAiConsent(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const consent = Boolean(req.body?.consent);
+      const result = await AuthService.updateCloudAiConsent(userId, consent);
+      res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
 }

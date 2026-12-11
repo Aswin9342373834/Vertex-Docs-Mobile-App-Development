@@ -46,20 +46,26 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
     _loadPreviewMetadata();
   }
 
-  void _loadPreviewMetadata() {
+  Future<void> _loadPreviewMetadata() async {
     final path = widget.message.convertedFilePath;
-    if (path == null) return;
+    if (path == null || path.isEmpty) return;
     final file = File(path);
-    if (!file.existsSync()) return;
+    if (!await file.exists()) return;
 
     if (path.toLowerCase().endsWith('.pdf')) {
       try {
-        final bytes = file.readAsBytesSync();
+        final size = await file.length();
+        // Skip heavy inline rasterization on very large PDFs to prevent Android OOM crashes
+        if (size <= 0 || size > 20 * 1024 * 1024) return;
+        final bytes = await file.readAsBytes();
         final doc = sf.PdfDocument(inputBytes: bytes);
         final count = doc.pages.count;
         doc.dispose();
-        _totalPages = count > 0 ? count : 1;
-        _renderPage(bytes, 1);
+        if (!mounted) return;
+        setState(() {
+          _totalPages = count > 0 ? count : 1;
+        });
+        await _renderPage(bytes, 1);
       } catch (_) {}
     }
   }
@@ -98,7 +104,10 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final path = widget.message.convertedFilePath!;
+    final path = widget.message.convertedFilePath;
+    if (path == null || path.isEmpty) {
+      return const SizedBox.shrink();
+    }
     final fileName = path.split(RegExp(r'[\\/]')).last;
     final file = File(path);
     final sizeBytes = widget.message.fileSizeBytes ??
@@ -274,12 +283,16 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                           color: AiAgentTheme.primaryGreen,
                         ),
                         SizedBox(width: 4),
-                        Text(
-                          'Ready to download',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AiAgentTheme.primaryGreen,
+                        Flexible(
+                          child: Text(
+                            'Ready to download',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AiAgentTheme.primaryGreen,
+                            ),
                           ),
                         ),
                       ],
@@ -570,14 +583,19 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                           ),
                         ),
                         if (gRange.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: Text(
-                              gRange,
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                                color: AiAgentTheme.primaryGreen,
+                          Flexible(
+                            flex: 0,
+                            child: Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: Text(
+                                gRange,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AiAgentTheme.primaryGreen,
+                                ),
                               ),
                             ),
                           ),
@@ -592,7 +610,9 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    Row(
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
                       children: [
                         TextButton.icon(
                           onPressed: () async {
@@ -758,14 +778,18 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                           ? () => _goToPage(_currentPage - 1)
                           : null,
                     ),
-                    Text(
-                      'Preview ($_currentPage of $_totalPages)',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: isDark
-                            ? const Color(0xFFCBD5E1)
-                            : const Color(0xFF475569),
+                    Flexible(
+                      child: Text(
+                        'Preview ($_currentPage of $_totalPages)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: isDark
+                              ? const Color(0xFFCBD5E1)
+                              : const Color(0xFF475569),
+                        ),
                       ),
                     ),
                     IconButton(
@@ -852,6 +876,8 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                   ),
                   label: Text(
                     'View File',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -867,7 +893,7 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 9),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                   ),
                 ),
               ),
@@ -891,6 +917,8 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                   ),
                   label: Text(
                     'Share',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -906,7 +934,7 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    padding: const EdgeInsets.symmetric(vertical: 9),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                   ),
                 ),
               ),
@@ -1161,15 +1189,30 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
     }
     try {
       final fileName = source.path.split(RegExp(r'[\\/]')).last;
-      Directory? targetDir;
+      String outPath = source.path;
+      bool copied = false;
       if (Platform.isAndroid) {
-        final dl = Directory('/storage/emulated/0/Download');
-        if (await dl.exists()) targetDir = dl;
+        try {
+          final dl = Directory('/storage/emulated/0/Download');
+          if (await dl.exists()) {
+            final candidate = '${dl.path}${Platform.pathSeparator}$fileName';
+            if (candidate != source.path) {
+              await source.copy(candidate);
+            }
+            outPath = candidate;
+            copied = true;
+          }
+        } catch (_) {
+          // Android 11+ scoped storage may deny direct /Download writes; fall back below.
+        }
       }
-      targetDir ??= await getApplicationDocumentsDirectory();
-      final outPath = '${targetDir.path}${Platform.pathSeparator}$fileName';
-      if (outPath != source.path) {
-        await source.copy(outPath);
+      if (!copied) {
+        final targetDir = await getApplicationDocumentsDirectory();
+        final candidate = '${targetDir.path}${Platform.pathSeparator}$fileName';
+        if (candidate != source.path) {
+          await source.copy(candidate);
+        }
+        outPath = candidate;
       }
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1226,9 +1269,7 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
         id: 'vault_${DateTime.now().millisecondsSinceEpoch}',
         title: title,
         fileName: fileName,
-        mimeType: fileName.toLowerCase().endsWith('.pdf')
-            ? 'application/pdf'
-            : 'text/plain',
+        mimeType: _inferMimeType(fileName),
         fileSizeBytes: await File(destPath).length(),
         storagePath: destPath,
         createdAt: DateTime.now(),
@@ -1354,6 +1395,20 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
         ),
       ),
     );
+  }
+
+  String _inferMimeType(String fileName) {
+    final lower = fileName.toLowerCase();
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (lower.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if (lower.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.zip')) return 'application/zip';
+    if (lower.endsWith('.md')) return 'text/markdown';
+    return 'text/plain';
   }
 
   String _formatBytes(int bytes) {
