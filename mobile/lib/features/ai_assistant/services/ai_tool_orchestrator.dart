@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show Size;
+import 'dart:ui' show Rect, Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show Color, Offset;
@@ -13,14 +13,18 @@ import '../../../core/storage/local_storage_service.dart';
 import '../../../core/utils/docx_builder.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/page_range_parser.dart';
+import '../../pdf_intelligence/models/ai_question_model.dart';
 import '../../pdf_intelligence/models/ai_summary_model.dart';
 import '../../pdf_intelligence/models/ocr_models.dart';
 import '../../pdf_intelligence/models/pdf_translation_model.dart';
 import '../../pdf_intelligence/services/ai_intelligence_api_service.dart';
+import '../../pdf_intelligence/services/ai_question_service.dart';
 import '../../pdf_intelligence/services/intelligent_ocr_engine.dart';
 import '../../pdf_intelligence/services/local_pdf_intelligence_service.dart';
 import '../../pdf_intelligence/services/translation/pdf_translation_service.dart';
 import '../../pdf_tools/models/compress_pdf_config.dart';
+import '../../pdf_tools/models/pdf_annotation_model.dart';
+import '../../pdf_tools/models/signature_request_models.dart';
 import '../../pdf_tools/services/advanced_split_mix_engine.dart';
 import '../../pdf_tools/services/compress_pdf_engine.dart';
 import '../../pdf_tools/services/document_conversion_engine.dart';
@@ -28,7 +32,11 @@ import '../../pdf_tools/services/extraction_format_engine.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
 import '../../pdf_tools/services/metadata_structure_engine.dart';
 import '../../pdf_tools/services/page_layout_engine.dart';
+import '../../pdf_tools/services/pdf_annotator_engine.dart';
 import '../../pdf_tools/services/pdf_conversion_api_service.dart';
+import '../../pdf_tools/services/pdf_reader_service.dart';
+import '../../pdf_tools/services/pdf_share_engine.dart';
+import '../../pdf_tools/services/signature_request_service.dart';
 
 /// Structured outcome of a verified, real tool execution.
 class ToolExecutionResult {
@@ -732,7 +740,10 @@ class AiToolOrchestrator {
     if (lower.contains('deskew') ||
         lower.contains('straighten') ||
         lower.contains('tilted') ||
-        lower.contains('fix skew')) {
+        lower.contains('fix skew') ||
+        lower.contains('நேராக்கு') ||
+        lower.contains('deskew pannu') ||
+        lower.contains('straighten pannu')) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_deskew',
         toolName: 'Deskew PDF',
@@ -740,6 +751,373 @@ class AiToolOrchestrator {
         category: 'optimize',
         targetFormat: 'pdf',
         acknowledgment: 'Configure or auto-detect page skew correction.',
+      );
+    }
+
+    // 49. FLIP PDF
+    if (lower.contains('flip pdf') ||
+        lower.contains('flip page') ||
+        lower.contains('flip horizontal') ||
+        lower.contains('flip vertical') ||
+        lower.contains('mirror pdf') ||
+        lower.contains('mirror page') ||
+        lower.contains('திருப்பு') ||
+        lower.contains('flip pannu') ||
+        lower.contains('mirror pannu')) {
+      String dir = 'horizontal';
+      if (lower.contains('vertical') && lower.contains('horizontal')) {
+        dir = 'both';
+      } else if (lower.contains('vertical')) {
+        dir = 'vertical';
+      } else if (lower.contains('both')) {
+        dir = 'both';
+      }
+      return DiscoveredToolIntent(
+        toolId: 'pdf_flip',
+        toolName: 'Flip PDF',
+        label: 'Flip PDF Pages ($dir)',
+        category: 'edit',
+        params: {'direction': dir},
+        targetFormat: 'pdf',
+        acknowledgment: 'Choose horizontal, vertical, or both-axis page flipping.',
+      );
+    }
+
+    // 51. HEADER & FOOTER
+    if (lower.contains('header and footer') ||
+        lower.contains('header & footer') ||
+        lower.contains('header footer') ||
+        lower.contains('add header') ||
+        lower.contains('add footer') ||
+        lower.contains('தலைப்பு') ||
+        lower.contains('அடிக்குறிப்பு') ||
+        lower.contains('header podu') ||
+        lower.contains('footer podu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_header_footer',
+        toolName: 'Header & Footer',
+        label: 'Add Headers & Footers',
+        category: 'edit',
+        targetFormat: 'pdf',
+        acknowledgment: 'Configure your header and footer text, dates, and page macros.',
+      );
+    }
+
+    // 52. N-UP PDF
+    if (lower.contains('n-up') ||
+        lower.contains('nup') ||
+        lower.contains('2-up') ||
+        lower.contains('4-up') ||
+        lower.contains('6-up') ||
+        lower.contains('9-up') ||
+        lower.contains('multiple pages per sheet') ||
+        lower.contains('pages per sheet') ||
+        lower.contains('pages on one sheet') ||
+        lower.contains('pages on a single sheet') ||
+        lower.contains('oru sheet la') ||
+        lower.contains('page ah onna')) {
+      String layout = 'twoUp';
+      if (lower.contains('9-up') || lower.contains('9 up') || lower.contains('nine')) {
+        layout = 'nineUp';
+      } else if (lower.contains('6-up') || lower.contains('6 up') || lower.contains('six')) {
+        layout = 'sixUp';
+      } else if (lower.contains('4-up') || lower.contains('4 up') || lower.contains('four')) {
+        layout = 'fourUp';
+      }
+      return DiscoveredToolIntent(
+        toolId: 'pdf_nup',
+        toolName: 'N-up PDF',
+        label: 'Arrange Multiple Pages Per Sheet',
+        category: 'organize',
+        params: {'layout': layout},
+        targetFormat: 'pdf',
+        acknowledgment: 'Configure N-up grid layout and sheet size.',
+      );
+    }
+
+    // 53. RENAME PDF
+    if (lower.contains('rename pdf') ||
+        lower.contains('rename file') ||
+        lower.contains('rename document') ||
+        lower.contains('rename this') ||
+        lower.contains('change file name') ||
+        lower.contains('change filename') ||
+        lower.contains('பெயர் மாற்று') ||
+        lower.contains('rename pannu') ||
+        lower.contains('peru mathu')) {
+      final nameMatch = RegExp(r'(?:rename(?:\s+this)?(?:\s+pdf|\s+file|\s+document)?\s+to|new name\s*(?:is|:))\s+([^\n]+)', caseSensitive: false).firstMatch(prompt);
+      final extractedName = nameMatch?.group(1)?.trim();
+      return DiscoveredToolIntent(
+        toolId: 'pdf_rename',
+        toolName: 'Rename PDF',
+        label: 'Rename PDF Document',
+        category: 'organize',
+        params: extractedName != null && extractedName.isNotEmpty
+            ? {'newName': extractedName}
+            : const {},
+        targetFormat: 'pdf',
+        acknowledgment: 'Enter the new filename for your PDF without modifying its contents.',
+      );
+    }
+
+    // 59. RTF TO PDF
+    if (lower.contains('rtf to pdf') ||
+        lower.contains('convert rtf') ||
+        lower.contains('rtf into pdf') ||
+        lower.contains('rtf ah pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'rtf_to_pdf',
+        toolName: 'RTF to PDF',
+        label: 'Convert RTF to PDF',
+        category: 'convert_to',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll convert your Rich Text Format (.rtf) document into a PDF.",
+      );
+    }
+
+    // 60. HWP TO PDF
+    if (lower.contains('hwp to pdf') ||
+        lower.contains('hwpx to pdf') ||
+        lower.contains('convert hwp') ||
+        lower.contains('hangul to pdf') ||
+        lower.contains('hwp into pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'hwp_to_pdf',
+        toolName: 'HWP to PDF',
+        label: 'Convert HWP/HWPX to PDF',
+        category: 'convert_to',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll convert your Hangul Word Processor (.hwp/.hwpx) document to PDF.",
+      );
+    }
+
+    // 62. ZIP TO PDF
+    if (lower.contains('zip to pdf') ||
+        lower.contains('convert zip') ||
+        lower.contains('extract zip to pdf') ||
+        lower.contains('zip into pdf') ||
+        lower.contains('zip ah pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'zip_to_pdf',
+        toolName: 'ZIP to PDF',
+        label: 'Convert ZIP Archive to PDF',
+        category: 'convert_to',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll safely extract supported documents from your ZIP archive and convert them to PDF.",
+      );
+    }
+
+    // 64. PAGES TO PDF
+    if (lower.contains('pages to pdf') ||
+        lower.contains('apple pages to pdf') ||
+        lower.contains('.pages to pdf') ||
+        lower.contains('convert apple pages') ||
+        lower.contains('convert .pages')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pages_to_pdf',
+        toolName: 'Pages to PDF',
+        label: 'Convert Apple Pages to PDF',
+        category: 'convert_to',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll convert your Apple Pages (.pages) document into a PDF.",
+      );
+    }
+
+    // 65. ODT TO PDF
+    if (lower.contains('odt to pdf') ||
+        lower.contains('convert odt') ||
+        lower.contains('opendocument text to pdf') ||
+        lower.contains('odt into pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'odt_to_pdf',
+        toolName: 'ODT to PDF',
+        label: 'Convert ODT to PDF',
+        category: 'convert_to',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll convert your OpenDocument Text (.odt) file into a PDF.",
+      );
+    }
+
+    // 66. ODS TO PDF
+    if (lower.contains('ods to pdf') ||
+        lower.contains('convert ods') ||
+        lower.contains('opendocument spreadsheet to pdf') ||
+        lower.contains('ods into pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'ods_to_pdf',
+        toolName: 'ODS to PDF',
+        label: 'Convert ODS to PDF',
+        category: 'convert_to',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll convert your OpenDocument Spreadsheet (.ods) into a PDF.",
+      );
+    }
+
+    // 67. ODP TO PDF
+    if (lower.contains('odp to pdf') ||
+        lower.contains('convert odp') ||
+        lower.contains('opendocument presentation to pdf') ||
+        lower.contains('odp into pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'odp_to_pdf',
+        toolName: 'ODP to PDF',
+        label: 'Convert ODP to PDF',
+        category: 'convert_to',
+        targetFormat: 'pdf',
+        acknowledgment: "I'll convert your OpenDocument Presentation (.odp) slides into a PDF.",
+      );
+    }
+
+    // 68. PDF ANNOTATOR
+    if (lower.contains('annotat') ||
+        lower.contains('highlight pdf') ||
+        lower.contains('draw on pdf') ||
+        lower.contains('add comment') ||
+        lower.contains('markup pdf') ||
+        lower.contains('குறிப்பு சேர்') ||
+        lower.contains('annotate pannu') ||
+        lower.contains('highlight pannu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_annotator',
+        toolName: 'PDF Annotator',
+        label: 'Annotate & Markup PDF',
+        category: 'edit',
+        targetFormat: 'pdf',
+        acknowledgment: 'Opening PDF Annotator so you can add highlights, comments, and drawings.',
+      );
+    }
+
+    // 69. PDF READER
+    if (lower.contains('pdf reader') ||
+        lower.contains('read pdf') ||
+        lower.contains('open pdf') ||
+        lower.contains('view pdf') ||
+        lower.contains('search in pdf') ||
+        lower.contains('read this') ||
+        lower.contains('open this pdf') ||
+        lower.contains('படி') ||
+        lower.contains('read pannu') ||
+        lower.contains('open pannu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_reader',
+        toolName: 'PDF Reader',
+        label: 'Open in PDF Reader',
+        category: 'view',
+        targetFormat: 'pdf',
+        acknowledgment: 'Preparing your PDF for reading, search, zoom, and navigation.',
+      );
+    }
+
+    // 70. SHARE PDF
+    if (lower.contains('share pdf') ||
+        lower.contains('share document') ||
+        lower.contains('share this') ||
+        lower.contains('send pdf') ||
+        lower.contains('பகிர்') ||
+        lower.contains('share pannu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_share',
+        toolName: 'Share PDF',
+        label: 'Share PDF via Android Share Sheet',
+        category: 'share',
+        targetFormat: 'pdf',
+        acknowledgment: 'Opening the native Android share sheet for your PDF.',
+      );
+    }
+
+    // 71. REQUEST SIGNATURES
+    if (lower.contains('request signature') ||
+        lower.contains('request signatures') ||
+        lower.contains('send for signature') ||
+        lower.contains('get signed') ||
+        lower.contains('கையொப்பம் கேள்') ||
+        lower.contains('signature request pannu') ||
+        lower.contains('sign vaangu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'request_signatures',
+        toolName: 'Request Signatures',
+        label: 'Send Electronic Signature Request',
+        category: 'security',
+        targetFormat: 'pdf',
+        acknowledgment: 'Enter recipient details and confirm before sending the signature request.',
+      );
+    }
+
+    // 73. SIGN PDF
+    if (lower.contains('sign pdf') ||
+        lower.contains('sign this') ||
+        lower.contains('add signature') ||
+        lower.contains('put signature') ||
+        lower.contains('e-sign') ||
+        lower.contains('electronic signature') ||
+        lower.contains('கையொப்பம் இடு') ||
+        lower.contains('sign pannu') ||
+        lower.contains('signature podu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_sign',
+        toolName: 'Sign PDF',
+        label: 'Sign PDF Document',
+        category: 'security',
+        targetFormat: 'pdf',
+        acknowledgment: 'Configure or draw your electronic signature and confirm before signing.',
+      );
+    }
+
+    // 74. BATES NUMBERING
+    if (lower.contains('bates') ||
+        lower.contains('bates number') ||
+        lower.contains('bates numbering') ||
+        lower.contains('bates stamp') ||
+        lower.contains('பேட்ஸ் எண்') ||
+        lower.contains('bates podu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_bates_numbering',
+        toolName: 'Bates Numbering',
+        label: 'Apply Sequential Bates Numbers',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Configure Bates prefix, starting number, padding, and placement.',
+      );
+    }
+
+    // 75. CREATE BOOKMARKS
+    if (lower.contains('create bookmark') ||
+        lower.contains('add bookmark') ||
+        lower.contains('create bookmarks') ||
+        lower.contains('add bookmarks') ||
+        lower.contains('table of contents') ||
+        lower.contains('புக்மார்க்') ||
+        lower.contains('bookmark podu') ||
+        lower.contains('bookmark add pannu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_create_bookmarks',
+        toolName: 'Create Bookmarks',
+        label: 'Add PDF Bookmarks',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Add bookmark titles and target pages to embed into your PDF.',
+      );
+    }
+
+    // 72. AI QUESTION GENERATOR
+    if (lower.contains('question generator') ||
+        lower.contains('generate question') ||
+        lower.contains('generate questions') ||
+        lower.contains('create quiz') ||
+        lower.contains('make questions') ||
+        lower.contains('exam questions') ||
+        lower.contains('q&a') ||
+        lower.contains('questions from pdf') ||
+        lower.contains('கேள்விகள் உருவாக்கு') ||
+        lower.contains('question create pannu') ||
+        lower.contains('questions podu')) {
+      return const DiscoveredToolIntent(
+        toolId: 'ai_question_generator',
+        toolName: 'AI Question Generator',
+        label: 'Generate Questions & Answers',
+        category: 'intelligence',
+        targetFormat: 'txt',
+        acknowledgment: 'Configure question count, difficulty, and types to generate Q&A from your PDF.',
       );
     }
 
@@ -1043,7 +1421,7 @@ class AiToolOrchestrator {
     String featureId,
     String prompt,
   ) {
-    final normalized = featureId.trim().toLowerCase();
+    final normalized = featureId.trim().toLowerCase().replaceAll('-', '_');
     // First check if prompt already yields a rich intent with extracted params
     final fromPrompt = detectIntent(prompt);
     if (fromPrompt != null && fromPrompt.toolId == normalized) {
@@ -1462,6 +1840,186 @@ class AiToolOrchestrator {
           targetFormat: 'pdf',
           acknowledgment: 'Configure or auto-detect page skew correction.',
         );
+      case 'pdf_flip':
+      case 'flip_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_flip',
+          toolName: 'Flip PDF',
+          label: 'Flip PDF Pages',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment: 'Choose horizontal, vertical, or both-axis page flipping.',
+        );
+      case 'pdf_header_footer':
+      case 'header_footer':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_header_footer',
+          toolName: 'Header & Footer',
+          label: 'Add Headers & Footers',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment: 'Configure your header and footer text, dates, and page macros.',
+        );
+      case 'pdf_nup':
+      case 'nup_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_nup',
+          toolName: 'N-up PDF',
+          label: 'Arrange Multiple Pages Per Sheet',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Configure N-up grid layout and sheet size.',
+        );
+      case 'pdf_rename':
+      case 'rename_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_rename',
+          toolName: 'Rename PDF',
+          label: 'Rename PDF Document',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Enter the new filename for your PDF without modifying its contents.',
+        );
+      case 'rtf_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'rtf_to_pdf',
+          toolName: 'RTF to PDF',
+          label: 'Convert RTF to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your RTF document to PDF.",
+        );
+      case 'hwp_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'hwp_to_pdf',
+          toolName: 'HWP to PDF',
+          label: 'Convert HWP to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your HWP/HWPX document to PDF.",
+        );
+      case 'zip_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'zip_to_pdf',
+          toolName: 'ZIP to PDF',
+          label: 'Convert ZIP Archive to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll extract supported files from the ZIP archive and convert them to PDF.",
+        );
+      case 'pages_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pages_to_pdf',
+          toolName: 'Pages to PDF',
+          label: 'Convert Apple Pages to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your Apple Pages document to PDF.",
+        );
+      case 'odt_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'odt_to_pdf',
+          toolName: 'ODT to PDF',
+          label: 'Convert ODT to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your OpenDocument Text (.odt) file to PDF.",
+        );
+      case 'ods_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'ods_to_pdf',
+          toolName: 'ODS to PDF',
+          label: 'Convert ODS to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your OpenDocument Spreadsheet (.ods) file to PDF.",
+        );
+      case 'odp_to_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'odp_to_pdf',
+          toolName: 'ODP to PDF',
+          label: 'Convert ODP to PDF',
+          category: 'convert_to',
+          targetFormat: 'pdf',
+          acknowledgment: "I'll convert your OpenDocument Presentation (.odp) file to PDF.",
+        );
+      case 'pdf_annotator':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_annotator',
+          toolName: 'PDF Annotator',
+          label: 'Annotate & Markup PDF',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment: 'Opening PDF Annotator so you can add highlights, comments, and drawings.',
+        );
+      case 'pdf_reader':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_reader',
+          toolName: 'PDF Reader',
+          label: 'Open in PDF Reader',
+          category: 'view',
+          targetFormat: 'pdf',
+          acknowledgment: 'Preparing your PDF for reading, search, zoom, and navigation.',
+        );
+      case 'pdf_share':
+      case 'share_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_share',
+          toolName: 'Share PDF',
+          label: 'Share PDF via Android Share Sheet',
+          category: 'share',
+          targetFormat: 'pdf',
+          acknowledgment: 'Opening the native Android share sheet for your PDF.',
+        );
+      case 'request_signatures':
+        return const DiscoveredToolIntent(
+          toolId: 'request_signatures',
+          toolName: 'Request Signatures',
+          label: 'Send Electronic Signature Request',
+          category: 'security',
+          targetFormat: 'pdf',
+          acknowledgment: 'Enter recipient details and confirm before sending the signature request.',
+        );
+      case 'pdf_sign':
+      case 'sign_pdf':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_sign',
+          toolName: 'Sign PDF',
+          label: 'Sign PDF Document',
+          category: 'security',
+          targetFormat: 'pdf',
+          acknowledgment: 'Configure or draw your electronic signature and confirm before signing.',
+        );
+      case 'pdf_bates_numbering':
+      case 'bates_numbering':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_bates_numbering',
+          toolName: 'Bates Numbering',
+          label: 'Apply Sequential Bates Numbers',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Configure Bates prefix, starting number, padding, and placement.',
+        );
+      case 'pdf_create_bookmarks':
+      case 'create_bookmarks':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_create_bookmarks',
+          toolName: 'Create Bookmarks',
+          label: 'Add PDF Bookmarks',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Add bookmark titles and target pages to embed into your PDF.',
+        );
+      case 'ai_question_generator':
+      case 'pdf_question_generator':
+        return const DiscoveredToolIntent(
+          toolId: 'ai_question_generator',
+          toolName: 'AI Question Generator',
+          label: 'Generate Questions & Answers',
+          category: 'intelligence',
+          targetFormat: 'txt',
+          acknowledgment: 'Configure question count, difficulty, and types to generate Q&A from your PDF.',
+        );
       case 'automated_workflows':
         return const DiscoveredToolIntent(
           toolId: 'automated_workflows',
@@ -1823,7 +2381,23 @@ class AiToolOrchestrator {
         case 'pdf_to_png':
           onStageChange?.call('Rendering pages to transparent PNG images');
           final res = await ExtractionFormatEngine.pdfToPng(file: inputFile);
-          final firstImg = res.zipFile ?? (res.imageFiles.isNotEmpty ? res.imageFiles.first : inputFile);
+          if (res.imageFiles.isEmpty && res.zipFile == null) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'PDF to PNG',
+              errorMessage: 'No PNG images could be rendered from "$originalName".',
+            );
+          }
+          final firstImg = res.zipFile ?? res.imageFiles.first;
+          final genFiles = res.imageFiles
+              .where((f) => f.existsSync())
+              .map((f) => {
+                    'path': f.path,
+                    'name': f.path.split(RegExp(r'[/\\]')).last,
+                    'size': f.lengthSync(),
+                    'mimeType': 'image/png',
+                  })
+              .toList();
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -1831,8 +2405,11 @@ class AiToolOrchestrator {
             outputFilePath: firstImg.path,
             outputFileName: firstImg.path.split(RegExp(r'[/\\]')).last,
             outputFileSize: firstImg.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
             outputMimeType: res.zipFile != null ? 'application/zip' : 'image/png',
-            completionMessage: 'Successfully extracted ${res.imageFiles.length} PNG images.',
+            zipFilePath: res.zipFile?.path,
+            generatedFiles: genFiles.isNotEmpty ? genFiles : null,
+            completionMessage: 'Successfully extracted ${res.imageFiles.length} PNG image(s).',
           );
 
         case 'pdf_to_text':
@@ -2207,6 +2784,12 @@ class AiToolOrchestrator {
           final doc = sf.PdfDocument(inputBytes: bytes);
           if (doc.form.fields.count > 0) {
             doc.form.flattenAllFields();
+          }
+          for (int pIdx = 0; pIdx < doc.pages.count; pIdx++) {
+            final page = doc.pages[pIdx];
+            if (page.annotations.count > 0) {
+              page.annotations.flattenAllAnnotations();
+            }
           }
           final outBytes = await doc.save();
           doc.dispose();
@@ -3673,10 +4256,31 @@ class AiToolOrchestrator {
                     'page': p.pageNumber,
                     'additions': p.additions.take(8).toList(),
                     'deletions': p.deletions.take(8).toList(),
+                    'addedParagraphs': p.addedParagraphs.take(4).toList(),
+                    'removedParagraphs': p.removedParagraphs.take(4).toList(),
+                    'modifiedPairs': p.modifiedPairs.take(4).toList(),
                     'docAWords': p.docAWordCount,
                     'docBWords': p.docBWordCount,
+                    'isScannedA': p.isScannedA,
+                    'isScannedB': p.isScannedB,
                   })
               .toList();
+
+          final diffSummaryBuf = StringBuffer()
+            ..writeln(cmpResult.summary);
+          for (final p in cmpResult.pageComparisons.where((x) => x.hasDifferences).take(5)) {
+            diffSummaryBuf.writeln('\nPage ${p.pageNumber}:');
+            for (final mod in p.modifiedPairs.take(2)) {
+              diffSummaryBuf.writeln('  • Modified: "${mod['original']}" → "${mod['modified']}"');
+            }
+            for (final add in p.addedParagraphs.take(2)) {
+              diffSummaryBuf.writeln('  + Added: "$add"');
+            }
+            for (final rem in p.removedParagraphs.take(2)) {
+              diffSummaryBuf.writeln('  - Removed: "$rem"');
+            }
+          }
+
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -3686,7 +4290,7 @@ class AiToolOrchestrator {
             outputFileSize: reportFile.existsSync() ? reportFile.lengthSync() : 0,
             originalFileSize: inputFile.lengthSync(),
             outputMimeType: 'application/pdf',
-            textContent: cmpResult.summary,
+            textContent: diffSummaryBuf.toString().trim(),
             extraData: {
               'similarityPercentage': sim,
               'matchTier': matchTier,
@@ -3944,6 +4548,665 @@ class AiToolOrchestrator {
             stepResults: stepResults,
             completionMessage:
                 'Completed all ${stepResults.length} workflow step(s) successfully.',
+          );
+
+        case 'pdf_flip':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Flip PDF',
+              errorMessage: 'Flip PDF requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Flipping PDF pages');
+          final dirStr = (params['direction']?.toString() ?? 'horizontal').toLowerCase();
+          final direction = dirStr == 'vertical'
+              ? FlipDirection.vertical
+              : (dirStr == 'both' ? FlipDirection.both : FlipDirection.horizontal);
+          final rangeStr = params['pageRange']?.toString().trim();
+          List<int>? pageNums;
+          if (rangeStr != null && rangeStr.isNotEmpty) {
+            final inDoc = sf.PdfDocument(inputBytes: await inputFile.readAsBytes());
+            final maxP = inDoc.pages.count;
+            inDoc.dispose();
+            pageNums = PageRangeParser.parse(rangeStr, maxP).toList()..sort();
+          }
+          final flipRes = await ExtractionFormatEngine.flipPdf(
+            file: inputFile,
+            direction: direction,
+            pageNumbers: pageNums,
+          );
+          final flipPath = _requireOutputPath(flipRes.document.storagePath, 'Flip PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Flip PDF',
+            outputFilePath: flipPath,
+            outputFileName: flipPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: flipRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Flipped ${flipRes.pageCount} page(s) of "$originalName" (${direction.name}).',
+          );
+
+        case 'pdf_header_footer':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Header & Footer',
+              errorMessage: 'Header & Footer requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Applying headers and footers');
+          final hl = params['headerLeft']?.toString();
+          final hc = params['headerCenter']?.toString();
+          final hr = params['headerRight']?.toString();
+          final fl = params['footerLeft']?.toString();
+          final fc = params['footerCenter']?.toString();
+          final fr = params['footerRight']?.toString();
+          if ([hl, hc, hr, fl, fc, fr].every((s) => s == null || s.trim().isEmpty)) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Header & Footer',
+              errorMessage: 'Please enter at least one header or footer field.',
+            );
+          }
+          final hfRes = await HeaderFooterEngine.applyHeaderFooter(
+            file: inputFile,
+            headerLeft: hl,
+            headerCenter: hc,
+            headerRight: hr,
+            footerLeft: fl,
+            footerCenter: fc,
+            footerRight: fr,
+          );
+          final hfPath = _requireOutputPath(hfRes.document.storagePath, 'Header & Footer');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Header & Footer',
+            outputFilePath: hfPath,
+            outputFileName: hfPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: hfRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Applied headers & footers to ${hfRes.pageCount} page(s) of "$originalName".',
+          );
+
+        case 'pdf_nup':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'N-up PDF',
+              errorMessage: 'N-up PDF requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Arranging multiple pages per sheet');
+          final layoutStr = params['layout']?.toString() ?? 'twoUp';
+          final layout = NUpLayout.values.firstWhere(
+            (l) => l.name == layoutStr,
+            orElse: () => NUpLayout.twoUp,
+          );
+          final stdStr = (params['standard']?.toString() ?? 'a4').toLowerCase();
+          final sheetStd = PageResizeStandard.values.firstWhere(
+            (s) => s.name.toLowerCase() == stdStr,
+            orElse: () => PageResizeStandard.a4,
+          );
+          final drawBorders = params['drawBorders'] == true;
+          final nupRes = await NUpPdfEngine.createNUp(
+            file: inputFile,
+            layout: layout,
+            sheetStandard: sheetStd,
+            drawBorders: drawBorders,
+          );
+          final nupPath = _requireOutputPath(nupRes.document.storagePath, 'N-up PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'N-up PDF',
+            outputFilePath: nupPath,
+            outputFileName: nupPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: nupRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Created N-up (${layout.name}) PDF with ${nupRes.pageCount} output sheet(s).',
+          );
+
+        case 'pdf_rename':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Rename PDF',
+              errorMessage: 'Rename PDF requires explicit user confirmation.',
+            );
+          }
+          final rawNewName = (params['newName']?.toString() ?? '').trim();
+          if (rawNewName.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Rename PDF',
+              errorMessage: 'Please provide a valid new filename.',
+            );
+          }
+          onStageChange?.call('Renaming PDF without modifying contents');
+          final sanitized = rawNewName
+              .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+              .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
+              .trim();
+          if (sanitized.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Rename PDF',
+              errorMessage: 'New filename contains only invalid characters.',
+            );
+          }
+          final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final renamedFile = File('${vaultDir.path}${Platform.pathSeparator}$sanitized.pdf');
+          final origBytes = await inputFile.readAsBytes();
+          await renamedFile.writeAsBytes(origBytes, flush: true);
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Rename PDF',
+            outputFilePath: renamedFile.path,
+            outputFileName: '$sanitized.pdf',
+            outputFileSize: renamedFile.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Renamed "$originalName" to "$sanitized.pdf" (${origBytes.length} bytes preserved identically).',
+          );
+
+        case 'rtf_to_pdf':
+          onStageChange?.call('Converting RTF document to PDF');
+          final rtfRes = await DocumentConversionEngine.convertRtfToPdf(file: inputFile);
+          final rtfPath = _requireOutputPath(rtfRes.document.storagePath, 'RTF to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'RTF to PDF',
+            outputFilePath: rtfPath,
+            outputFileName: rtfPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: rtfRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'RTF document converted to PDF (${rtfRes.pageCount} page(s)).',
+          );
+
+        case 'hwp_to_pdf':
+          onStageChange?.call('Converting Hangul (HWP/HWPX) document to PDF');
+          final hwpRes = await DocumentConversionEngine.convertHwpToPdf(file: inputFile);
+          final hwpPath = _requireOutputPath(hwpRes.document.storagePath, 'HWP to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'HWP to PDF',
+            outputFilePath: hwpPath,
+            outputFileName: hwpPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: hwpRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'HWP document converted to PDF (${hwpRes.pageCount} page(s)).',
+          );
+
+        case 'zip_to_pdf':
+          onStageChange?.call('Extracting & converting ZIP contents to PDF');
+          final zipRes = await DocumentConversionEngine.convertZipToPdf(file: inputFile);
+          final zipOutPath = _requireOutputPath(zipRes.document.storagePath, 'ZIP to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'ZIP to PDF',
+            outputFilePath: zipOutPath,
+            outputFileName: zipOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: zipRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'ZIP archive converted to PDF (${zipRes.pageCount} page(s)).',
+          );
+
+        case 'pages_to_pdf':
+          onStageChange?.call('Converting Apple Pages document to PDF');
+          final pagesRes = await DocumentConversionEngine.convertPagesToPdf(file: inputFile);
+          final pagesPath = _requireOutputPath(pagesRes.document.storagePath, 'Pages to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Pages to PDF',
+            outputFilePath: pagesPath,
+            outputFileName: pagesPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: pagesRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'Apple Pages document converted to PDF (${pagesRes.pageCount} page(s)).',
+          );
+
+        case 'odt_to_pdf':
+          onStageChange?.call('Converting OpenDocument Text (ODT) to PDF');
+          final odtRes = await DocumentConversionEngine.convertOdtToPdf(file: inputFile);
+          final odtPath = _requireOutputPath(odtRes.document.storagePath, 'ODT to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'ODT to PDF',
+            outputFilePath: odtPath,
+            outputFileName: odtPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: odtRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'ODT document converted to PDF (${odtRes.pageCount} page(s)).',
+          );
+
+        case 'ods_to_pdf':
+          onStageChange?.call('Converting OpenDocument Spreadsheet (ODS) to PDF');
+          final odsRes = await DocumentConversionEngine.convertOdsToPdf(file: inputFile);
+          final odsPath = _requireOutputPath(odsRes.document.storagePath, 'ODS to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'ODS to PDF',
+            outputFilePath: odsPath,
+            outputFileName: odsPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: odsRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'ODS spreadsheet converted to PDF (${odsRes.pageCount} page(s)).',
+          );
+
+        case 'odp_to_pdf':
+          onStageChange?.call('Converting OpenDocument Presentation (ODP) to PDF');
+          final odpRes = await DocumentConversionEngine.convertOdpToPdf(file: inputFile);
+          final odpPath = _requireOutputPath(odpRes.document.storagePath, 'ODP to PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'ODP to PDF',
+            outputFilePath: odpPath,
+            outputFileName: odpPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: odpRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'ODP presentation converted to PDF (${odpRes.pageCount} slide(s)).',
+          );
+
+        case 'pdf_annotator':
+          onStageChange?.call('Preparing PDF Annotator');
+          final noteText = params['note']?.toString().trim();
+          if (noteText != null && noteText.isNotEmpty) {
+            final annRes = await PdfAnnotatorEngine.applyAnnotations(
+              file: inputFile,
+              annotations: [
+                PdfAnnotationItem(
+                  id: 'ann_${DateTime.now().millisecondsSinceEpoch}',
+                  type: PdfAnnotationType.stickyNote,
+                  pageNumber: (params['pageNumber'] as num?)?.toInt() ?? 1,
+                  rect: const Rect.fromLTWH(48, 48, 24, 24),
+                  text: noteText,
+                  createdAt: DateTime.now(),
+                ),
+              ],
+            );
+            final annPath = _requireOutputPath(annRes.document.storagePath, 'PDF Annotator');
+            return ToolExecutionResult(
+              success: true,
+              toolId: toolId,
+              toolName: 'PDF Annotator',
+              outputFilePath: annPath,
+              outputFileName: annPath.split(RegExp(r'[/\\]')).last,
+              outputFileSize: annRes.fileSizeBytes,
+              originalFileSize: inputFile.lengthSync(),
+              outputMimeType: 'application/pdf',
+              extraData: {
+                'openScreen': 'pdf_annotator',
+                'inputFilePath': annPath,
+                'fileName': annPath.split(RegExp(r'[/\\]')).last,
+              },
+              completionMessage: 'Added annotation to "$originalName". Tap "Open PDF Annotator" for highlights, drawings & more.',
+            );
+          }
+          final annotCount = await PdfAnnotatorEngine.countEmbeddedAnnotations(inputFile);
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'PDF Annotator',
+            outputFilePath: inputFile.path,
+            outputFileName: originalName,
+            outputFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            extraData: {
+              'openScreen': 'pdf_annotator',
+              'inputFilePath': inputFile.path,
+              'fileName': originalName,
+              'existingAnnotations': annotCount,
+            },
+            completionMessage:
+                'Ready to annotate "$originalName" ($annotCount existing annotation(s)). Tap "Open PDF Annotator" to add highlights, comments, or drawings.',
+          );
+
+        case 'pdf_reader':
+          onStageChange?.call('Opening PDF Reader');
+          final readerDoc = await PdfReaderService.loadDocument(inputFile);
+          final readerPages = readerDoc.pages.count;
+          readerDoc.dispose();
+          final page1Text = await PdfReaderService.extractPageText(inputFile, 1);
+          await PdfReaderService.recordRecentDocument(
+            filePath: inputFile.path,
+            title: cleanBaseName,
+            pageCount: readerPages,
+            lastPageRead: 1,
+          );
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'PDF Reader',
+            outputFilePath: inputFile.path,
+            outputFileName: originalName,
+            outputFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            textContent: page1Text.trim().isNotEmpty
+                ? (page1Text.trim().length > 400
+                    ? '${page1Text.trim().substring(0, 400)}...'
+                    : page1Text.trim())
+                : null,
+            extraData: {
+              'openScreen': 'pdf_reader',
+              'inputFilePath': inputFile.path,
+              'fileName': originalName,
+              'pageCount': readerPages,
+            },
+            completionMessage:
+                'Loaded "$originalName" ($readerPages page${readerPages == 1 ? '' : 's'}). Tap "Open PDF Reader" to read, search, zoom & navigate.',
+          );
+
+        case 'pdf_share':
+          onStageChange?.call('Opening native Android share sheet');
+          await PdfShareEngine.sharePdf(
+            file: inputFile,
+            subject: originalName,
+            textMessage: 'Shared via Vertex Docs Mobile',
+          );
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Share PDF',
+            outputFilePath: inputFile.path,
+            outputFileName: originalName,
+            outputFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'Opened native Android sharing interface for "$originalName".',
+          );
+
+        case 'request_signatures':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Request Signatures',
+              errorMessage: 'Sending a signature request requires explicit user confirmation.',
+            );
+          }
+          final recipientName = (params['recipientName']?.toString() ?? '').trim();
+          final recipientEmail = (params['recipientEmail']?.toString() ?? '').trim();
+          if (recipientName.isEmpty || recipientEmail.isEmpty || !recipientEmail.contains('@')) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Request Signatures',
+              errorMessage: 'Valid recipient name and email address are required.',
+            );
+          }
+          onStageChange?.call('Dispatching authorized signature request');
+          final sigBytes = await inputFile.readAsBytes();
+          final sigReq = await SignatureRequestService.createRequest(
+            fileBytes: sigBytes,
+            fileName: originalName,
+            title: (params['title']?.toString() ?? '').trim().isNotEmpty
+                ? params['title'].toString().trim()
+                : 'Signature Request: $cleanBaseName',
+            message: params['message']?.toString().trim(),
+            signingOrder: SigningOrder.sequential,
+            recipients: [
+              SignatureRecipientItem(
+                id: 'r1',
+                name: recipientName,
+                email: recipientEmail,
+                orderIndex: 0,
+              ),
+            ],
+            fields: [
+              SignatureFieldItem(
+                id: 'f1',
+                recipientId: 'r1',
+                recipientEmail: recipientEmail,
+                fieldType: SignatureFieldType.signature,
+                pageIndex: 0,
+                normalizedX: 0.12,
+                normalizedY: 0.78,
+                normalizedWidth: 0.30,
+                normalizedHeight: 0.08,
+                isRequired: true,
+              ),
+            ],
+          );
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Request Signatures',
+            outputFilePath: inputFile.path,
+            outputFileName: originalName,
+            outputFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            extraData: {
+              'openScreen': 'request_signatures',
+              'requestId': sigReq.id,
+              'recipientEmail': recipientEmail,
+            },
+            completionMessage:
+                'Signature request "${sigReq.title}" sent to $recipientName ($recipientEmail).',
+          );
+
+        case 'ai_question_generator':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'AI Question Generator',
+              errorMessage: 'Question generation requires user confirmation.',
+            );
+          }
+          onStageChange?.call('Generating questions & answers from PDF');
+          final qBytes = await inputFile.readAsBytes();
+          final qCount = (params['count'] as num?)?.toInt().clamp(1, 15) ?? 5;
+          final qDiffStr = (params['difficulty']?.toString() ?? 'medium').toLowerCase();
+          final qDiff = QuestionDifficulty.values.firstWhere(
+            (d) => d.name.toLowerCase() == qDiffStr,
+            orElse: () => QuestionDifficulty.medium,
+          );
+          final rawTypes = (params['questionTypes'] as List?)?.map((e) => e.toString()).toList();
+          final qTypes = (rawTypes != null && rawTypes.isNotEmpty)
+              ? rawTypes.map((t) => QuestionType.fromString(t)).toList()
+              : [
+                  QuestionType.multipleChoice,
+                  QuestionType.trueFalse,
+                  QuestionType.shortAnswer,
+                ];
+          final qResult = await AiQuestionService.generateQuestions(
+            fileBytes: qBytes,
+            fileName: originalName,
+            questionTypes: qTypes,
+            difficulty: qDiff,
+            count: qCount,
+          );
+          if (qResult.questions.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'AI Question Generator',
+              errorMessage: 'Could not extract enough readable text from "$originalName" to generate questions.',
+            );
+          }
+          final qaBuffer = StringBuffer();
+          qaBuffer.writeln('Questions & Answers — $originalName');
+          qaBuffer.writeln('Difficulty: ${qDiff.displayName} • Total: ${qResult.questions.length}');
+          qaBuffer.writeln('');
+          for (int qi = 0; qi < qResult.questions.length; qi++) {
+            final q = qResult.questions[qi];
+            qaBuffer.writeln('Q${qi + 1} [${q.type.displayName}]: ${q.question}');
+            if (q.options.isNotEmpty) {
+              for (int oi = 0; oi < q.options.length; oi++) {
+                qaBuffer.writeln('   ${String.fromCharCode(65 + oi)}) ${q.options[oi]}');
+              }
+            }
+            qaBuffer.writeln('Answer: ${q.correctAnswer}');
+            if (q.explanation.trim().isNotEmpty) {
+              qaBuffer.writeln('Explanation: ${q.explanation}');
+            }
+            qaBuffer.writeln('');
+          }
+          final qaText = qaBuffer.toString().trim();
+          final qaVaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final qaTxtFile = File('${qaVaultDir.path}${Platform.pathSeparator}${cleanBaseName}_Questions.txt');
+          await qaTxtFile.writeAsString(qaText, flush: true);
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'AI Question Generator',
+            outputFilePath: qaTxtFile.path,
+            outputFileName: qaTxtFile.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: qaTxtFile.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'text/plain',
+            textContent: qaText,
+            completionMessage:
+                'Generated ${qResult.questions.length} ${qDiff.displayName.toLowerCase()} question(s) & answer(s) from "$originalName".',
+          );
+
+        case 'pdf_sign':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Sign PDF',
+              errorMessage: 'Sign PDF requires explicit user confirmation.',
+            );
+          }
+          final sigImagePath = params['signatureImagePath']?.toString();
+          Uint8List? sigBytes;
+          if (sigImagePath != null && sigImagePath.isNotEmpty && File(sigImagePath).existsSync()) {
+            sigBytes = await File(sigImagePath).readAsBytes();
+          }
+          final typedInitials = params['initials']?.toString().trim();
+          if (sigBytes == null && (typedInitials == null || typedInitials.isEmpty)) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Sign PDF',
+              errorMessage: 'Please type a signature/initials or upload/draw a signature image.',
+            );
+          }
+          onStageChange?.call('Embedding visual electronic signature');
+          final signPage = (params['pageNumber'] as num?)?.toInt() ?? 1;
+          final sigModel = PdfSignatureModel(
+            type: 'visual',
+            pageNumber: signPage,
+            x: (params['x'] as num?)?.toDouble() ?? 340,
+            y: (params['y'] as num?)?.toDouble() ?? 680,
+            width: (params['width'] as num?)?.toDouble() ?? 180,
+            height: (params['height'] as num?)?.toDouble() ?? 60,
+            signatureBytes: sigBytes,
+            initials: typedInitials,
+          );
+          final signRes = await LocalPdfService.signPdf(
+            file: inputFile,
+            signature: sigModel,
+          );
+          final signOutPath = _requireOutputPath(signRes.document.storagePath, 'Sign PDF');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Sign PDF',
+            outputFilePath: signOutPath,
+            outputFileName: signOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(signOutPath).lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            extraData: {
+              'openScreen': 'pdf_sign',
+              'inputFilePath': inputFile.path,
+              'fileName': originalName,
+              'signatureType': 'Visual Electronic Signature',
+            },
+            completionMessage: 'Visual electronic signature embedded on page $signPage of "$originalName".',
+          );
+
+        case 'pdf_bates_numbering':
+          final bPrefix = params['prefix']?.toString() ?? 'CONFIDENTIAL-';
+          final bSuffix = params['suffix']?.toString() ?? '';
+          final bStart = (params['startNumber'] as num?)?.toInt() ?? 1;
+          final bDigits = ((params['digitCount'] as num?)?.toInt() ?? 6).clamp(1, 10);
+          final bFontSize = ((params['fontSize'] as num?)?.toDouble() ?? 10.0).clamp(6.0, 24.0);
+          final bPosStr = params['position']?.toString() ?? 'bottomRight';
+          final bPos = BatesPosition.values.firstWhere(
+            (e) => e.name == bPosStr,
+            orElse: () => BatesPosition.bottomRight,
+          );
+          onStageChange?.call('Applying sequential Bates numbers');
+          final bRes = await BatesNumberingEngine.applyBatesNumbering(
+            file: inputFile,
+            prefix: bPrefix,
+            suffix: bSuffix,
+            startNumber: bStart,
+            digitCount: bDigits,
+            position: bPos,
+            fontSize: bFontSize,
+          );
+          final bOutPath = _requireOutputPath(bRes.document.storagePath, 'Bates Numbering');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Bates Numbering',
+            outputFilePath: bOutPath,
+            outputFileName: bOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(bOutPath).lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'Applied sequential Bates numbering (${bPrefix}${bStart.toString().padLeft(bDigits, '0')}$bSuffix...) across ${bRes.pageCount} page(s).',
+          );
+
+        case 'pdf_create_bookmarks':
+          final rawBms = params['bookmarks'] as List?;
+          final bmList = <CustomBookmarkItem>[];
+          if (rawBms != null) {
+            for (final item in rawBms) {
+              if (item is Map) {
+                final title = item['title']?.toString().trim() ?? '';
+                final pageNum = (item['pageNumber'] as num?)?.toInt() ?? 1;
+                if (title.isNotEmpty) {
+                  bmList.add(CustomBookmarkItem(title: title, pageNumber: pageNum));
+                }
+              }
+            }
+          }
+          if (bmList.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Create Bookmarks',
+              errorMessage: 'Please add at least one bookmark with a title and target page.',
+            );
+          }
+          onStageChange?.call('Embedding ${bmList.length} PDF bookmark(s)');
+          final bmRes = await BookmarksEditorEngine.addBookmarks(
+            file: inputFile,
+            bookmarks: bmList,
+          );
+          final bmOutPath = _requireOutputPath(bmRes.document.storagePath, 'Create Bookmarks');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Create Bookmarks',
+            outputFilePath: bmOutPath,
+            outputFileName: bmOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(bmOutPath).lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: 'Embedded ${bmList.length} bookmark(s) into "$originalName".',
           );
 
         default:

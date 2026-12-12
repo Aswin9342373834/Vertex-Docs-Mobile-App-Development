@@ -171,6 +171,70 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   String _cropScope = 'All Pages';
   final TextEditingController _cropRangeCtrl = TextEditingController(text: '1');
 
+  // Flip PDF
+  String _flipDirection = 'horizontal';
+  final TextEditingController _flipRangeCtrl = TextEditingController();
+
+  // Header & Footer
+  final TextEditingController _hfHeaderLeftCtrl = TextEditingController();
+  final TextEditingController _hfHeaderCenterCtrl = TextEditingController();
+  final TextEditingController _hfHeaderRightCtrl = TextEditingController(text: '{date}');
+  final TextEditingController _hfFooterLeftCtrl = TextEditingController();
+  final TextEditingController _hfFooterCenterCtrl = TextEditingController(text: 'Page {page} of {total}');
+  final TextEditingController _hfFooterRightCtrl = TextEditingController();
+
+  // N-up PDF
+  String _nupLayout = 'twoUp';
+  String _nupStandard = 'a4';
+  bool _nupDrawBorders = true;
+
+  // Rename PDF
+  final TextEditingController _renameCtrl = TextEditingController();
+
+  // Request Signatures
+  final TextEditingController _sigRecipientNameCtrl = TextEditingController();
+  final TextEditingController _sigRecipientEmailCtrl = TextEditingController();
+  final TextEditingController _sigTitleCtrl = TextEditingController();
+  final TextEditingController _sigMessageCtrl = TextEditingController();
+  bool _sigExplicitConfirm = false;
+
+  // Protect & Unlock PDF
+  final TextEditingController _protectPassCtrl = TextEditingController();
+  final TextEditingController _protectConfirmCtrl = TextEditingController();
+  bool _obscureProtectPass = true;
+  final TextEditingController _unlockPassCtrl = TextEditingController();
+  bool _obscureUnlockPass = true;
+
+  // PDF Translator (8 supported languages)
+  String _translateSourceLang = 'auto';
+  String _translateTargetLang = 'ta';
+  String _translateExportFmt = 'pdf';
+  final TextEditingController _translateRangeCtrl = TextEditingController();
+
+  // Sign PDF
+  final TextEditingController _signInitialsCtrl = TextEditingController();
+  String? _signImagePath;
+  int _signPageNumber = 1;
+  bool _signConfirmed = false;
+
+  // Bates Numbering
+  final TextEditingController _batesPrefixCtrl = TextEditingController(text: 'CONFIDENTIAL-');
+  final TextEditingController _batesSuffixCtrl = TextEditingController();
+  final TextEditingController _batesStartCtrl = TextEditingController(text: '1');
+  int _batesDigits = 6;
+  double _batesFontSize = 10.0;
+  String _batesPosition = 'bottomRight';
+
+  // Create Bookmarks
+  final TextEditingController _bmTitleCtrl = TextEditingController();
+  final TextEditingController _bmPageCtrl = TextEditingController(text: '1');
+  final List<Map<String, dynamic>> _customBookmarks = [];
+
+  // AI Question Generator
+  int _qCount = 5;
+  String _qDifficulty = 'medium';
+  final Set<String> _qTypes = {'MCQ', 'TRUE_FALSE', 'SHORT_ANSWER'};
+
   static const Map<String, String> _workflowSupportedTools = {
     'pdf_grayscale': 'Grayscale PDF',
     'pdf_resize': 'Resize PDF (A4)',
@@ -233,6 +297,23 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         _pnRangeCtrl.text = p['pageRange'].toString();
       }
     }
+    if (widget.toolId == 'pdf_flip' && p['direction'] is String) {
+      _flipDirection = p['direction'].toString();
+    }
+    if (widget.toolId == 'pdf_nup' && p['layout'] is String) {
+      _nupLayout = p['layout'].toString();
+    }
+    if (widget.toolId == 'pdf_rename') {
+      final pre = p['newName']?.toString().trim();
+      if (pre != null && pre.isNotEmpty) {
+        _renameCtrl.text = pre;
+      } else {
+        _renameCtrl.text = widget.fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+      }
+    }
+    if (widget.toolId == 'request_signatures') {
+      _sigTitleCtrl.text = 'Signature Request: ${widget.fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')}';
+    }
   }
 
   void _applyWorkflowTemplate(String templateId) {
@@ -281,6 +362,16 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     _wmTextCtrl.dispose();
     _wmRangeCtrl.dispose();
     _cropRangeCtrl.dispose();
+    _protectPassCtrl.dispose();
+    _protectConfirmCtrl.dispose();
+    _unlockPassCtrl.dispose();
+    _translateRangeCtrl.dispose();
+    _signInitialsCtrl.dispose();
+    _batesPrefixCtrl.dispose();
+    _batesSuffixCtrl.dispose();
+    _batesStartCtrl.dispose();
+    _bmTitleCtrl.dispose();
+    _bmPageCtrl.dispose();
     super.dispose();
   }
 
@@ -445,6 +536,39 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return _wmTextCtrl.text.trim().isNotEmpty;
       case 'pdf_edit':
         return false; // Launched via Open Interactive PDF Editor button
+      case 'pdf_header_footer':
+        return _hfHeaderLeftCtrl.text.trim().isNotEmpty ||
+            _hfHeaderCenterCtrl.text.trim().isNotEmpty ||
+            _hfHeaderRightCtrl.text.trim().isNotEmpty ||
+            _hfFooterLeftCtrl.text.trim().isNotEmpty ||
+            _hfFooterCenterCtrl.text.trim().isNotEmpty ||
+            _hfFooterRightCtrl.text.trim().isNotEmpty;
+      case 'pdf_rename':
+        return _renameCtrl.text.trim().isNotEmpty;
+      case 'request_signatures':
+        final email = _sigRecipientEmailCtrl.text.trim();
+        return _sigExplicitConfirm &&
+            _sigRecipientNameCtrl.text.trim().isNotEmpty &&
+            email.contains('@') &&
+            email.contains('.');
+      case 'ai_question_generator':
+        return _qTypes.isNotEmpty;
+      case 'pdf_protect':
+        final p1 = _protectPassCtrl.text.trim();
+        final p2 = _protectConfirmCtrl.text.trim();
+        return p1.length >= 4 && p1 == p2;
+      case 'pdf_unlock':
+        return _unlockPassCtrl.text.isNotEmpty;
+      case 'pdf_translate':
+        return _translateTargetLang.isNotEmpty;
+      case 'pdf_sign':
+        return _signConfirmed &&
+            (_signInitialsCtrl.text.trim().isNotEmpty ||
+                (_signImagePath != null && File(_signImagePath!).existsSync()));
+      case 'pdf_bates_numbering':
+        return (int.tryParse(_batesStartCtrl.text.trim()) ?? 0) >= 0;
+      case 'pdf_create_bookmarks':
+        return _customBookmarks.isNotEmpty;
       default:
         return true;
     }
@@ -483,6 +607,39 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_deskew':
         params['angleDegrees'] = _deskewAngle;
         params['autoDetect'] = _autoDetectSkew;
+        break;
+      case 'pdf_flip':
+        params['direction'] = _flipDirection;
+        if (_flipRangeCtrl.text.trim().isNotEmpty) {
+          params['pageRange'] = _flipRangeCtrl.text.trim();
+        }
+        break;
+      case 'pdf_header_footer':
+        params['headerLeft'] = _hfHeaderLeftCtrl.text.trim();
+        params['headerCenter'] = _hfHeaderCenterCtrl.text.trim();
+        params['headerRight'] = _hfHeaderRightCtrl.text.trim();
+        params['footerLeft'] = _hfFooterLeftCtrl.text.trim();
+        params['footerCenter'] = _hfFooterCenterCtrl.text.trim();
+        params['footerRight'] = _hfFooterRightCtrl.text.trim();
+        break;
+      case 'pdf_nup':
+        params['layout'] = _nupLayout;
+        params['standard'] = _nupStandard;
+        params['drawBorders'] = _nupDrawBorders;
+        break;
+      case 'pdf_rename':
+        params['newName'] = _renameCtrl.text.trim();
+        break;
+      case 'request_signatures':
+        params['recipientName'] = _sigRecipientNameCtrl.text.trim();
+        params['recipientEmail'] = _sigRecipientEmailCtrl.text.trim();
+        params['title'] = _sigTitleCtrl.text.trim();
+        params['message'] = _sigMessageCtrl.text.trim();
+        break;
+      case 'ai_question_generator':
+        params['count'] = _qCount;
+        params['difficulty'] = _qDifficulty;
+        params['questionTypes'] = _qTypes.toList();
         break;
       case 'pdf_remove_pages':
         params['pagesToRemove'] = _selectedPages.toList()..sort();
@@ -574,6 +731,41 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           params['pages'] = PageRangeParser.parse(_cropRangeCtrl.text.trim(), _pageCount);
         }
         break;
+      case 'pdf_protect':
+        params['password'] = _protectPassCtrl.text.trim();
+        break;
+      case 'pdf_unlock':
+        params['password'] = _unlockPassCtrl.text;
+        break;
+      case 'pdf_translate':
+        params['confirmed'] = true;
+        params['sourceLanguage'] = _translateSourceLang;
+        params['targetLanguage'] = _translateTargetLang;
+        params['exportFormat'] = _translateExportFmt;
+        if (_translateRangeCtrl.text.trim().isNotEmpty) {
+          params['translationMode'] = 'selected_pages';
+          params['pageRange'] = _translateRangeCtrl.text.trim();
+        } else {
+          params['translationMode'] = 'full';
+        }
+        break;
+      case 'pdf_sign':
+        params['confirmed'] = _signConfirmed;
+        params['initials'] = _signInitialsCtrl.text.trim();
+        if (_signImagePath != null) params['signatureImagePath'] = _signImagePath;
+        params['pageNumber'] = _signPageNumber;
+        break;
+      case 'pdf_bates_numbering':
+        params['prefix'] = _batesPrefixCtrl.text;
+        params['suffix'] = _batesSuffixCtrl.text;
+        params['startNumber'] = int.tryParse(_batesStartCtrl.text.trim()) ?? 1;
+        params['digitCount'] = _batesDigits;
+        params['fontSize'] = _batesFontSize;
+        params['position'] = _batesPosition;
+        break;
+      case 'pdf_create_bookmarks':
+        params['bookmarks'] = _customBookmarks;
+        break;
     }
     widget.onConfirm(params, _orderedPaths);
   }
@@ -627,23 +819,35 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           Row(
             children: [
               Expanded(
+                flex: 2,
                 child: OutlinedButton(
                   onPressed: widget.isProcessing ? null : widget.onCancel,
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AiAgentTheme.primaryGreen,
                     side: BorderSide(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.5)),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
                   ),
-                  child: const Text('Cancel'),
+                  child: const Text(
+                    'Cancel',
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                flex: 2,
+                flex: 3,
                 child: ElevatedButton.icon(
                   onPressed: _canConfirm ? _submit : null,
                   icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
-                  label: Text(_confirmButtonLabel(), overflow: TextOverflow.ellipsis),
+                  label: Text(
+                    _confirmButtonLabel(),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AiAgentTheme.primaryGreen,
                     foregroundColor: Colors.white,
@@ -683,6 +887,18 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return 'Apply Watermark';
       case 'pdf_crop':
         return 'Apply Crop';
+      case 'pdf_protect':
+        return 'Encrypt PDF';
+      case 'pdf_unlock':
+        return 'Unlock PDF';
+      case 'pdf_translate':
+        return 'Translate PDF';
+      case 'pdf_sign':
+        return 'Apply Signature';
+      case 'pdf_bates_numbering':
+        return 'Apply Bates Numbers';
+      case 'pdf_create_bookmarks':
+        return 'Embed Bookmarks (${_customBookmarks.length})';
       default:
         return 'Confirm ${widget.toolName}';
     }
@@ -1082,6 +1298,303 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           ],
         );
 
+      case 'pdf_flip':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 6,
+              children: [
+                ('horizontal', 'Horizontal (Mirror X)'),
+                ('vertical', 'Vertical (Mirror Y)'),
+                ('both', 'Both Axes'),
+              ].map((item) {
+                final selected = _flipDirection == item.$1;
+                return ChoiceChip(
+                  label: Text(item.$2, style: const TextStyle(fontSize: 11)),
+                  selected: selected,
+                  selectedColor: AiAgentTheme.primaryGreen,
+                  labelStyle: TextStyle(color: selected ? Colors.white : null),
+                  onSelected: (_) => setState(() => _flipDirection = item.$1),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _flipRangeCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Page range (optional, e.g. 1, 3-5)',
+                hintText: 'Leave empty to flip all pages',
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
+        );
+
+      case 'pdf_header_footer':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Macros: {page}, {total}, {date}', style: TextStyle(fontSize: 11, color: Color(0xFF4B5563))),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _hfHeaderLeftCtrl,
+                    decoration: const InputDecoration(isDense: true, border: OutlineInputBorder(), labelText: 'Header Left'),
+                    style: const TextStyle(fontSize: 12),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TextField(
+                    controller: _hfHeaderCenterCtrl,
+                    decoration: const InputDecoration(isDense: true, border: OutlineInputBorder(), labelText: 'Header Center'),
+                    style: const TextStyle(fontSize: 12),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TextField(
+                    controller: _hfHeaderRightCtrl,
+                    decoration: const InputDecoration(isDense: true, border: OutlineInputBorder(), labelText: 'Header Right'),
+                    style: const TextStyle(fontSize: 12),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _hfFooterLeftCtrl,
+                    decoration: const InputDecoration(isDense: true, border: OutlineInputBorder(), labelText: 'Footer Left'),
+                    style: const TextStyle(fontSize: 12),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TextField(
+                    controller: _hfFooterCenterCtrl,
+                    decoration: const InputDecoration(isDense: true, border: OutlineInputBorder(), labelText: 'Footer Center'),
+                    style: const TextStyle(fontSize: 12),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TextField(
+                    controller: _hfFooterRightCtrl,
+                    decoration: const InputDecoration(isDense: true, border: OutlineInputBorder(), labelText: 'Footer Right'),
+                    style: const TextStyle(fontSize: 12),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+
+      case 'pdf_nup':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 6,
+              children: [
+                ('twoUp', '2-up'),
+                ('fourUp', '4-up'),
+                ('sixUp', '6-up'),
+                ('nineUp', '9-up'),
+              ].map((item) {
+                final selected = _nupLayout == item.$1;
+                return ChoiceChip(
+                  label: Text(item.$2, style: const TextStyle(fontSize: 11)),
+                  selected: selected,
+                  selectedColor: AiAgentTheme.primaryGreen,
+                  labelStyle: TextStyle(color: selected ? Colors.white : null),
+                  onSelected: (_) => setState(() => _nupLayout = item.$1),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              children: ['a4', 'letter', 'legal'].map((std) {
+                final selected = _nupStandard == std;
+                return ChoiceChip(
+                  label: Text(std.toUpperCase(), style: const TextStyle(fontSize: 11)),
+                  selected: selected,
+                  selectedColor: AiAgentTheme.primaryGreen,
+                  labelStyle: TextStyle(color: selected ? Colors.white : null),
+                  onSelected: (_) => setState(() => _nupStandard = std),
+                );
+              }).toList(),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              activeColor: AiAgentTheme.primaryGreen,
+              title: const Text('Draw page cell borders', style: TextStyle(fontSize: 12)),
+              value: _nupDrawBorders,
+              onChanged: (v) => setState(() => _nupDrawBorders = v ?? true),
+            ),
+          ],
+        );
+
+      case 'pdf_rename':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Current: "${widget.fileName}" (contents remain untouched)',
+                style: const TextStyle(fontSize: 11, color: Color(0xFF4B5563))),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _renameCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'New PDF Filename',
+                suffixText: '.pdf',
+              ),
+              style: const TextStyle(fontSize: 13),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+        );
+
+      case 'request_signatures':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _sigRecipientNameCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Recipient Full Name *',
+              ),
+              style: const TextStyle(fontSize: 12),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _sigRecipientEmailCtrl,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Recipient Email *',
+              ),
+              style: const TextStyle(fontSize: 12),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _sigTitleCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Request Title',
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _sigMessageCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Message (optional)',
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              activeColor: AiAgentTheme.primaryGreen,
+              title: const Text(
+                'I confirm sending this document for authorized electronic signature.',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+              ),
+              value: _sigExplicitConfirm,
+              onChanged: (v) => setState(() => _sigExplicitConfirm = v ?? false),
+            ),
+          ],
+        );
+
+      case 'ai_question_generator':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Number of Questions:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              children: [3, 5, 10].map((c) {
+                final selected = _qCount == c;
+                return ChoiceChip(
+                  label: Text('$c Questions', style: const TextStyle(fontSize: 11)),
+                  selected: selected,
+                  selectedColor: AiAgentTheme.primaryGreen,
+                  labelStyle: TextStyle(color: selected ? Colors.white : null),
+                  onSelected: (_) => setState(() => _qCount = c),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 6),
+            const Text('Difficulty:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              children: ['easy', 'medium', 'hard'].map((d) {
+                final selected = _qDifficulty == d;
+                return ChoiceChip(
+                  label: Text(d.toUpperCase(), style: const TextStyle(fontSize: 11)),
+                  selected: selected,
+                  selectedColor: AiAgentTheme.primaryGreen,
+                  labelStyle: TextStyle(color: selected ? Colors.white : null),
+                  onSelected: (_) => setState(() => _qDifficulty = d),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 6),
+            const Text('Question Types:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              children: [
+                ('MCQ', 'MCQ'),
+                ('TRUE_FALSE', 'True/False'),
+                ('SHORT_ANSWER', 'Short Answer'),
+              ].map((t) {
+                final selected = _qTypes.contains(t.$1);
+                return FilterChip(
+                  label: Text(t.$2, style: const TextStyle(fontSize: 11)),
+                  selected: selected,
+                  selectedColor: AiAgentTheme.primaryGreen,
+                  labelStyle: TextStyle(color: selected ? Colors.white : null),
+                  onSelected: (v) => setState(() {
+                    if (v) {
+                      _qTypes.add(t.$1);
+                    } else if (_qTypes.length > 1) {
+                      _qTypes.remove(t.$1);
+                    }
+                  }),
+                );
+              }).toList(),
+            ),
+          ],
+        );
+
       case 'pdf_summarize':
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1477,6 +1990,284 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                       'params': <String, dynamic>{},
                     });
                   }),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AiAgentTheme.primaryGreen,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Add'),
+                ),
+              ],
+            ),
+          ],
+        );
+
+      case 'pdf_protect':
+        final p1 = _protectPassCtrl.text.trim();
+        final p2 = _protectConfirmCtrl.text.trim();
+        final mismatch = p2.isNotEmpty && p1 != p2;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _protectPassCtrl,
+              obscureText: _obscureProtectPass,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: 'Password (min 4 characters)',
+                isDense: true,
+                suffixIcon: IconButton(
+                  icon: Icon(_obscureProtectPass ? Icons.visibility_off : Icons.visibility, size: 18),
+                  onPressed: () => setState(() => _obscureProtectPass = !_obscureProtectPass),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _protectConfirmCtrl,
+              obscureText: _obscureProtectPass,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: 'Confirm Password',
+                isDense: true,
+                errorText: mismatch ? 'Passwords do not match' : null,
+              ),
+            ),
+          ],
+        );
+
+      case 'pdf_unlock':
+        return TextField(
+          controller: _unlockPassCtrl,
+          obscureText: _obscureUnlockPass,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: 'Enter PDF Password',
+            isDense: true,
+            suffixIcon: IconButton(
+              icon: Icon(_obscureUnlockPass ? Icons.visibility_off : Icons.visibility, size: 18),
+              onPressed: () => setState(() => _obscureUnlockPass = !_obscureUnlockPass),
+            ),
+          ),
+        );
+
+      case 'pdf_translate':
+        const langs = [
+          ('en', 'English'),
+          ('ta', 'Tamil (தமிழ்)'),
+          ('hi', 'Hindi (हिन्दी)'),
+          ('te', 'Telugu (తెలుగు)'),
+          ('ml', 'Malayalam (മലയാളം)'),
+          ('kn', 'Kannada (ಕನ್ನಡ)'),
+          ('fr', 'French (Français)'),
+          ('es', 'Spanish (Español)'),
+        ];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            DropdownButtonFormField<String>(
+              value: _translateSourceLang,
+              decoration: const InputDecoration(labelText: 'Source Language', isDense: true),
+              items: [
+                const DropdownMenuItem(value: 'auto', child: Text('Auto-Detect')),
+                ...langs.map((l) => DropdownMenuItem(value: l.$1, child: Text(l.$2))),
+              ],
+              onChanged: (v) => setState(() => _translateSourceLang = v ?? 'auto'),
+            ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              value: _translateTargetLang,
+              decoration: const InputDecoration(labelText: 'Target Language', isDense: true),
+              items: langs
+                  .map((l) => DropdownMenuItem(value: l.$1, child: Text(l.$2)))
+                  .toList(),
+              onChanged: (v) => setState(() => _translateTargetLang = v ?? 'ta'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _translateRangeCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Page range (optional, e.g. 1-3 or blank for all)',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: ['pdf', 'docx'].map((fmt) {
+                return ChoiceChip(
+                  label: Text(fmt.toUpperCase(), style: const TextStyle(fontSize: 11)),
+                  selected: _translateExportFmt == fmt,
+                  onSelected: (_) => setState(() => _translateExportFmt = fmt),
+                  visualDensity: VisualDensity.compact,
+                );
+              }).toList(),
+            ),
+          ],
+        );
+
+      case 'pdf_sign':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Visual Electronic Signature (not a certificate-based cryptographic signature)',
+              style: TextStyle(fontSize: 10.5, fontStyle: FontStyle.italic),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _signInitialsCtrl,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Typed Signature / Full Name',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+                      if (picked != null) {
+                        setState(() => _signImagePath = picked.path);
+                      }
+                    },
+                    icon: const Icon(Icons.image_rounded, size: 16),
+                    label: Text(_signImagePath != null ? 'Image Selected' : 'Upload Signature'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 90,
+                  child: TextFormField(
+                    initialValue: '$_signPageNumber',
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Page #', isDense: true),
+                    onChanged: (v) => _signPageNumber = int.tryParse(v) ?? 1,
+                  ),
+                ),
+              ],
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _signConfirmed,
+              onChanged: (v) => setState(() => _signConfirmed = v == true),
+              title: const Text(
+                'I confirm placing this electronic signature on the PDF.',
+                style: TextStyle(fontSize: 11.5),
+              ),
+            ),
+          ],
+        );
+
+      case 'pdf_bates_numbering':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _batesPrefixCtrl,
+                    decoration: const InputDecoration(labelText: 'Prefix', isDense: true),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _batesSuffixCtrl,
+                    decoration: const InputDecoration(labelText: 'Suffix', isDense: true),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _batesStartCtrl,
+                    keyboardType: TextInputType.number,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(labelText: 'Start #', isDense: true),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    value: _batesDigits,
+                    decoration: const InputDecoration(labelText: 'Padding', isDense: true),
+                    items: [4, 5, 6, 8]
+                        .map((d) => DropdownMenuItem(value: d, child: Text('$d digits')))
+                        .toList(),
+                    onChanged: (v) => setState(() => _batesDigits = v ?? 6),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              value: _batesPosition,
+              decoration: const InputDecoration(labelText: 'Placement', isDense: true),
+              items: const [
+                DropdownMenuItem(value: 'bottomRight', child: Text('Bottom Right')),
+                DropdownMenuItem(value: 'bottomCenter', child: Text('Bottom Center')),
+                DropdownMenuItem(value: 'bottomLeft', child: Text('Bottom Left')),
+                DropdownMenuItem(value: 'topRight', child: Text('Top Right')),
+                DropdownMenuItem(value: 'topCenter', child: Text('Top Center')),
+                DropdownMenuItem(value: 'topLeft', child: Text('Top Left')),
+              ],
+              onChanged: (v) => setState(() => _batesPosition = v ?? 'bottomRight'),
+            ),
+          ],
+        );
+
+      case 'pdf_create_bookmarks':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (int i = 0; i < _customBookmarks.length; i++)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text('${_customBookmarks[i]['title']} (Page ${_customBookmarks[i]['pageNumber']})'),
+                trailing: IconButton(
+                  icon: const Icon(Icons.close, size: 16),
+                  onPressed: () => setState(() => _customBookmarks.removeAt(i)),
+                ),
+              ),
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: TextField(
+                    controller: _bmTitleCtrl,
+                    decoration: const InputDecoration(labelText: 'Bookmark Title', isDense: true),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  flex: 1,
+                  child: TextField(
+                    controller: _bmPageCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Page', isDense: true),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                ElevatedButton(
+                  onPressed: () {
+                    final t = _bmTitleCtrl.text.trim();
+                    final p = int.tryParse(_bmPageCtrl.text.trim()) ?? 1;
+                    if (t.isNotEmpty && p >= 1) {
+                      setState(() {
+                        _customBookmarks.add({'title': t, 'pageNumber': p});
+                        _bmTitleCtrl.clear();
+                      });
+                    }
+                  },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AiAgentTheme.primaryGreen,
                     foregroundColor: Colors.white,

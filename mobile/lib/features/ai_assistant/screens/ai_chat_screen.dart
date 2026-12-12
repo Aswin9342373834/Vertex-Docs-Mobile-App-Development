@@ -1521,7 +1521,9 @@ class _AiChatScreenState extends State<AiChatScreen>
                   ),
                 ),
                 Text(
-                  'You used all ${provider.usage?.dailyMessageLimit ?? 20} messages today. Upgrade to Vertex Pro for 200/day.',
+                  'You used all ${provider.usage?.dailyMessageLimit ?? 20} messages today. '
+                  '${provider.usage != null ? 'Resets at ${TimeOfDay.fromDateTime(provider.usage!.resetAt.toLocal()).format(context)}. ' : ''}'
+                  'Upgrade to Vertex Pro for 200/day.',
                   style: const TextStyle(
                     fontSize: 11,
                     color: Color(0xFF78350F),

@@ -14,6 +14,9 @@ import '../../../core/theme/ai_agent_theme.dart';
 import '../../documents/models/document_model.dart';
 import '../../documents/providers/document_provider.dart';
 import '../../pdf_intelligence/services/local_pdf_intelligence_service.dart';
+import '../../pdf_tools/screens/pdf_annotator_screen.dart';
+import '../../pdf_tools/screens/pdf_reader_screen.dart';
+import '../../pdf_tools/screens/request_signatures_screen.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
 import '../../preview/screens/pdf_preview_screen.dart';
 import '../models/ai_message_model.dart';
@@ -361,13 +364,99 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                     ),
                     if (extraData['pageDiffs'] is List && (extraData['pageDiffs'] as List).isNotEmpty) ...[
                       const SizedBox(height: 8),
-                      ...(extraData['pageDiffs'] as List).take(3).map((d) {
+                      ...(extraData['pageDiffs'] as List).take(4).map((d) {
                         final m = d as Map;
-                        return Text(
-                          'Page ${m['page']}: +${(m['additions'] as List?)?.length ?? 0} / -${(m['deletions'] as List?)?.length ?? 0} words',
-                          style: const TextStyle(fontSize: 11),
+                        final mods = (m['modifiedPairs'] as List?) ?? const [];
+                        final adds = (m['addedParagraphs'] as List?) ?? const [];
+                        final rems = (m['removedParagraphs'] as List?) ?? const [];
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.7),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.grey.withValues(alpha: 0.25)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Page ${m['page']}: +${(m['additions'] as List?)?.length ?? 0} / -${(m['deletions'] as List?)?.length ?? 0} words',
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                              ),
+                              for (final mod in mods.take(2))
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: Container(
+                                          padding: const EdgeInsets.all(5),
+                                          decoration: BoxDecoration(
+                                            color: Colors.red.withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            'Orig: ${(mod as Map)['original'] ?? ''}',
+                                            style: const TextStyle(fontSize: 10, color: Color(0xFFB91C1C)),
+                                            maxLines: 3,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Expanded(
+                                        child: Container(
+                                          padding: const EdgeInsets.all(5),
+                                          decoration: BoxDecoration(
+                                            color: Colors.amber.withValues(alpha: 0.14),
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            'Mod: ${mod['modified'] ?? ''}',
+                                            style: const TextStyle(fontSize: 10, color: Color(0xFF92400E)),
+                                            maxLines: 3,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              for (final add in adds.take(2))
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Text(
+                                    '+ $add',
+                                    style: const TextStyle(fontSize: 10.5, color: Color(0xFF15803D)),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              for (final rem in rems.take(2))
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Text(
+                                    '- $rem',
+                                    style: const TextStyle(fontSize: 10.5, color: Color(0xFFB91C1C)),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                          ),
                         );
                       }),
+                    ],
+                    if (textContent != null && textContent.trim().isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        textContent.trim(),
+                        style: const TextStyle(fontSize: 11, height: 1.35),
+                        maxLines: 6,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ],
                   ],
                 ),
@@ -513,8 +602,11 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
             ),
           ],
 
-          // Inline summary / OCR extracted text preview
-          if ((toolId == 'pdf_summarize' || toolId == 'pdf_ocr') &&
+          // Inline summary / OCR / Question Generator / Reader preview
+          if ((toolId == 'pdf_summarize' ||
+                  toolId == 'pdf_ocr' ||
+                  toolId == 'ai_question_generator' ||
+                  toolId == 'pdf_reader') &&
               textContent != null &&
               textContent.trim().isNotEmpty) ...[
             const SizedBox(height: 8),
@@ -531,6 +623,71 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                 child: SelectableText(
                   textContent,
                   style: const TextStyle(fontSize: 11.5, height: 1.4),
+                ),
+              ),
+            ),
+          ],
+
+          if (extraData['openScreen'] == 'pdf_reader' ||
+              extraData['openScreen'] == 'pdf_annotator' ||
+              extraData['openScreen'] == 'request_signatures') ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () {
+                  final targetPath = extraData['inputFilePath']?.toString() ?? path;
+                  final targetName = extraData['fileName']?.toString() ?? fileName;
+                  if (extraData['openScreen'] == 'pdf_reader' && targetPath.isNotEmpty) {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => PdfReaderScreen(
+                          initialFile: File(targetPath),
+                          initialFileName: targetName,
+                        ),
+                      ),
+                    );
+                  } else if (extraData['openScreen'] == 'pdf_annotator' && targetPath.isNotEmpty) {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => PdfAnnotatorScreen(
+                          initialFile: File(targetPath),
+                          initialFileName: targetName,
+                        ),
+                      ),
+                    );
+                  } else if (extraData['openScreen'] == 'request_signatures') {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => RequestSignaturesScreen(
+                          initialFile: targetPath.isNotEmpty ? File(targetPath) : null,
+                          initialFileName: targetName.isNotEmpty ? targetName : null,
+                        ),
+                      ),
+                    );
+                  }
+                },
+                icon: Icon(
+                  extraData['openScreen'] == 'pdf_reader'
+                      ? Icons.menu_book_rounded
+                      : extraData['openScreen'] == 'pdf_annotator'
+                          ? Icons.draw_rounded
+                          : Icons.verified_user_rounded,
+                  size: 16,
+                ),
+                label: Text(
+                  extraData['openScreen'] == 'pdf_reader'
+                      ? 'Open in PDF Reader'
+                      : extraData['openScreen'] == 'pdf_annotator'
+                          ? 'Open PDF Annotator'
+                          : 'Open Signature Tracker',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AiAgentTheme.primaryGreen,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
                 ),
               ),
             ),

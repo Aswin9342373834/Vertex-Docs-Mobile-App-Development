@@ -11,6 +11,7 @@ import '../models/assistant_usage_model.dart';
 import '../services/ai_api_service.dart';
 import '../services/ai_tool_orchestrator.dart';
 import '../services/speech_recognition_service.dart';
+import '../../pdf_intelligence/services/local_ai_history_service.dart';
 
 enum AiProviderType {
   gemini,
@@ -78,6 +79,15 @@ class AiAssistantProvider extends ChangeNotifier {
     'pdf_resize',
     'pdf_remove_annotations',
     'pdf_deskew',
+    'pdf_flip',
+    'pdf_header_footer',
+    'pdf_nup',
+    'pdf_rename',
+    'request_signatures',
+    'pdf_sign',
+    'pdf_bates_numbering',
+    'pdf_create_bookmarks',
+    'ai_question_generator',
     'pdf_summarize',
     'pdf_remove_pages',
     'pdf_extract_pages',
@@ -1214,45 +1224,10 @@ class AiAssistantProvider extends ChangeNotifier {
         );
       }
 
-      // Extract updated usage
+      // Extract updated usage directly from authoritative backend response
       if (data['usage'] is Map<String, dynamic>) {
         final usageMap = data['usage'] as Map<String, dynamic>;
-        _usage = AssistantUsageModel(
-          plan: usageMap['plan'] as String? ?? (_usage?.plan ?? 'FREE'),
-          tierName: _usage?.tierName ?? 'Free Tier',
-          date: _usage?.date ?? '',
-          messagesUsed: (usageMap['messagesUsed'] as num?)?.toInt() ??
-              ((_usage?.messagesUsed ?? 0) + 1),
-          messagesRemaining:
-              (usageMap['messagesRemaining'] as num?)?.toInt() ??
-                  ((_usage?.messagesRemaining ?? 20) - 1),
-          dailyMessageLimit:
-              (usageMap['dailyMessageLimit'] as num?)?.toInt() ?? 20,
-          messageLimitReached:
-              ((usageMap['messagesRemaining'] as num?)?.toInt() ?? 1) <= 0,
-          voiceMinutesUsed:
-              (usageMap['voiceMinutesUsed'] as num?)?.toDouble() ??
-                  (_usage?.voiceMinutesUsed ?? 0.0),
-          voiceMinutesRemaining:
-              (usageMap['voiceMinutesRemaining'] as num?)?.toDouble() ??
-                  (_usage?.voiceMinutesRemaining ?? 5.0),
-          dailyVoiceMinutes:
-              (usageMap['dailyVoiceMinutes'] as num?)?.toDouble() ?? 5.0,
-          voiceLimitReached:
-              ((usageMap['voiceMinutesRemaining'] as num?)?.toDouble() ?? 1.0) <=
-                  0.0,
-          recommendationsUsed: _usage?.recommendationsUsed ?? 0,
-          dailyRecommendations: _usage?.dailyRecommendations ?? 20,
-          summariesUsed: _usage?.summariesUsed ?? 0,
-          dailySummaries: _usage?.dailySummaries ?? 3,
-          workflowsUsed: _usage?.workflowsUsed ?? 0,
-          dailyWorkflows: _usage?.dailyWorkflows ?? 2,
-          resetAt: usageMap['resetAt'] != null
-              ? (DateTime.tryParse(usageMap['resetAt'].toString()) ??
-                  DateTime.now().add(const Duration(hours: 12)))
-              : DateTime.now().add(const Duration(hours: 12)),
-          upgradeAvailable: usageMap['upgradeAvailable'] as bool? ?? true,
-        );
+        _usage = AssistantUsageModel.fromJson(usageMap);
       } else if (_usage != null) {
         _usage = AssistantUsageModel(
           plan: _usage!.plan,
@@ -1541,6 +1516,9 @@ class AiAssistantProvider extends ChangeNotifier {
           );
         } else if (execResult.success && outputVerified) {
           final inName = inputFile.path.split(Platform.pathSeparator).last;
+          final sanitizedParams = Map<String, dynamic>.from(toolIntent.params)
+            ..remove('password')
+            ..remove('confirmPassword');
           _messages[idx] = _messages[idx].copyWith(
             content:
                 '🎉 ${execResult.completionMessage}\n\nProcessed "$inName" with ${execResult.toolName}.',
@@ -1570,11 +1548,26 @@ class AiAssistantProvider extends ChangeNotifier {
               if (execResult.extraData != null)
                 'extraData': execResult.extraData,
               'inputFilePath': inputFile.path,
-              'params': toolIntent.params,
+              'params': sanitizedParams,
               'reductionPercentage': execResult.reductionPercentage,
               'status': 'COMPLETED',
             },
           );
+          if (execResult.outputFilePath != null) {
+            unawaited(
+              LocalAiHistoryService.recordOperation(
+                toolId: execResult.toolId,
+                toolName: execResult.toolName,
+                originalFileName: inName,
+                generatedFileName: execResult.outputFileName ??
+                    execResult.outputFilePath!.split(RegExp(r'[/\\]')).last,
+                outputFilePath: execResult.outputFilePath!,
+                fileSizeBytes: execResult.outputFileSize ?? 0,
+                textPreview: execResult.textContent ?? execResult.completionMessage,
+                storageTarget: 'Local Vault',
+              ),
+            );
+          }
           const skipAutoAttach = {
             'pdf_split',
             'pdf_compress',

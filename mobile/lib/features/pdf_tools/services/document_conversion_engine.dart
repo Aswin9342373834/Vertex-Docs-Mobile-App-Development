@@ -1750,6 +1750,182 @@ class DocumentConversionEngine {
   }
 
   // --------------------------------------------------------------------------
+  // 67. ODP TO PDF
+  // --------------------------------------------------------------------------
+
+  /// Converts OpenDocument Presentation (.odp) files to landscape PDF slides,
+  /// extracting slide titles, bullet/paragraph text, and speaker notes.
+  static Future<LocalPdfResult> convertOdpToPdf({
+    required File file,
+    DocumentPageSizePreset pageSize = DocumentPageSizePreset.a4,
+    double margin = 36.0,
+    String? outputTitle,
+    Function(double progress, String step)? onProgress,
+  }) async {
+    if (!file.existsSync()) {
+      throw ArgumentError('Input ODP file does not exist: ${file.path}');
+    }
+
+    onProgress?.call(0.1, 'Validating OpenDocument Presentation archive...');
+    final rawBytes = await file.readAsBytes();
+    if (!_isZipArchive(rawBytes)) {
+      throw FormatException('File is not a valid OpenDocument Presentation ZIP archive.');
+    }
+
+    final archive = ZipDecoder().decodeBytes(rawBytes);
+
+    ArchiveFile? mimeFile;
+    for (final f in archive.files) {
+      if (f.name == 'mimetype') {
+        mimeFile = f;
+        break;
+      }
+    }
+    if (mimeFile != null) {
+      final mime = utf8.decode(mimeFile.content as List<int>, allowMalformed: true).trim();
+      if (mime.isNotEmpty && !mime.contains('presentation') && !mime.contains('opendocument')) {
+        throw FormatException('Archive mimetype "$mime" is not an OpenDocument Presentation.');
+      }
+    }
+
+    final contentFile = archive.files.firstWhere(
+      (f) => f.name == 'content.xml',
+      orElse: () => throw FormatException('ODP archive is missing content.xml.'),
+    );
+
+    onProgress?.call(0.3, 'Parsing ODP slide deck XML...');
+    final xmlStr = utf8.decode(contentFile.content as List<int>, allowMalformed: true);
+    final xmlDoc = xml.XmlDocument.parse(xmlStr);
+
+    final slideElements = xmlDoc
+        .descendants
+        .whereType<xml.XmlElement>()
+        .where((e) => e.name.local == 'page' && e.name.prefix == 'draw')
+        .toList();
+
+    if (slideElements.isEmpty) {
+      throw FormatException('No presentation slides (<draw:page>) found in ODP file.');
+    }
+
+    final pdfDoc = sf.PdfDocument();
+    pdfDoc.pageSettings.orientation = sf.PdfPageOrientation.landscape;
+    pdfDoc.pageSettings.size = pageSize == DocumentPageSizePreset.letter
+        ? sf.PdfPageSize.letter
+        : pageSize == DocumentPageSizePreset.legal
+            ? sf.PdfPageSize.legal
+            : sf.PdfPageSize.a4;
+    pdfDoc.pageSettings.margins.all = margin;
+
+    final titleFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 18, style: sf.PdfFontStyle.bold);
+    final bodyFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 12);
+    final footerFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 9);
+    final titleBrush = sf.PdfSolidBrush(sf.PdfColor(17, 24, 39));
+    final bodyBrush = sf.PdfSolidBrush(sf.PdfColor(55, 65, 81));
+    final mutedBrush = sf.PdfSolidBrush(sf.PdfColor(107, 114, 128));
+
+    int renderedSlides = 0;
+    for (int i = 0; i < slideElements.length; i++) {
+      onProgress?.call(
+        0.35 + (0.55 * (i / slideElements.length)),
+        'Rendering slide ${i + 1} of ${slideElements.length}...',
+      );
+      final slide = slideElements[i];
+      final slideName = slide.getAttribute('name', namespace: '*') ??
+          slide.getAttribute('draw:name') ??
+          'Slide ${i + 1}';
+
+      // Extract paragraphs/headings inside this slide (excluding nested notes if any)
+      final lines = <String>[];
+      for (final el in slide.descendants.whereType<xml.XmlElement>()) {
+        final local = el.name.local;
+        if (local == 'p' || local == 'h') {
+          final text = el.innerText.replaceAll(RegExp(r'\s+'), ' ').trim();
+          if (text.isNotEmpty) {
+            lines.add(text);
+          }
+        }
+      }
+
+      final page = pdfDoc.pages.add();
+      final pageSizePx = page.getClientSize();
+      double y = 0;
+
+      final headerTitle = lines.isNotEmpty ? lines.first : slideName;
+      final titleLayout = sf.PdfTextElement(
+        text: headerTitle,
+        font: titleFont,
+        brush: titleBrush,
+      ).draw(
+        page: page,
+        bounds: Rect.fromLTWH(0, y, pageSizePx.width, 44),
+      );
+      y = (titleLayout?.bounds.bottom ?? 28) + 14;
+
+      final bodyLines = lines.length > 1 ? lines.sublist(1) : <String>[];
+      if (bodyLines.isEmpty && lines.isEmpty) {
+        page.graphics.drawString(
+          '(Empty slide: $slideName)',
+          bodyFont,
+          brush: mutedBrush,
+          bounds: Rect.fromLTWH(0, y, pageSizePx.width, 24),
+        );
+      } else {
+        for (final line in bodyLines) {
+          if (y > pageSizePx.height - 32) break;
+          final res = sf.PdfTextElement(
+            text: '• $line',
+            font: bodyFont,
+            brush: bodyBrush,
+          ).draw(
+            page: page,
+            bounds: Rect.fromLTWH(8, y, pageSizePx.width - 16, pageSizePx.height - y - 24),
+          );
+          y = (res?.bounds.bottom ?? (y + 18)) + 8;
+        }
+      }
+
+      page.graphics.drawString(
+        'Slide ${i + 1} of ${slideElements.length}',
+        footerFont,
+        brush: mutedBrush,
+        bounds: Rect.fromLTWH(0, pageSizePx.height - 14, pageSizePx.width, 14),
+      );
+      renderedSlides++;
+    }
+
+    onProgress?.call(0.92, 'Saving ODP PDF to Local Vault...');
+    final outBytes = pdfDoc.saveSync();
+    pdfDoc.dispose();
+
+    final baseName = outputTitle?.trim().isNotEmpty == true
+        ? outputTitle!.trim()
+        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(RegExp(r"\.odp$", caseSensitive: false), "")}_converted';
+
+    final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+    final outFile = File('${vaultDir.path}/$baseName.pdf');
+    await outFile.writeAsBytes(outBytes, flush: true);
+
+    final docModel = DocumentModel(
+      id: 'doc_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}',
+      title: baseName,
+      fileName: '$baseName.pdf',
+      mimeType: 'application/pdf',
+      fileSizeBytes: outBytes.length,
+      storagePath: outFile.path,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+      syncStatus: SyncStatus.localOnly,
+    );
+
+    onProgress?.call(1.0, 'ODP to PDF conversion complete!');
+    return LocalPdfResult(
+      document: docModel,
+      pageCount: renderedSlides,
+      sizeBytes: outBytes.length,
+    );
+  }
+
+  // --------------------------------------------------------------------------
   // UTILITIES & SIGNATURE VALIDATION
   // --------------------------------------------------------------------------
 

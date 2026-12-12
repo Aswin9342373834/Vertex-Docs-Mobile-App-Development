@@ -560,6 +560,11 @@ class PageDiffComparison {
   final int docBWordCount;
   final List<String> additions;
   final List<String> deletions;
+  final List<String> addedParagraphs;
+  final List<String> removedParagraphs;
+  final List<Map<String, String>> modifiedPairs;
+  final String originalText;
+  final String modifiedText;
   final bool isScannedA;
   final bool isScannedB;
 
@@ -570,6 +575,11 @@ class PageDiffComparison {
     required this.docBWordCount,
     required this.additions,
     required this.deletions,
+    this.addedParagraphs = const [],
+    this.removedParagraphs = const [],
+    this.modifiedPairs = const [],
+    this.originalText = '',
+    this.modifiedText = '',
     required this.isScannedA,
     required this.isScannedB,
   });
@@ -3841,6 +3851,56 @@ class LocalPdfService {
       final additions = wordsB.where((w) => !setA.contains(w)).toSet().toList();
       final deletions = wordsA.where((w) => !setB.contains(w)).toSet().toList();
 
+      // Paragraph / line-level diff for detailed side-by-side comparison
+      final linesA = textA
+          .split(RegExp(r'\n+'))
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      final linesB = textB
+          .split(RegExp(r'\n+'))
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      final lineSetA = linesA.toSet();
+      final lineSetB = linesB.toSet();
+      final onlyInA = linesA.where((l) => !lineSetB.contains(l)).toList();
+      final onlyInB = linesB.where((l) => !lineSetA.contains(l)).toList();
+
+      final modifiedPairs = <Map<String, String>>[];
+      final matchedBIndices = <int>{};
+      final removedParagraphs = <String>[];
+
+      for (final lineA in onlyInA) {
+        final wA = lineA.toLowerCase().split(RegExp(r'\s+')).toSet();
+        int bestIdx = -1;
+        double bestScore = 0.0;
+        for (int j = 0; j < onlyInB.length; j++) {
+          if (matchedBIndices.contains(j)) continue;
+          final wB = onlyInB[j].toLowerCase().split(RegExp(r'\s+')).toSet();
+          final union = wA.union(wB).length;
+          if (union == 0) continue;
+          final overlap = wA.intersection(wB).length / union;
+          if (overlap > bestScore) {
+            bestScore = overlap;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx != -1 && bestScore >= 0.25) {
+          matchedBIndices.add(bestIdx);
+          modifiedPairs.add({
+            'original': lineA,
+            'modified': onlyInB[bestIdx],
+          });
+        } else {
+          removedParagraphs.add(lineA);
+        }
+      }
+      final addedParagraphs = <String>[
+        for (int j = 0; j < onlyInB.length; j++)
+          if (!matchedBIndices.contains(j)) onlyInB[j],
+      ];
+
       final isScannedA = i < countA && wordsA.length < 5;
       final isScannedB = i < countB && wordsB.length < 5;
 
@@ -3858,6 +3918,11 @@ class LocalPdfService {
           docBWordCount: wordsB.length,
           additions: additions,
           deletions: deletions,
+          addedParagraphs: addedParagraphs,
+          removedParagraphs: removedParagraphs,
+          modifiedPairs: modifiedPairs,
+          originalText: textA,
+          modifiedText: textB,
           isScannedA: isScannedA,
           isScannedB: isScannedB,
         ),
@@ -3903,18 +3968,35 @@ class LocalPdfService {
   }) async {
     final reportDoc = sf.PdfDocument();
     reportDoc.pageSettings.margins.all = 36;
-    final page = reportDoc.pages.add();
+    sf.PdfPage page = reportDoc.pages.add();
 
     final titleFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 18, style: sf.PdfFontStyle.bold);
     final headerFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 12, style: sf.PdfFontStyle.bold);
     final normalFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
+    final smallFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8.5);
 
-    final primaryBrush = sf.PdfSolidBrush(sf.PdfColor(84, 37, 232));
+    final primaryBrush = sf.PdfSolidBrush(sf.PdfColor(22, 163, 74));
     final textBrush = sf.PdfSolidBrush(sf.PdfColor(23, 23, 43));
-    final greenBrush = sf.PdfSolidBrush(sf.PdfColor(22, 163, 106));
-    final redBrush = sf.PdfSolidBrush(sf.PdfColor(229, 72, 77));
+    final greenBrush = sf.PdfSolidBrush(sf.PdfColor(21, 128, 61));
+    final amberBrush = sf.PdfSolidBrush(sf.PdfColor(146, 64, 14));
+    final redBrush = sf.PdfSolidBrush(sf.PdfColor(185, 28, 28));
 
     double y = 10;
+
+    void ensureSpace(double needed) {
+      if (y + needed > page.getClientSize().height - 20) {
+        page = reportDoc.pages.add();
+        y = 10;
+      }
+    }
+
+    String sanitizeWinAnsi(String s) {
+      return s
+          .replaceAll('→', '->')
+          .replaceAll('•', '-')
+          .replaceAll(RegExp(r'[^\x20-\x7E\n\r]'), ' ')
+          .trim();
+    }
     page.graphics.drawString(
       'Vertex Docs - Document Comparison Report',
       titleFont,
@@ -3968,18 +4050,88 @@ class LocalPdfService {
     y += 22;
 
     for (final p in result.pageComparisons) {
-      if (y > 700) {
-        break;
-      }
+      ensureSpace(48);
       final status = p.hasDifferences ? 'DIFF DETECTED' : 'IDENTICAL';
       final ocrNotice = (p.isScannedA || p.isScannedB) ? ' [Scanned Page - OCR Recommended]' : '';
       page.graphics.drawString(
         'Page ${p.pageNumber}: $status (A: ${p.docAWordCount}w, B: ${p.docBWordCount}w)$ocrNotice',
         normalFont,
-        bounds: Rect.fromLTWH(10, y, 500, 16),
+        bounds: Rect.fromLTWH(6, y, 510, 16),
         brush: p.hasDifferences ? redBrush : greenBrush,
       );
       y += 16;
+
+      for (final pair in p.modifiedPairs.take(8)) {
+        ensureSpace(34);
+        final orig = sanitizeWinAnsi(pair['original'] ?? '');
+        final mod = sanitizeWinAnsi(pair['modified'] ?? '');
+        final origShort = orig.length > 90 ? '${orig.substring(0, 87)}...' : orig;
+        final modShort = mod.length > 90 ? '${mod.substring(0, 87)}...' : mod;
+        page.graphics.drawString(
+          'ORIG: $origShort',
+          smallFont,
+          bounds: Rect.fromLTWH(16, y, 245, 28),
+          brush: redBrush,
+        );
+        page.graphics.drawString(
+          'MOD:  $modShort',
+          smallFont,
+          bounds: Rect.fromLTWH(270, y, 245, 28),
+          brush: amberBrush,
+        );
+        y += 30;
+      }
+
+      for (final added in p.addedParagraphs.take(6)) {
+        ensureSpace(18);
+        final txt = sanitizeWinAnsi(added);
+        final short = txt.length > 130 ? '${txt.substring(0, 127)}...' : txt;
+        page.graphics.drawString(
+          '+ Added: $short',
+          smallFont,
+          bounds: Rect.fromLTWH(16, y, 500, 16),
+          brush: greenBrush,
+        );
+        y += 15;
+      }
+
+      for (final rem in p.removedParagraphs.take(6)) {
+        ensureSpace(18);
+        final txt = sanitizeWinAnsi(rem);
+        final short = txt.length > 130 ? '${txt.substring(0, 127)}...' : txt;
+        page.graphics.drawString(
+          '- Removed: $short',
+          smallFont,
+          bounds: Rect.fromLTWH(16, y, 500, 16),
+          brush: redBrush,
+        );
+        y += 15;
+      }
+
+      if (p.modifiedPairs.isEmpty && p.addedParagraphs.isEmpty && p.removedParagraphs.isEmpty && p.hasDifferences) {
+        ensureSpace(16);
+        final aSample = p.additions.take(10).join(', ');
+        final dSample = p.deletions.take(10).join(', ');
+        if (aSample.isNotEmpty) {
+          page.graphics.drawString(
+            '+ Words: ${sanitizeWinAnsi(aSample)}',
+            smallFont,
+            bounds: Rect.fromLTWH(16, y, 500, 14),
+            brush: greenBrush,
+          );
+          y += 14;
+        }
+        if (dSample.isNotEmpty) {
+          page.graphics.drawString(
+            '- Words: ${sanitizeWinAnsi(dSample)}',
+            smallFont,
+            bounds: Rect.fromLTWH(16, y, 500, 14),
+            brush: redBrush,
+          );
+          y += 14;
+        }
+      }
+      y += 6;
     }
 
     final savedBytes = await reportDoc.save();
