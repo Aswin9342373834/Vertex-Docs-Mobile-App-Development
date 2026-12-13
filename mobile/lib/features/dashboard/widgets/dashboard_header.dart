@@ -18,7 +18,8 @@ class DashboardHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final authProvider = context.watch<AuthProvider>();
     final user = authProvider.currentUser;
-    final name = (user?.displayName != null && user!.displayName.trim().isNotEmpty)
+    final name =
+        (user?.displayName != null && user!.displayName.trim().isNotEmpty)
         ? user.displayName
         : context.l10n.valuedUser;
     final isPro = user?.hasCloudAccess == true;
@@ -104,7 +105,10 @@ class DashboardHeader extends StatelessWidget {
                   if (isPro) ...[
                     const SizedBox(width: 6),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
                       decoration: BoxDecoration(
                         color: AppColors.goldLight,
                         borderRadius: BorderRadius.circular(6),

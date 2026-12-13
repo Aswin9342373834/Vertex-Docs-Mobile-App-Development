@@ -571,9 +571,23 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> updateLocalProfileName(String newName) async {
+    await updateLocalProfile(fullName: newName.trim());
+  }
+
+  Future<void> updateLocalProfile({
+    String? fullName,
+    String? phoneNumber,
+    bool clearPhoneNumber = false,
+    String? avatarUrl,
+    bool clearAvatarUrl = false,
+  }) async {
     if (_currentUser == null) return;
     _currentUser = _currentUser!.copyWith(
-      fullName: newName.trim(),
+      fullName: fullName?.trim(),
+      phoneNumber: phoneNumber?.trim(),
+      clearPhoneNumber: clearPhoneNumber,
+      avatarUrl: avatarUrl,
+      clearAvatarUrl: clearAvatarUrl,
     );
     await PreferenceStorage.saveUserCache(_currentUser!.toJson());
     notifyListeners();

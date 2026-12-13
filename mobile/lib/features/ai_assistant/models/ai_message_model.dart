@@ -85,7 +85,8 @@ class AiMessageModel {
       recommendation: recommendation ?? this.recommendation,
       navigationRoute: navigationRoute ?? this.navigationRoute,
       workflowSteps: workflowSteps ?? this.workflowSteps,
-      clarificationQuestions: clarificationQuestions ?? this.clarificationQuestions,
+      clarificationQuestions:
+          clarificationQuestions ?? this.clarificationQuestions,
       thinking: thinking ?? this.thinking,
       toolCall: toolCall ?? this.toolCall,
       convertedFilePath: clearConvertedFilePath
@@ -131,7 +132,9 @@ class AiMessageModel {
     return AiMessageModel(
       id: json['id'] as String? ?? '',
       conversationId:
-          json['conversationId'] as String? ?? json['conversation_id'] as String? ?? '',
+          json['conversationId'] as String? ??
+          json['conversation_id'] as String? ??
+          '',
       sender: json['sender'] as String? ?? 'USER',
       content: json['content'] as String? ?? '',
       citations: parsedCitations,
@@ -141,8 +144,9 @@ class AiMessageModel {
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now()
           : (json['created_at'] != null
-              ? DateTime.tryParse(json['created_at'] as String) ?? DateTime.now()
-              : DateTime.now()),
+                ? DateTime.tryParse(json['created_at'] as String) ??
+                      DateTime.now()
+                : DateTime.now()),
       recommendation: json['recommendedFeature'] as Map<String, dynamic>?,
       navigationRoute: json['navigationRoute'] as String?,
       workflowSteps: steps,

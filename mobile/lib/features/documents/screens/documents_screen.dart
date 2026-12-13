@@ -1,18 +1,27 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/models/external_pdf_file.dart';
+import '../../../core/services/document_share_service.dart';
+import '../../../core/services/external_document_import_service.dart';
 import '../../../core/theme/jm_editor_theme.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../../shared/widgets/app_empty_state.dart';
 import '../../../shared/widgets/app_search_bar.dart';
 import '../../../shared/widgets/app_skeleton.dart';
+import '../../../shared/widgets/smart_share_export_sheet.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../models/document_model.dart';
 import '../providers/document_provider.dart';
+import '../providers/document_search_provider.dart';
 import '../widgets/cloud_migration_sheet.dart';
 import '../widgets/document_card.dart';
 import '../widgets/document_filter_chips.dart';
+import '../widgets/document_filter_sheet.dart';
 import '../../subscription/screens/cloud_storage_upgrade_screen.dart';
 import '../../text_editor/screens/text_editor_screen.dart';
 
@@ -27,8 +36,17 @@ class DocumentsScreen extends StatefulWidget {
 
 class _DocumentsScreenState extends State<DocumentsScreen> {
   final _searchController = TextEditingController();
+  DocumentSearchProvider? _fallbackSearchProvider;
   bool _isSelectionMode = false;
   final Set<String> _selectedDocIds = {};
+
+  DocumentSearchProvider _resolveSearchProvider(BuildContext context) {
+    try {
+      return Provider.of<DocumentSearchProvider>(context, listen: false);
+    } catch (_) {
+      return _fallbackSearchProvider ??= DocumentSearchProvider();
+    }
+  }
 
   @override
   void initState() {
@@ -42,6 +60,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
 
   @override
   void dispose() {
+    _fallbackSearchProvider?.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -155,10 +174,99 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
       context.read<DocumentProvider>().loadDocuments();
     }
   }
+  Future<void> _handleImportDocument() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final docProvider = context.read<DocumentProvider>();
+    final authProvider = context.read<AuthProvider>();
+    final userId = authProvider.currentUser?.id ?? 'local_user';
+
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ExternalPdfFile.supportedExtensions.toList(),
+      );
+      if (picked.isEmpty) return;
+      final path = picked.single.path;
+      if (path == null || path.isEmpty) return;
+
+      final res = await ExternalDocumentImportService.importLocalFile(
+        file: File(path),
+        userId: userId,
+        docProvider: docProvider,
+      );
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor:
+              res.status == ExternalImportStatus.failed ||
+                  res.status == ExternalImportStatus.insufficientStorage
+              ? AppColors.error
+              : JmEditorTheme.forestGreen,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Failed to import document: $e'),
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleBatchShare(List<DocumentModel> selectedDocs) async {
+    if (selectedDocs.length == 1) {
+      final doc = selectedDocs.first;
+      await SmartShareExportSheet.show(
+        context,
+        file: doc.storagePath != null ? File(doc.storagePath!) : null,
+        document: doc,
+        title: doc.title,
+      );
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    final res = await DocumentShareService.shareDocuments(selectedDocs);
+    if (!mounted) return;
+    if (res.outcome == DocumentShareOutcome.noValidFiles ||
+        res.outcome == DocumentShareOutcome.failed) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } else if (res.outcome == DocumentShareOutcome.cancelled) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final docProvider = context.watch<DocumentProvider>();
-    final docs = docProvider.filteredDocuments;
+    final searchProvider = _resolveSearchProvider(context);
+    searchProvider.syncDocuments(
+      docProvider.documents,
+      userId: docProvider.currentUserId,
+      favoriteIds: docProvider.favoriteDocumentIds,
+      recentlyOpenedIds: docProvider.recentlyOpenedDocumentIds,
+      notify: false,
+    );
+    final docs =
+        (_searchController.text.trim().isNotEmpty ||
+            searchProvider.hasActiveFilters)
+        ? searchProvider.executeSearch().allResults.map((r) => r.item).toList()
+        : docProvider.filteredDocuments;
     final selectedDocs = docs
         .where((d) => _selectedDocIds.contains(d.id))
         .toList();
@@ -195,6 +303,11 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
               tooltip: 'New Text Document',
               icon: const Icon(Icons.note_add_outlined),
               onPressed: _handleCreateTextDocument,
+            // Import Document Button
+            IconButton(
+              tooltip: 'Import Document',
+              icon: const Icon(Icons.add_circle_outline_rounded),
+              onPressed: _handleImportDocument,
             ),
             // Select Mode Toggle Button
             IconButton(
@@ -229,12 +342,24 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                   child: Text('Date Modified (Oldest first)'),
                 ),
                 const PopupMenuItem(
+                  value: DocumentSort.importDateDesc,
+                  child: Text('Import Date (Newest first)'),
+                ),
+                const PopupMenuItem(
                   value: DocumentSort.nameAsc,
                   child: Text('Name (A to Z)'),
                 ),
                 const PopupMenuItem(
                   value: DocumentSort.nameDesc,
                   child: Text('Name (Z to A)'),
+                ),
+                const PopupMenuItem(
+                  value: DocumentSort.sizeDesc,
+                  child: Text('File Size (Largest first)'),
+                ),
+                const PopupMenuItem(
+                  value: DocumentSort.sizeAsc,
+                  child: Text('File Size (Smallest first)'),
                 ),
               ],
             ),
@@ -268,6 +393,26 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                         ),
                       ),
                     ),
+                    // Share Action
+                    OutlinedButton.icon(
+                      onPressed: () => _handleBatchShare(selectedDocs),
+                      icon: const Icon(Icons.share_rounded, size: 16),
+                      label: const Text(
+                        'Share',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: JmEditorTheme.forestGreen,
+                        side: const BorderSide(
+                          color: JmEditorTheme.forestGreen,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     // Move to Cloud Action
                     OutlinedButton.icon(
                       onPressed: () {
@@ -278,7 +423,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                       },
                       icon: const Icon(Icons.cloud_upload_outlined, size: 16),
                       label: const Text(
-                        'Move to Cloud',
+                        'Cloud',
                         style: TextStyle(fontSize: 12),
                       ),
                       style: OutlinedButton.styleFrom(
@@ -287,7 +432,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                           color: JmEditorTheme.forestGreen,
                         ),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
+                          horizontal: 10,
                           vertical: 8,
                         ),
                       ),
@@ -328,9 +473,29 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
             child: AppSearchBar(
               controller: _searchController,
-              hintText: 'Search documents by title or filename...',
-              onChanged: (val) => docProvider.setSearchQuery(val),
-              onClear: () => docProvider.setSearchQuery(''),
+              hintText: 'Search documents, PDFs, drafts...',
+              showFilterButton: true,
+              onFilterTap: () async {
+                final updated = await DocumentFilterSheet.show(
+                  context,
+                  initialState: searchProvider.filterState,
+                  showCloudFilter: docProvider.hasCloudAccess,
+                );
+                if (updated != null && mounted) {
+                  searchProvider.applyFilterState(updated);
+                  setState(() {});
+                }
+              },
+              onChanged: (val) {
+                docProvider.setSearchQuery(val);
+                searchProvider.setQueryImmediate(val);
+                setState(() {});
+              },
+              onClear: () {
+                docProvider.setSearchQuery('');
+                searchProvider.clearSearch(clearFilters: true);
+                setState(() {});
+              },
             ),
           ),
 
@@ -338,8 +503,13 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
           DocumentFilterChips(
             activeFilter: docProvider.activeFilter,
             totalCount: docProvider.totalDocumentCount,
+            recentlyImportedCount: docProvider.recentlyImportedCount,
             pdfCount: docProvider.pdfDocumentCount,
             wordCount: docProvider.wordDocumentCount,
+            excelCount: docProvider.excelDocumentCount,
+            powerpointCount: docProvider.powerpointDocumentCount,
+            textCount: docProvider.textDocumentCount,
+            imageCount: docProvider.imageDocumentCount,
             cloudCount: docProvider.cloudDocumentCount,
             localCount: docProvider.localDocumentCount,
             showCloudFilter:
@@ -360,6 +530,14 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                       physics: AlwaysScrollableScrollPhysics(),
                       padding: EdgeInsets.symmetric(horizontal: 20),
                       child: AppSkeletonDocumentList(itemCount: 6),
+                    )
+                  : docProvider.errorMessage != null && docs.isEmpty
+                  ? AppEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      title: 'Unable to Load Documents',
+                      message: docProvider.errorMessage!,
+                      buttonLabel: 'Retry',
+                      onButtonPressed: () => docProvider.loadDocuments(),
                     )
                   : docs.isEmpty
                   ? AppEmptyState(

@@ -21,10 +21,7 @@ import 'ai_document_history_screen.dart';
 class PdfTranslatorScreen extends StatefulWidget {
   final DocumentModel? initialDocument;
 
-  const PdfTranslatorScreen({
-    super.key,
-    this.initialDocument,
-  });
+  const PdfTranslatorScreen({super.key, this.initialDocument});
 
   @override
   State<PdfTranslatorScreen> createState() => _PdfTranslatorScreenState();
@@ -37,7 +34,8 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
   String? _fileName;
   int _fileSizeBytes = 0;
 
-  SupportedLanguage _targetLanguage = kSupportedLanguages[1]; // Default to Tamil
+  SupportedLanguage _targetLanguage =
+      kSupportedLanguages[1]; // Default to Tamil
   TranslationMode _selectedMode = TranslationMode.full;
   HybridTranslationMode _hybridMode = HybridTranslationMode.automatic;
 
@@ -47,7 +45,8 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
   bool _isDownloadingModel = false;
   SupportedLanguage? _missingModelLanguage;
 
-  final TextEditingController _selectedPagesController = TextEditingController();
+  final TextEditingController _selectedPagesController =
+      TextEditingController();
   final TextEditingController _selectedTextController = TextEditingController();
 
   bool _isProcessing = false;
@@ -291,8 +290,10 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
   Future<void> _exportTranslatedPdf() async {
     if (_translatedDocModel == null && _translationResult != null) {
       final docModel = await LocalPdfIntelligenceService.exportTextToPdf(
-        title: '${_translationResult!.documentTitle} - ${_translationResult!.targetLanguage}',
-        subtitle: 'JM Doxs Multilingual Translation (${_translationResult!.sourceLanguage} → ${_translationResult!.targetLanguage})',
+        title:
+            '${_translationResult!.documentTitle} - ${_translationResult!.targetLanguage}',
+        subtitle:
+            'JM Doxs Multilingual Translation (${_translationResult!.sourceLanguage} → ${_translationResult!.targetLanguage})',
         textContent: _translationResult!.translatedText,
         keyTopics: [_translationResult!.targetLanguage, _selectedMode.label],
       );
@@ -308,7 +309,8 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
         pageCount: _translationResult?.pageReferences.length ?? 1,
         operationName: 'PDF Translator',
         originalFileName: _selectedDocument?.fileName ?? _fileName,
-        securityNote: 'Translated document encrypted and stored in JM Doxs Vault.',
+        securityNote:
+            'Translated document encrypted and stored in JM Doxs Vault.',
       );
     }
   }
@@ -323,7 +325,9 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Saved translated Markdown to Local Vault (${file.path.split('/').last})!'),
+            content: Text(
+              'Saved translated Markdown to Local Vault (${file.path.split('/').last})!',
+            ),
             backgroundColor: AppColors.emeraldGreen,
           ),
         );
@@ -354,7 +358,8 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
     if (_translationResult == null) return;
     SharePlus.instance.share(
       ShareParams(
-        text: '${_translationResult!.documentTitle} (${_translationResult!.targetLanguage} Translation):\n\n${_translationResult!.translatedText}',
+        text:
+            '${_translationResult!.documentTitle} (${_translationResult!.targetLanguage} Translation):\n\n${_translationResult!.translatedText}',
         subject: '${_translationResult!.documentTitle} - Translation',
       ),
     );
@@ -368,7 +373,11 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
       appBar: AppBar(
         title: const Text(
           'PDF Translator',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.white),
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 18,
+            color: Colors.white,
+          ),
         ),
         backgroundColor: AppColors.forestGreen,
         foregroundColor: Colors.white,
@@ -380,7 +389,9 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
             onPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (ctx) => const AiDocumentHistoryScreen(initialFilter: 'TRANSLATION'),
+                  builder: (ctx) => const AiDocumentHistoryScreen(
+                    initialFilter: 'TRANSLATION',
+                  ),
                 ),
               );
             },
@@ -449,7 +460,11 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                 color: primaryColor.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Icon(Icons.translate_rounded, color: primaryColor, size: 26),
+              child: Icon(
+                Icons.translate_rounded,
+                color: primaryColor,
+                size: 26,
+              ),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -458,13 +473,19 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                 children: [
                   Text(
                     hasFile ? _fileName! : 'Select PDF to Translate',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: textColor),
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                      color: textColor,
+                    ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    hasFile ? '$sizeKb KB • Local JM Doxs Vault' : '15 Languages • Cloud AI Translation',
+                    hasFile
+                        ? '$sizeKb KB • Local JM Doxs Vault'
+                        : '15 Languages • Cloud AI Translation',
                     style: TextStyle(color: secondaryColor, fontSize: 12),
                   ),
                 ],
@@ -472,7 +493,10 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
             ),
             TextButton.icon(
               onPressed: _pickFile,
-              icon: Icon(hasFile ? Icons.refresh_rounded : Icons.upload_file_rounded, size: 18),
+              icon: Icon(
+                hasFile ? Icons.refresh_rounded : Icons.upload_file_rounded,
+                size: 18,
+              ),
               label: Text(hasFile ? 'Change' : 'Browse'),
               style: TextButton.styleFrom(
                 foregroundColor: primaryColor,
@@ -510,135 +534,183 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
 
             return Material(
               color: cardColor,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
               clipBehavior: Clip.antiAlias,
               child: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: MediaQuery.of(modalCtx).size.height * 0.72,
                 ),
                 child: SafeArea(
-                top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Center(
-                      child: Container(
-                        margin: const EdgeInsets.only(top: 12, bottom: 8),
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: borderColor,
-                          borderRadius: BorderRadius.circular(2),
+                  top: false,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Center(
+                        child: Container(
+                          margin: const EdgeInsets.only(top: 12, bottom: 8),
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: borderColor,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Select Target Language',
-                              style: TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
-                                color: textColor,
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Select Target Language',
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  color: textColor,
+                                ),
                               ),
                             ),
-                          ),
-                          IconButton(
-                            icon: Icon(Icons.close_rounded, color: secondaryColor),
-                            onPressed: () => Navigator.of(modalCtx).pop(),
-                          ),
-                        ],
+                            IconButton(
+                              icon: Icon(
+                                Icons.close_rounded,
+                                color: secondaryColor,
+                              ),
+                              onPressed: () => Navigator.of(modalCtx).pop(),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-                      child: TextField(
-                        onChanged: (val) => setModalState(() => query = val.trim()),
-                        style: TextStyle(color: textColor),
-                        decoration: InputDecoration(
-                          hintText: 'Search language (e.g. Tamil, Spanish, Arabic)...',
-                          hintStyle: TextStyle(color: secondaryColor, fontSize: 13),
-                          prefixIcon: Icon(Icons.search_rounded, color: secondaryColor, size: 20),
-                          filled: true,
-                          fillColor: AppColors.surfaceMutedColor(modalCtx),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none,
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 4,
+                        ),
+                        child: TextField(
+                          onChanged: (val) =>
+                              setModalState(() => query = val.trim()),
+                          style: TextStyle(color: textColor),
+                          decoration: InputDecoration(
+                            hintText: 'Search language (e.g. Tamil, Spanish, Arabic)...',
+                            hintStyle: TextStyle(
+                              color: secondaryColor,
+                              fontSize: 13,
+                            ),
+                            prefixIcon: Icon(
+                              Icons.search_rounded,
+                              color: secondaryColor,
+                              size: 20,
+                            ),
+                            filled: true,
+                            fillColor: AppColors.surfaceMutedColor(modalCtx),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide.none,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    Flexible(
-                      child: filtered.isEmpty
-                          ? Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text(
-                                'No languages match "$query"',
-                                style: TextStyle(color: secondaryColor),
-                              ),
-                            )
-                          : ListView.separated(
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                              itemCount: filtered.length,
-                              separatorBuilder: (_, _) => Divider(height: 1, color: borderColor),
-                              itemBuilder: (itemCtx, index) {
-                                final lang = filtered[index];
-                                final isSelected = lang == _targetLanguage;
-                                return ListTile(
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  selected: isSelected,
-                                  selectedTileColor: primaryColor.withValues(alpha: 0.1),
-                                  onTap: () => Navigator.of(modalCtx).pop(lang),
-                                  title: Text(
-                                    '${lang.name} (${lang.nativeName})',
-                                    style: TextStyle(
-                                      fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                                      fontSize: 14,
-                                      color: isSelected ? primaryColor : textColor,
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: filtered.isEmpty
+                            ? Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  'No languages match "$query"',
+                                  style: TextStyle(color: secondaryColor),
+                                ),
+                              )
+                            : ListView.separated(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 8,
+                                ),
+                                itemCount: filtered.length,
+                                separatorBuilder: (_, _) =>
+                                    Divider(height: 1, color: borderColor),
+                                itemBuilder: (itemCtx, index) {
+                                  final lang = filtered[index];
+                                  final isSelected = lang == _targetLanguage;
+                                  return ListTile(
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
                                     ),
-                                  ),
-                                  subtitle: Text(
-                                    'Code: ${lang.code.toUpperCase()}',
-                                    style: TextStyle(fontSize: 11.5, color: secondaryColor),
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (lang.isRtl)
-                                        Container(
-                                          margin: const EdgeInsets.only(right: 8),
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: primaryColor.withValues(alpha: 0.12),
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: Text(
-                                            'RTL',
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.bold,
-                                              color: primaryColor,
+                                    selected: isSelected,
+                                    selectedTileColor: primaryColor.withValues(
+                                      alpha: 0.1,
+                                    ),
+                                    onTap: () =>
+                                        Navigator.of(modalCtx).pop(lang),
+                                    title: Text(
+                                      '${lang.name} (${lang.nativeName})',
+                                      style: TextStyle(
+                                        fontWeight: isSelected
+                                            ? FontWeight.w800
+                                            : FontWeight.w600,
+                                        fontSize: 14,
+                                        color: isSelected
+                                            ? primaryColor
+                                            : textColor,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      'Code: ${lang.code.toUpperCase()}',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: secondaryColor,
+                                      ),
+                                    ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (lang.isRtl)
+                                          Container(
+                                            margin: const EdgeInsets.only(
+                                              right: 8,
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: primaryColor.withValues(
+                                                alpha: 0.12,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              'RTL',
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.bold,
+                                                color: primaryColor,
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      if (isSelected)
-                                        Icon(Icons.check_circle_rounded, color: primaryColor, size: 20),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
-                    ),
-                  ],
+                                        if (isSelected)
+                                          Icon(
+                                            Icons.check_circle_rounded,
+                                            color: primaryColor,
+                                            size: 20,
+                                          ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
               ),
             );
           },
@@ -672,10 +744,20 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Source Language', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: secondaryColor)),
+                  Text(
+                    'Source Language',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: secondaryColor,
+                    ),
+                  ),
                   const SizedBox(height: 6),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 12,
+                    ),
                     decoration: BoxDecoration(
                       color: AppColors.surfaceMutedColor(context),
                       borderRadius: BorderRadius.circular(10),
@@ -686,7 +768,11 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                         Expanded(
                           child: Text(
                             'Auto Detect',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: textColor),
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12.5,
+                              color: textColor,
+                            ),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -700,20 +786,34 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Icon(Icons.arrow_forward_rounded, color: primaryColor, size: 22),
+              child: Icon(
+                Icons.arrow_forward_rounded,
+                color: primaryColor,
+                size: 22,
+              ),
             ),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Target Language', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: secondaryColor)),
+                  Text(
+                    'Target Language',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: secondaryColor,
+                    ),
+                  ),
                   const SizedBox(height: 6),
                   InkWell(
                     key: const Key('target_language_picker_button'),
                     borderRadius: BorderRadius.circular(10),
                     onTap: _showLanguagePickerSheet,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 12,
+                      ),
                       decoration: BoxDecoration(
                         color: cardColor,
                         borderRadius: BorderRadius.circular(10),
@@ -724,23 +824,41 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                           Expanded(
                             child: Text(
                               '${_targetLanguage.name} (${_targetLanguage.nativeName})',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: textColor),
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                                color: textColor,
+                              ),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
                           if (_targetLanguage.isRtl) ...[
                             const SizedBox(width: 4),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 1,
+                              ),
                               decoration: BoxDecoration(
                                 color: primaryColor.withValues(alpha: 0.12),
                                 borderRadius: BorderRadius.circular(4),
                               ),
-                              child: Text('RTL', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: primaryColor)),
+                              child: Text(
+                                'RTL',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  color: primaryColor,
+                                ),
+                              ),
                             ),
                           ],
                           const SizedBox(width: 4),
-                          Icon(Icons.keyboard_arrow_down_rounded, color: primaryColor, size: 20),
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            color: primaryColor,
+                            size: 20,
+                          ),
                         ],
                       ),
                     ),
@@ -766,7 +884,11 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
       children: [
         Text(
           'Translation Scope & Mode',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: textColor),
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 14,
+            color: textColor,
+          ),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -793,7 +915,9 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
               ),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(20),
-                side: BorderSide(color: isSelected ? primaryColor : borderColor),
+                side: BorderSide(
+                  color: isSelected ? primaryColor : borderColor,
+                ),
               ),
             );
           }).toList(),
@@ -801,7 +925,11 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
         const SizedBox(height: 6),
         Text(
           _selectedMode.description,
-          style: TextStyle(fontSize: 12, color: secondaryColor, fontStyle: FontStyle.italic),
+          style: TextStyle(
+            fontSize: 12,
+            color: secondaryColor,
+            fontStyle: FontStyle.italic,
+          ),
         ),
       ],
     );
@@ -840,10 +968,19 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
     return ElevatedButton.icon(
       onPressed: _isProcessing ? null : _executeTranslation,
       icon: _isProcessing
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
           : const Icon(Icons.translate_rounded, size: 20),
       label: Text(
-        _isProcessing ? 'Translating Document...' : 'Translate to ${_targetLanguage.name} (${_targetLanguage.nativeName})',
+        _isProcessing
+            ? 'Translating Document...'
+            : 'Translate to ${_targetLanguage.name} (${_targetLanguage.nativeName})',
         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
       ),
       style: ElevatedButton.styleFrom(
@@ -876,7 +1013,11 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
           children: [
             Text(
               'Translation Engine Mode',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: textColor),
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                color: textColor,
+              ),
             ),
             const SizedBox(height: 8),
             Row(
@@ -897,12 +1038,16 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                       backgroundColor: AppColors.surfaceMutedColor(context),
                       labelStyle: TextStyle(
                         color: selected ? Colors.white : textColor,
-                        fontWeight: selected ? FontWeight.bold : FontWeight.w600,
+                        fontWeight: selected
+                            ? FontWeight.bold
+                            : FontWeight.w600,
                         fontSize: 12,
                       ),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
-                        side: BorderSide(color: selected ? primaryColor : borderColor),
+                        side: BorderSide(
+                          color: selected ? primaryColor : borderColor,
+                        ),
                       ),
                     ),
                   ),
@@ -921,12 +1066,14 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                   !isTargetOfflineSupported
                       ? Icons.cloud_outlined
                       : (isTargetModelInstalled
-                          ? Icons.offline_pin_rounded
-                          : Icons.cloud_download_outlined),
+                            ? Icons.offline_pin_rounded
+                            : Icons.cloud_download_outlined),
                   size: 16,
                   color: !isTargetOfflineSupported
                       ? AppColors.warning
-                      : (isTargetModelInstalled ? primaryColor : secondaryColor),
+                      : (isTargetModelInstalled
+                            ? primaryColor
+                            : secondaryColor),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -934,23 +1081,33 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                     !isTargetOfflineSupported
                         ? '${_targetLanguage.name}: Cloud only (not supported offline)'
                         : (isTargetModelInstalled
-                            ? '${_targetLanguage.name}: Offline model installed'
-                            : '${_targetLanguage.name}: Offline model not downloaded'),
-                    style: TextStyle(fontSize: 11.5, color: secondaryColor, fontWeight: FontWeight.w600),
+                              ? '${_targetLanguage.name}: Offline model installed'
+                              : '${_targetLanguage.name}: Offline model not downloaded'),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: secondaryColor,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 if (isTargetOfflineSupported && !isTargetModelInstalled)
                   TextButton(
-                    onPressed: _isDownloadingModel ? null : () => _downloadLanguageModel(_targetLanguage),
+                    onPressed: _isDownloadingModel
+                        ? null
+                        : () => _downloadLanguageModel(_targetLanguage),
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       foregroundColor: primaryColor,
                     ),
-                    child: Text(_isDownloadingModel ? 'Downloading...' : 'Download'),
+                    child: Text(
+                      _isDownloadingModel ? 'Downloading...' : 'Download',
+                    ),
                   )
                 else if (isTargetOfflineSupported && isTargetModelInstalled)
                   TextButton(
-                    onPressed: _isDownloadingModel ? null : () => _deleteLanguageModel(_targetLanguage),
+                    onPressed: _isDownloadingModel
+                        ? null
+                        : () => _deleteLanguageModel(_targetLanguage),
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       foregroundColor: AppColors.error,
@@ -982,18 +1139,29 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
               SizedBox(
                 width: 18,
                 height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2.2, color: primaryColor),
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: primaryColor,
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   _processingStage,
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: primaryColor),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: primaryColor,
+                  ),
                 ),
               ),
               Text(
                 '${(_processingProgress * 100).round()}%',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: primaryColor),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: primaryColor,
+                ),
               ),
             ],
           ),
@@ -1025,15 +1193,29 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
         children: [
           Row(
             children: [
-              const Icon(Icons.error_outline_rounded, color: AppColors.error, size: 20),
+              const Icon(
+                Icons.error_outline_rounded,
+                color: AppColors.error,
+                size: 20,
+              ),
               const SizedBox(width: 8),
-              Expanded(child: Text(_errorMessage!, style: const TextStyle(color: AppColors.error, fontSize: 12.5))),
+              Expanded(
+                child: Text(
+                  _errorMessage!,
+                  style: const TextStyle(
+                    color: AppColors.error,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ),
             ],
           ),
           if (_missingModelLanguage != null) ...[
             const SizedBox(height: 8),
             ElevatedButton.icon(
-              onPressed: _isDownloadingModel ? null : () => _downloadLanguageModel(_missingModelLanguage!),
+              onPressed: _isDownloadingModel
+                  ? null
+                  : () => _downloadLanguageModel(_missingModelLanguage!),
               icon: const Icon(Icons.download_rounded, size: 16),
               label: Text('Download ${_missingModelLanguage!.name} Model'),
               style: ElevatedButton.styleFrom(
@@ -1070,18 +1252,29 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                     children: [
                       Text(
                         '${res.documentTitle} (${res.targetLanguage})',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.textColor(context)),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                          color: AppColors.textColor(context),
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 2),
                       Text(
                         '${res.sourceLanguage} → ${res.targetLanguage} • ${res.providerUsed} • ${durationSec}s',
-                        style: TextStyle(fontSize: 12, color: AppColors.textSecondaryColor(context)),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondaryColor(context),
+                        ),
                       ),
                       Text(
                         '${res.pageReferences.length} page(s) • ${_translatedDocModel?.fileName ?? "Saved"} • Local Vault',
-                        style: TextStyle(fontSize: 11.5, color: AppColors.primaryColor(context), fontWeight: FontWeight.w600),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.primaryColor(context),
+                          fontWeight: FontWeight.w600,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -1089,14 +1282,21 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.forestGreen.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
                     res.targetLanguage.toUpperCase(),
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: AppColors.forestGreen),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11,
+                      color: AppColors.forestGreen,
+                    ),
                   ),
                 ),
               ],
@@ -1115,7 +1315,9 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                 backgroundColor: AppColors.emeraldGreen,
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 13),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 elevation: 1,
               ),
             ),
@@ -1157,7 +1359,9 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.forestGreen,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                 ),
                 OutlinedButton.icon(
@@ -1167,7 +1371,9 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AppColors.forestGreen,
                     side: const BorderSide(color: AppColors.forestGreen),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                 ),
                 OutlinedButton.icon(
@@ -1176,12 +1382,18 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                   label: const Text('Copy'),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AppColors.deepBlack,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                 ),
                 IconButton(
                   onPressed: _shareTranslation,
-                  icon: const Icon(Icons.share_rounded, size: 20, color: AppColors.forestGreen),
+                  icon: const Icon(
+                    Icons.share_rounded,
+                    size: 20,
+                    color: AppColors.forestGreen,
+                  ),
                   tooltip: 'Share Translation',
                 ),
               ],
@@ -1213,7 +1425,10 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                 ),
                 child: Text(
                   entry.original,
-                  style: TextStyle(fontSize: 12, color: AppColors.textSecondaryColor(context)),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondaryColor(context),
+                  ),
                 ),
               ),
             ),
@@ -1222,7 +1437,8 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
               child: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: AppColors.primaryColor(context).withValues(alpha: 0.14),
+                  color: AppColors.primaryColor(context)
+                      .withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Directionality(
@@ -1231,7 +1447,9 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
                     entry.translated,
                     style: TextStyle(
                       fontSize: 12,
-                      color: AppColors.isDarkMode(context) ? AppColors.darkAccent : AppColors.forestGreen,
+                      color: AppColors.isDarkMode(context)
+                          ? AppColors.darkAccent
+                          : AppColors.forestGreen,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1257,7 +1475,11 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
           child: SelectableText(
             text,
-            style: TextStyle(fontSize: 13, height: 1.5, color: AppColors.textColor(context)),
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.5,
+              color: AppColors.textColor(context),
+            ),
           ),
         ),
       ),
