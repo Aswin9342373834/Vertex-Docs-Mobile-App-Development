@@ -9,6 +9,9 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/theme/ai_agent_theme.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../documents/providers/document_provider.dart';
+import '../../pdf_intelligence/screens/ai_document_history_screen.dart';
+import '../../pdf_tools/screens/pdf_forms_screen.dart';
+import '../../pdf_tools/screens/pdf_reader_screen.dart';
 import '../../pdf_tools/widgets/local_vault_pdf_picker_modal.dart';
 import '../models/assistant_usage_model.dart';
 import '../providers/ai_assistant_provider.dart';
@@ -1098,8 +1101,44 @@ class _AiChatScreenState extends State<AiChatScreen>
     }
   }
 
+  void _handleWorkspaceLaunch(Map<String, dynamic> launch) {
+    final toolId = launch['toolId']?.toString() ?? '';
+    if (toolId == 'ai_document_history') {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const AiDocumentHistoryScreen(),
+        ),
+      );
+    } else if (toolId == 'pdf_forms') {
+      final path = launch['filePath']?.toString();
+      final name = launch['fileName']?.toString();
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PdfFormsScreen(
+            initialFile: path != null && path.isNotEmpty ? File(path) : null,
+            initialFileName: name,
+          ),
+        ),
+      );
+    } else if (toolId == 'pdf_reader') {
+      final path = launch['filePath']?.toString();
+      final name = launch['fileName']?.toString();
+      if (path != null && path.isNotEmpty) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => PdfReaderScreen(
+              initialFile: File(path),
+              initialFileName: name,
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   void _showConversationHistory(BuildContext context) {
     final provider = context.read<AiAssistantProvider>();
+    provider.loadConversations();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1113,94 +1152,146 @@ class _AiChatScreenState extends State<AiChatScreen>
           initialChildSize: 0.65,
           maxChildSize: 0.9,
           builder: (_, scrollController) {
-            final convs = provider.conversations;
-            return Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.history_rounded,
-                        color: AppColors.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'Past Conversations',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.primary,
-                        ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: convs.isEmpty
-                      ? const Center(
-                          child: Text(
-                            'No conversation history yet.',
-                            style: TextStyle(color: AppColors.textMuted),
+            return Consumer<AiAssistantProvider>(
+              builder: (_, activeProvider, __) {
+                final convs = activeProvider.conversations;
+                return Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.history_rounded,
+                            color: AppColors.primary,
                           ),
-                        )
-                      : ListView.builder(
-                          controller: scrollController,
-                          itemCount: convs.length,
-                          itemBuilder: (c, idx) {
-                            final conv = convs[idx];
-                            final isCurrent =
-                                provider.currentConversation?.id == conv.id;
-                            return ListTile(
-                              selected: isCurrent,
-                              selectedTileColor: AppColors.royalBlueSoft,
-                              leading: Icon(
-                                isCurrent
-                                    ? Icons.chat_bubble_rounded
-                                    : Icons.chat_bubble_outline_rounded,
-                                color: isCurrent
-                                    ? AppColors.primary
-                                    : AppColors.textSecondary,
-                              ),
-                              title: Text(
-                                conv.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontWeight: isCurrent
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                              subtitle: Text(
-                                DateFormatter.formatShortDate(conv.updatedAt),
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                              trailing: IconButton(
-                                icon: const Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 18,
-                                  color: AppColors.textMuted,
-                                ),
-                                onPressed: () {
-                                  provider.deleteConversation(conv.id);
-                                },
-                              ),
-                              onTap: () {
-                                Navigator.of(ctx).pop();
-                                provider.selectConversation(conv.id);
-                              },
-                            );
-                          },
-                        ),
-                ),
-              ],
+                          const SizedBox(width: 8),
+                          const Text(
+                            'Past Conversations',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () => Navigator.of(ctx).pop(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: activeProvider.isLoading && convs.isEmpty
+                          ? const Center(child: CircularProgressIndicator())
+                          : activeProvider.errorMessage != null && convs.isEmpty
+                              ? Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.error_outline_rounded,
+                                          color: AppColors.error,
+                                          size: 32,
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          activeProvider.errorMessage!,
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            color: AppColors.textMuted,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        TextButton.icon(
+                                          onPressed: () =>
+                                              activeProvider.loadConversations(),
+                                          icon: const Icon(Icons.refresh_rounded),
+                                          label: const Text('Retry'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              : convs.isEmpty
+                                  ? const Center(
+                                      child: Text(
+                                        'No conversation history yet.',
+                                        style: TextStyle(
+                                          color: AppColors.textMuted,
+                                        ),
+                                      ),
+                                    )
+                                  : ListView.builder(
+                                      controller: scrollController,
+                                      itemCount: convs.length,
+                                      itemBuilder: (c, idx) {
+                                        final conv = convs[idx];
+                                        final isCurrent =
+                                            activeProvider.currentConversation?.id ==
+                                                conv.id;
+                                        final msgCount = conv.messageCount > 0
+                                            ? conv.messageCount
+                                            : conv.messages.length;
+                                        return ListTile(
+                                          selected: isCurrent,
+                                          selectedTileColor:
+                                              AppColors.royalBlueSoft,
+                                          leading: Icon(
+                                            isCurrent
+                                                ? Icons.chat_bubble_rounded
+                                                : Icons.chat_bubble_outline_rounded,
+                                            color: isCurrent
+                                                ? AppColors.primary
+                                                : AppColors.textSecondary,
+                                          ),
+                                          title: Text(
+                                            conv.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontWeight: isCurrent
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
+                                          subtitle: Text(
+                                            msgCount > 0
+                                                ? '${DateFormatter.formatShortDate(conv.updatedAt)} • $msgCount messages'
+                                                : DateFormatter.formatShortDate(
+                                                    conv.updatedAt,
+                                                  ),
+                                            style: const TextStyle(fontSize: 11),
+                                          ),
+                                          trailing: IconButton(
+                                            icon: const Icon(
+                                              Icons.delete_outline_rounded,
+                                              size: 18,
+                                              color: AppColors.textMuted,
+                                            ),
+                                            onPressed: () {
+                                              activeProvider.deleteConversation(
+                                                conv.id,
+                                              );
+                                            },
+                                          ),
+                                          onTap: () {
+                                            Navigator.of(ctx).pop();
+                                            activeProvider.selectConversation(
+                                              conv.id,
+                                            );
+                                          },
+                                        );
+                                      },
+                                    ),
+                    ),
+                  ],
+                );
+              },
             );
           },
         );
@@ -1213,6 +1304,14 @@ class _AiChatScreenState extends State<AiChatScreen>
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AiAssistantProvider>();
+    final pendingLaunch = provider.pendingWorkspaceLaunch;
+    if (pendingLaunch != null) {
+      provider.consumePendingWorkspaceLaunch();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _handleWorkspaceLaunch(pendingLaunch);
+      });
+    }
     final usage = provider.usage;
     final isPro = usage?.isPro ?? false;
     final isDark = Theme.of(context).brightness == Brightness.dark;

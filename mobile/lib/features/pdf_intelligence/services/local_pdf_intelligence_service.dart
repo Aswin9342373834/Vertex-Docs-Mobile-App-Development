@@ -9,6 +9,7 @@ import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import '../../documents/models/document_model.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
+import '../../pdf_tools/services/unicode_pdf_font_helper.dart';
 import '../models/markdown_conversion_model.dart';
 import '../models/pdf_translation_model.dart';
 import 'ocr_service.dart';
@@ -410,6 +411,13 @@ class LocalPdfIntelligenceService {
   }) {
     final hasNonLatin = textSample.runes.any((r) => r > 255);
     if (!hasNonLatin) {
+      if (UnicodePdfFontHelper.hasUnicodeFonts) {
+        return UnicodePdfFontHelper.selectFont(
+          text: textSample,
+          size: size,
+          bold: isBold,
+        );
+      }
       return sf.PdfStandardFont(
         sf.PdfFontFamily.helvetica,
         size,
@@ -418,6 +426,16 @@ class LocalPdfIntelligenceService {
             : isItalic
                 ? sf.PdfFontStyle.italic
                 : sf.PdfFontStyle.regular,
+      );
+    }
+
+    // Prefer bundled Unicode TrueType fonts (Tamil, Symbols, Latin) before system fonts
+    if (RegExp(r'[\u0B80-\u0BFF]').hasMatch(textSample) &&
+        UnicodePdfFontHelper.hasUnicodeFonts) {
+      return UnicodePdfFontHelper.selectFont(
+        text: textSample,
+        size: size,
+        bold: isBold,
       );
     }
 
@@ -446,16 +464,25 @@ class LocalPdfIntelligenceService {
     } else if (RegExp(r'[\u0C00-\u0C7F]').hasMatch(textSample)) {
       candidatePaths.addAll([
         '/system/fonts/NotoSansTelugu-Regular.ttf',
+        '/system/fonts/NotoSansTelugu-VF.ttf',
+        '/system/fonts/NotoSansTeluguUI-Regular.ttf',
+        '/system/fonts/NotoSansTeluguUI-VF.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
       ]);
     } else if (RegExp(r'[\u0D00-\u0D7F]').hasMatch(textSample)) {
       candidatePaths.addAll([
         '/system/fonts/NotoSansMalayalam-Regular.ttf',
+        '/system/fonts/NotoSansMalayalam-VF.ttf',
+        '/system/fonts/NotoSansMalayalamUI-Regular.ttf',
+        '/system/fonts/NotoSansMalayalamUI-VF.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
       ]);
     } else if (RegExp(r'[\u0C80-\u0CFF]').hasMatch(textSample)) {
       candidatePaths.addAll([
         '/system/fonts/NotoSansKannada-Regular.ttf',
+        '/system/fonts/NotoSansKannada-VF.ttf',
+        '/system/fonts/NotoSansKannadaUI-Regular.ttf',
+        '/system/fonts/NotoSansKannadaUI-VF.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
       ]);
     } else if (RegExp(r'[\u0980-\u09FF]').hasMatch(textSample)) {
@@ -523,8 +550,10 @@ class LocalPdfIntelligenceService {
       throw const PdfTranslationException('Cannot export an empty translation to PDF.');
     }
 
+    await UnicodePdfFontHelper.ensureLoaded();
+
     final pdfDocument = sf.PdfDocument();
-    final page = pdfDocument.pages.add();
+    var page = pdfDocument.pages.add();
     final pageSize = page.getClientSize();
 
     final bool effectiveRtl = isRtl || RegExp(r'[\u0600-\u06FF]').hasMatch(textContent);
@@ -584,29 +613,58 @@ class LocalPdfIntelligenceService {
     );
     currentY += 14.0;
 
-    // Body content with automatic multi-page layout and RTL support for Arabic
-    final textElement = sf.PdfTextElement(
-      text: textContent,
-      font: bodyFont,
-      brush: sf.PdfSolidBrush(sf.PdfColor(2, 11, 7)),
-      format: effectiveRtl
-          ? sf.PdfStringFormat(
-              textDirection: sf.PdfTextDirection.rightToLeft,
-              alignment: sf.PdfTextAlignment.right,
-            )
-          : null,
-    );
-
+    // Body content with automatic multi-page layout, script-aware font selection,
+    // and RTL support for Arabic
+    final paragraphs = textContent.split(RegExp(r'\n{2,}'));
     final layoutFormat = sf.PdfLayoutFormat(
       layoutType: sf.PdfLayoutType.paginate,
       breakType: sf.PdfLayoutBreakType.fitPage,
     );
+    final strFormat = effectiveRtl
+        ? sf.PdfStringFormat(
+            textDirection: sf.PdfTextDirection.rightToLeft,
+            alignment: sf.PdfTextAlignment.right,
+          )
+        : null;
 
-    textElement.draw(
-      page: page,
-      bounds: Rect.fromLTWH(0, currentY, pageSize.width, pageSize.height - currentY),
-      format: layoutFormat,
-    );
+    if (paragraphs.length <= 1) {
+      final textElement = sf.PdfTextElement(
+        text: textContent,
+        font: bodyFont,
+        brush: sf.PdfSolidBrush(sf.PdfColor(2, 11, 7)),
+        format: strFormat,
+      );
+      textElement.draw(
+        page: page,
+        bounds: Rect.fromLTWH(0, currentY, pageSize.width, pageSize.height - currentY),
+        format: layoutFormat,
+      );
+    } else {
+      for (final para in paragraphs) {
+        final trimmed = para.trim();
+        if (trimmed.isEmpty) continue;
+        final paraFont = _resolvePdfFont(10, textSample: trimmed);
+        final textElement = sf.PdfTextElement(
+          text: trimmed,
+          font: paraFont,
+          brush: sf.PdfSolidBrush(sf.PdfColor(2, 11, 7)),
+          format: strFormat,
+        );
+        final res = textElement.draw(
+          page: page,
+          bounds: Rect.fromLTWH(0, currentY, pageSize.width, pageSize.height - currentY),
+          format: layoutFormat,
+        );
+        if (res != null) {
+          page = res.page;
+          currentY = res.bounds.bottom + 8.0;
+          if (currentY > pageSize.height - 30) {
+            page = pdfDocument.pages.add();
+            currentY = 16.0;
+          }
+        }
+      }
+    }
 
     final List<int> savedBytes = await pdfDocument.save();
     pdfDocument.dispose();

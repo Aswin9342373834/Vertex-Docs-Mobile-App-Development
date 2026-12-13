@@ -36,6 +36,7 @@ class _AiDocumentHistoryScreenState extends State<AiDocumentHistoryScreen> {
     {'label': 'PDF Tools', 'value': 'PDF_TOOL'},
     {'label': 'Summaries', 'value': 'SUMMARIZATION'},
     {'label': 'Translations', 'value': 'TRANSLATION'},
+    {'label': 'Questions', 'value': 'QUESTION_GENERATION'},
     {'label': 'Markdown', 'value': 'CONVERSION'},
   ];
 

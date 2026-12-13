@@ -137,7 +137,7 @@ class AiApiService {
   /// Lists all conversations owned by the active user
   static Future<List<AiConversationModel>> getConversations() async {
     final response = await ApiClient.get(
-      ApiEndpoints.aiConversations,
+      ApiEndpoints.assistantConversations,
       requiresAuth: true,
     );
 
@@ -151,7 +151,7 @@ class AiApiService {
   /// Retrieves a specific conversation with all historical messages and citations
   static Future<AiConversationModel> getConversation(String id) async {
     final response = await ApiClient.get(
-      ApiEndpoints.aiConversation(id),
+      ApiEndpoints.assistantConversation(id),
       requiresAuth: true,
     );
 
@@ -162,7 +162,7 @@ class AiApiService {
   /// Permanently deletes a conversation
   static Future<void> deleteConversation(String id) async {
     await ApiClient.delete(
-      ApiEndpoints.aiConversation(id),
+      ApiEndpoints.assistantConversation(id),
       requiresAuth: true,
     );
   }

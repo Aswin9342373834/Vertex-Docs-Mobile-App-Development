@@ -38,6 +38,7 @@ class PdfTranslationService {
     Uint8List? fileBytes,
     required String fileName,
     String? documentId,
+    SupportedLanguage? sourceLanguage,
     required SupportedLanguage targetLanguage,
     HybridTranslationMode hybridMode = HybridTranslationMode.automatic,
     TranslationMode translationMode = TranslationMode.full,
@@ -91,9 +92,10 @@ class PdfTranslationService {
 
     // 3. Detecting language
     emit(TranslationProgressStage.detectingLanguage);
-    final detectedSource = extractedText.isNotEmpty
-        ? PdfTextExtractionService.detectLanguage(extractedText)
-        : findLanguageByCode('en');
+    final detectedSource = sourceLanguage ??
+        (extractedText.isNotEmpty
+            ? PdfTextExtractionService.detectLanguage(extractedText)
+            : findLanguageByCode('en'));
 
     // 4. Checking translation provider
     emit(TranslationProgressStage.checkingProvider);

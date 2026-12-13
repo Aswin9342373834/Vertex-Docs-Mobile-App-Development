@@ -182,11 +182,42 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   final TextEditingController _hfFooterLeftCtrl = TextEditingController();
   final TextEditingController _hfFooterCenterCtrl = TextEditingController(text: 'Page {page} of {total}');
   final TextEditingController _hfFooterRightCtrl = TextEditingController();
+  final TextEditingController _hfRangeCtrl = TextEditingController();
+  double _hfFontSize = 10.0;
+  double _hfMargin = 36.0;
+  int _hfColorHex = 0xFF4B5563;
 
   // N-up PDF
   String _nupLayout = 'twoUp';
   String _nupStandard = 'a4';
+  String _nupOrientation = 'auto';
+  String _nupPageOrder = 'ltr_ttb';
+  double _nupMargin = 24.0;
   bool _nupDrawBorders = true;
+  bool _nupAddPageNumbers = false;
+
+  // Extract Images
+  final TextEditingController _extractImgRangeCtrl = TextEditingController();
+
+  // Edit Metadata
+  final TextEditingController _metaTitleCtrl = TextEditingController();
+  final TextEditingController _metaAuthorCtrl = TextEditingController();
+  final TextEditingController _metaSubjectCtrl = TextEditingController();
+  final TextEditingController _metaKeywordsCtrl = TextEditingController();
+  final TextEditingController _metaCreatorCtrl = TextEditingController();
+
+  // Remove Annotations
+  final TextEditingController _removeAnnotRangeCtrl = TextEditingController();
+
+  // Flatten PDF
+  bool _flattenForms = true;
+  bool _flattenAnnotations = true;
+
+  // Pages to PDF
+  final TextEditingController _pagesOutTitleCtrl = TextEditingController();
+  String _pagesRangeMode = 'All Pages';
+  final TextEditingController _pagesRangeCtrl = TextEditingController();
+  String _pagesQuality = 'high';
 
   // Rename PDF
   final TextEditingController _renameCtrl = TextEditingController();
@@ -196,6 +227,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   final TextEditingController _sigRecipientEmailCtrl = TextEditingController();
   final TextEditingController _sigTitleCtrl = TextEditingController();
   final TextEditingController _sigMessageCtrl = TextEditingController();
+  int _sigTargetPage = 1;
   bool _sigExplicitConfirm = false;
 
   // Protect & Unlock PDF
@@ -229,10 +261,16 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   final TextEditingController _bmTitleCtrl = TextEditingController();
   final TextEditingController _bmPageCtrl = TextEditingController(text: '1');
   final List<Map<String, dynamic>> _customBookmarks = [];
+  String _bmMode = 'auto'; // 'auto', 'toc', 'manual'
+  bool _bmScanning = false;
+  String? _bmScanNotice;
 
   // AI Question Generator
   int _qCount = 5;
+  final TextEditingController _qCustomCountCtrl = TextEditingController();
   String _qDifficulty = 'medium';
+  String _qLanguage = 'English';
+  String _qExportFormat = 'txt';
   final Set<String> _qTypes = {'MCQ', 'TRUE_FALSE', 'SHORT_ANSWER'};
 
   static const Map<String, String> _workflowSupportedTools = {
@@ -372,6 +410,17 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     _batesStartCtrl.dispose();
     _bmTitleCtrl.dispose();
     _bmPageCtrl.dispose();
+    _hfRangeCtrl.dispose();
+    _extractImgRangeCtrl.dispose();
+    _metaTitleCtrl.dispose();
+    _metaAuthorCtrl.dispose();
+    _metaSubjectCtrl.dispose();
+    _metaKeywordsCtrl.dispose();
+    _metaCreatorCtrl.dispose();
+    _removeAnnotRangeCtrl.dispose();
+    _pagesOutTitleCtrl.dispose();
+    _pagesRangeCtrl.dispose();
+    _qCustomCountCtrl.dispose();
     super.dispose();
   }
 
@@ -386,7 +435,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             widget.toolId == 'pdf_page_numbers' ||
             widget.toolId == 'pdf_watermark' ||
             widget.toolId == 'pdf_crop' ||
-            widget.toolId == 'pdf_edit') {
+            widget.toolId == 'pdf_edit' ||
+            widget.toolId == 'pdf_create_bookmarks') {
           _pdfBytes = bytes;
         }
         try {
@@ -423,6 +473,13 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         _selectedAnnotationTypes.addAll(_annotationCounts.keys);
       } else if (widget.toolId == 'pdf_deskew') {
         _deskewAngle = await DeskewPdfEngine.detectSkewAngle(File(widget.filePath));
+      } else if (widget.toolId == 'pdf_edit_metadata') {
+        final meta = await EditMetadataEngine.readMetadata(File(widget.filePath));
+        _metaTitleCtrl.text = meta.title;
+        _metaAuthorCtrl.text = meta.author;
+        _metaSubjectCtrl.text = meta.subject;
+        _metaKeywordsCtrl.text = meta.keywords;
+        _metaCreatorCtrl.text = meta.creator;
       } else if (widget.toolId == 'pdf_alternate_mix' ||
           widget.toolId == 'pdf_compare' ||
           widget.toolId == 'pdf_merge') {
@@ -484,7 +541,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_split_by_bookmarks':
         return _bookmarks.isNotEmpty && _selectedBookmarkTitles.isNotEmpty;
       case 'pdf_remove_annotations':
-        return _annotationCounts.isNotEmpty && _selectedAnnotationTypes.isNotEmpty;
+        return _annotationCounts.isEmpty || _selectedAnnotationTypes.isNotEmpty;
       case 'pdf_remove_pages':
         return _selectedPages.isNotEmpty &&
             (_pageCount <= 0 || _selectedPages.length < _pageCount);
@@ -603,6 +660,22 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         break;
       case 'pdf_remove_annotations':
         params['selectedTypes'] = _selectedAnnotationTypes.toList();
+        if (_removeAnnotRangeCtrl.text.trim().isNotEmpty) {
+          params['pageRange'] = _removeAnnotRangeCtrl.text.trim();
+        }
+        break;
+      case 'pdf_flatten':
+        params['flattenForms'] = _flattenForms;
+        params['flattenAnnotations'] = _flattenAnnotations;
+        break;
+      case 'pages_to_pdf':
+        if (_pagesOutTitleCtrl.text.trim().isNotEmpty) {
+          params['outputTitle'] = _pagesOutTitleCtrl.text.trim();
+        }
+        if (_pagesRangeMode == 'Custom Range' && _pagesRangeCtrl.text.trim().isNotEmpty) {
+          params['pageRange'] = _pagesRangeCtrl.text.trim();
+        }
+        params['quality'] = _pagesQuality;
         break;
       case 'pdf_deskew':
         params['angleDegrees'] = _deskewAngle;
@@ -621,11 +694,33 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         params['footerLeft'] = _hfFooterLeftCtrl.text.trim();
         params['footerCenter'] = _hfFooterCenterCtrl.text.trim();
         params['footerRight'] = _hfFooterRightCtrl.text.trim();
+        params['fontSize'] = _hfFontSize;
+        params['margin'] = _hfMargin;
+        params['colorHex'] = _hfColorHex;
+        if (_hfRangeCtrl.text.trim().isNotEmpty) {
+          params['pageRange'] = _hfRangeCtrl.text.trim();
+        }
         break;
       case 'pdf_nup':
         params['layout'] = _nupLayout;
         params['standard'] = _nupStandard;
+        params['orientation'] = _nupOrientation;
+        params['pageOrder'] = _nupPageOrder;
+        params['margin'] = _nupMargin;
         params['drawBorders'] = _nupDrawBorders;
+        params['addPageNumbers'] = _nupAddPageNumbers;
+        break;
+      case 'pdf_extract_images':
+        if (_extractImgRangeCtrl.text.trim().isNotEmpty) {
+          params['pageRange'] = _extractImgRangeCtrl.text.trim();
+        }
+        break;
+      case 'pdf_edit_metadata':
+        params['title'] = _metaTitleCtrl.text.trim();
+        params['author'] = _metaAuthorCtrl.text.trim();
+        params['subject'] = _metaSubjectCtrl.text.trim();
+        params['keywords'] = _metaKeywordsCtrl.text.trim();
+        params['creator'] = _metaCreatorCtrl.text.trim();
         break;
       case 'pdf_rename':
         params['newName'] = _renameCtrl.text.trim();
@@ -635,10 +730,14 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         params['recipientEmail'] = _sigRecipientEmailCtrl.text.trim();
         params['title'] = _sigTitleCtrl.text.trim();
         params['message'] = _sigMessageCtrl.text.trim();
+        params['targetPage'] = _sigTargetPage;
         break;
       case 'ai_question_generator':
-        params['count'] = _qCount;
+        final customQ = int.tryParse(_qCustomCountCtrl.text.trim());
+        params['count'] = (customQ != null && customQ > 0) ? customQ.clamp(1, 15) : _qCount;
         params['difficulty'] = _qDifficulty;
+        params['language'] = _qLanguage;
+        params['exportFormat'] = _qExportFormat;
         params['questionTypes'] = _qTypes.toList();
         break;
       case 'pdf_remove_pages':
@@ -1168,9 +1267,24 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         );
 
       case 'pdf_extract_images':
-        return Text(
-          'Scan "$_pageCount" page(s) of "${widget.fileName}" for embedded images with individual previews and ZIP download.',
-          style: const TextStyle(fontSize: 12.5),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Scan $_pageCount page(s) of "${widget.fileName}" for embedded images with individual previews and ZIP download.',
+              style: const TextStyle(fontSize: 12.5),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _extractImgRangeCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Page range (optional, e.g. 1-3 or blank for all)',
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
         );
 
       case 'pdf_grayscale':
@@ -1251,30 +1365,135 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         );
 
       case 'pdf_remove_annotations':
-        if (_annotationCounts.isEmpty) {
-          return const Text(
-            'No annotations were detected in this PDF.',
-            style: TextStyle(fontSize: 12.5, color: Colors.redAccent, fontWeight: FontWeight.w600),
-          );
-        }
-        return Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: _annotationCounts.entries.map((e) {
-            final sel = _selectedAnnotationTypes.contains(e.key);
-            return FilterChip(
-              label: Text('${e.key} (${e.value})', style: const TextStyle(fontSize: 11.5)),
-              selected: sel,
-              selectedColor: AiAgentTheme.primaryGreen.withValues(alpha: 0.25),
-              onSelected: (v) => setState(() {
-                if (v) {
-                  _selectedAnnotationTypes.add(e.key);
-                } else {
-                  _selectedAnnotationTypes.remove(e.key);
-                }
-              }),
-            );
-          }).toList(),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_annotationCounts.isEmpty)
+              const Text(
+                'No removable annotations were detected in this PDF (form fields and links are preserved).',
+                style: TextStyle(fontSize: 12, color: Colors.orange, fontWeight: FontWeight.w600),
+              )
+            else
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: _annotationCounts.entries.map((e) {
+                  final sel = _selectedAnnotationTypes.contains(e.key);
+                  return FilterChip(
+                    label: Text('${e.key} (${e.value})', style: const TextStyle(fontSize: 11.5)),
+                    selected: sel,
+                    selectedColor: AiAgentTheme.primaryGreen.withValues(alpha: 0.25),
+                    onSelected: (v) => setState(() {
+                      if (v) {
+                        _selectedAnnotationTypes.add(e.key);
+                      } else {
+                        _selectedAnnotationTypes.remove(e.key);
+                      }
+                    }),
+                  );
+                }).toList(),
+              ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _removeAnnotRangeCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Page range (optional, e.g. 1-3 or blank for all)',
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
+          ],
+        );
+
+      case 'pdf_flatten':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Flatten "${widget.fileName}" ($_pageCount page(s)) into non-editable page content:',
+              style: const TextStyle(fontSize: 12),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              activeColor: AiAgentTheme.primaryGreen,
+              title: const Text('Flatten Interactive Form Fields', style: TextStyle(fontSize: 12)),
+              value: _flattenForms,
+              onChanged: (v) => setState(() => _flattenForms = v ?? true),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              activeColor: AiAgentTheme.primaryGreen,
+              title: const Text('Flatten Annotations & Markups', style: TextStyle(fontSize: 12)),
+              value: _flattenAnnotations,
+              onChanged: (v) => setState(() => _flattenAnnotations = v ?? true),
+            ),
+          ],
+        );
+
+      case 'pages_to_pdf':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'File: ${widget.fileName} (${FileUtils.formatBytes(widget.originalSizeBytes)})',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _pagesOutTitleCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Output File Name (optional)',
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              children: ['All Pages', 'Custom Range'].map((m) {
+                final selected = _pagesRangeMode == m;
+                return ChoiceChip(
+                  label: Text(m, style: const TextStyle(fontSize: 11)),
+                  selected: selected,
+                  selectedColor: AiAgentTheme.primaryGreen,
+                  labelStyle: TextStyle(color: selected ? Colors.white : null),
+                  onSelected: (_) => setState(() => _pagesRangeMode = m),
+                );
+              }).toList(),
+            ),
+            if (_pagesRangeMode == 'Custom Range') ...[
+              const SizedBox(height: 6),
+              TextField(
+                controller: _pagesRangeCtrl,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                  labelText: 'e.g. 1, 3, 5-8',
+                ),
+                style: const TextStyle(fontSize: 12),
+              ),
+            ],
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              value: _pagesQuality,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'PDF Quality', isDense: true),
+              items: const [
+                DropdownMenuItem(value: 'high', child: Text('High Quality (Recommended)')),
+                DropdownMenuItem(value: 'standard', child: Text('Standard Quality')),
+              ],
+              onChanged: (v) => setState(() => _pagesQuality = v ?? 'high'),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Note: Uses embedded Apple QuickLook PDF/image preview inside .pages packages (Pages 2013+ with "Include Preview in Document").',
+              style: TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
+            ),
+          ],
         );
 
       case 'pdf_deskew':
@@ -1400,19 +1619,107 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Font: ${_hfFontSize.round()}pt', style: const TextStyle(fontSize: 11.5)),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Slider(
+                    value: _hfFontSize,
+                    min: 8,
+                    max: 18,
+                    divisions: 10,
+                    onChanged: (v) => setState(() => _hfFontSize = v),
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Margin: ${_hfMargin.round()}pt', style: const TextStyle(fontSize: 11.5)),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Slider(
+                    value: _hfMargin,
+                    min: 18,
+                    max: 72,
+                    divisions: 9,
+                    onChanged: (v) => setState(() => _hfMargin = v),
+                  ),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('Color:', style: TextStyle(fontSize: 11.5)),
+                for (final c in [0xFF4B5563, 0xFF000000, 0xFF006B3F, 0xFF1D4ED8, 0xFFDC2626])
+                  GestureDetector(
+                    onTap: () => setState(() => _hfColorHex = c),
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        color: Color(c),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _hfColorHex == c ? AiAgentTheme.primaryGreen : Colors.grey.shade400,
+                          width: _hfColorHex == c ? 2.5 : 1,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _hfRangeCtrl,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Page range (optional, e.g. 1-3 or blank for all)',
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
           ],
         );
 
       case 'pdf_nup':
+        final nupCols = _nupLayout == 'twoUp'
+            ? 2
+            : _nupLayout == 'fourUp'
+                ? 2
+                : _nupLayout == 'sixUp'
+                    ? 3
+                    : _nupLayout == 'eightUp'
+                        ? 4
+                        : 3;
+        final nupRows = _nupLayout == 'twoUp'
+            ? 1
+            : _nupLayout == 'fourUp'
+                ? 2
+                : _nupLayout == 'sixUp' || _nupLayout == 'eightUp'
+                    ? 2
+                    : 3;
+        final perSheet = nupCols * nupRows;
+        final estSheets = _pageCount > 0 ? (_pageCount / perSheet).ceil() : 1;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Wrap(
               spacing: 6,
+              runSpacing: 6,
               children: [
                 ('twoUp', '2-up'),
                 ('fourUp', '4-up'),
                 ('sixUp', '6-up'),
+                ('eightUp', '8-up'),
                 ('nineUp', '9-up'),
               ].map((item) {
                 final selected = _nupLayout == item.$1;
@@ -1428,7 +1735,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             const SizedBox(height: 6),
             Wrap(
               spacing: 6,
-              children: ['a4', 'letter', 'legal'].map((std) {
+              runSpacing: 6,
+              children: ['a4', 'a3', 'letter', 'legal'].map((std) {
                 final selected = _nupStandard == std;
                 return ChoiceChip(
                   label: Text(std.toUpperCase(), style: const TextStyle(fontSize: 11)),
@@ -1439,6 +1747,53 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 );
               }).toList(),
             ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    value: _nupOrientation,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Orientation', isDense: true),
+                    items: const [
+                      DropdownMenuItem(value: 'auto', child: Text('Auto')),
+                      DropdownMenuItem(value: 'portrait', child: Text('Portrait')),
+                      DropdownMenuItem(value: 'landscape', child: Text('Landscape')),
+                    ],
+                    onChanged: (v) => setState(() => _nupOrientation = v ?? 'auto'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    value: _nupPageOrder,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Page Order', isDense: true),
+                    items: const [
+                      DropdownMenuItem(value: 'ltr_ttb', child: Text('Left → Right, Top → Bottom')),
+                      DropdownMenuItem(value: 'ttb_ltr', child: Text('Top → Bottom, Left → Right')),
+                      DropdownMenuItem(value: 'rtl_ttb', child: Text('Right → Left, Top → Bottom')),
+                    ],
+                    onChanged: (v) => setState(() => _nupPageOrder = v ?? 'ltr_ttb'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Text('Margin: ${_nupMargin.round()}pt', style: const TextStyle(fontSize: 11.5)),
+                Expanded(
+                  child: Slider(
+                    value: _nupMargin,
+                    min: 8,
+                    max: 48,
+                    divisions: 8,
+                    onChanged: (v) => setState(() => _nupMargin = v),
+                  ),
+                ),
+              ],
+            ),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               dense: true,
@@ -1446,6 +1801,49 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
               title: const Text('Draw page cell borders', style: TextStyle(fontSize: 12)),
               value: _nupDrawBorders,
               onChanged: (v) => setState(() => _nupDrawBorders = v ?? true),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              activeColor: AiAgentTheme.primaryGreen,
+              title: const Text('Add sheet page numbers', style: TextStyle(fontSize: 12)),
+              value: _nupAddPageNumbers,
+              onChanged: (v) => setState(() => _nupAddPageNumbers = v ?? false),
+            ),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.35)),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Layout Preview: $perSheet pages/sheet → $estSheets output sheet(s)',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AiAgentTheme.primaryGreen),
+                  ),
+                  const SizedBox(height: 6),
+                  GridView.count(
+                    crossAxisCount: nupCols,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 4,
+                    crossAxisSpacing: 4,
+                    childAspectRatio: 0.85,
+                    children: List.generate(perSheet, (idx) {
+                      return Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.grey.shade400),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text('P${idx + 1}', style: const TextStyle(fontSize: 10)),
+                      );
+                    }),
+                  ),
+                ],
+              ),
             ),
           ],
         );
@@ -1492,10 +1890,24 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
               decoration: const InputDecoration(
                 isDense: true,
                 border: OutlineInputBorder(),
-                labelText: 'Recipient Email *',
+                labelText: 'Recipient Email(s) * (comma-separated for multiple)',
               ),
               style: const TextStyle(fontSize: 12),
               onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<int>(
+              value: _sigTargetPage.clamp(1, _pageCount > 0 ? _pageCount : 1),
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Signature Field Target Page',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+              items: List.generate(_pageCount > 0 ? _pageCount : 1, (i) => i + 1)
+                  .map((p) => DropdownMenuItem(value: p, child: Text('Page $p')))
+                  .toList(),
+              onChanged: (v) => setState(() => _sigTargetPage = v ?? 1),
             ),
             const SizedBox(height: 8),
             TextField(
@@ -1539,16 +1951,32 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             const SizedBox(height: 4),
             Wrap(
               spacing: 6,
+              runSpacing: 6,
               children: [3, 5, 10].map((c) {
-                final selected = _qCount == c;
+                final selected = _qCount == c && _qCustomCountCtrl.text.trim().isEmpty;
                 return ChoiceChip(
                   label: Text('$c Questions', style: const TextStyle(fontSize: 11)),
                   selected: selected,
                   selectedColor: AiAgentTheme.primaryGreen,
                   labelStyle: TextStyle(color: selected ? Colors.white : null),
-                  onSelected: (_) => setState(() => _qCount = c),
+                  onSelected: (_) => setState(() {
+                    _qCount = c;
+                    _qCustomCountCtrl.clear();
+                  }),
                 );
               }).toList(),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _qCustomCountCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: OutlineInputBorder(),
+                labelText: 'Or custom count (1-15)',
+              ),
+              style: const TextStyle(fontSize: 12),
+              onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 6),
             const Text('Difficulty:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
@@ -1571,10 +1999,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             const SizedBox(height: 4),
             Wrap(
               spacing: 6,
+              runSpacing: 6,
               children: [
                 ('MCQ', 'MCQ'),
                 ('TRUE_FALSE', 'True/False'),
                 ('SHORT_ANSWER', 'Short Answer'),
+                ('LONG_ANSWER', 'Long Answer'),
               ].map((t) {
                 final selected = _qTypes.contains(t.$1);
                 return FilterChip(
@@ -1591,6 +2021,35 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                   }),
                 );
               }).toList(),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    value: _qLanguage,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Language', isDense: true),
+                    items: ['English', 'Tamil', 'Hindi', 'French', 'Spanish']
+                        .map((l) => DropdownMenuItem(value: l, child: Text(l)))
+                        .toList(),
+                    onChanged: (v) => setState(() => _qLanguage = v ?? 'English'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    value: _qExportFormat,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Export As', isDense: true),
+                    items: const [
+                      DropdownMenuItem(value: 'txt', child: Text('Text (.txt)')),
+                      DropdownMenuItem(value: 'pdf', child: Text('PDF (.pdf)')),
+                    ],
+                    onChanged: (v) => setState(() => _qExportFormat = v ?? 'txt'),
+                  ),
+                ),
+              ],
             ),
           ],
         );
@@ -1763,7 +2222,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 contentPadding: EdgeInsets.zero,
                 controlAffinity: ListTileControlAffinity.leading,
                 activeColor: AiAgentTheme.primaryGreen,
-                title: Text(e.value, style: const TextStyle(fontSize: 12)),
+                title: Text(
+                  e.value,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
                 value: checked,
                 onChanged: (v) => setState(() {
                   if (v == true) {
@@ -1790,7 +2254,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
               child: OutlinedButton.icon(
                 onPressed: _scanSensitiveInfo,
                 icon: const Icon(Icons.search_rounded, size: 16),
-                label: const Text('Scan PDF for Sensitive Items', style: TextStyle(fontSize: 12)),
+                label: const Text(
+                  'Scan PDF for Sensitive Items',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12),
+                ),
               ),
             ),
             if (_redactScanned) ...[
@@ -1805,25 +2274,39 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                   'Detected ${_detectedSensitiveItems.length} item(s) — select to permanently redact:',
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                 ),
-                ..._detectedSensitiveItems.map((item) {
-                  final val = item['value']!;
-                  final sel = _selectedRedactValues.contains(val);
-                  return CheckboxListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    activeColor: AiAgentTheme.primaryGreen,
-                    title: Text('${item['category']}: ${item['masked']}', style: const TextStyle(fontSize: 11.5)),
-                    value: sel,
-                    onChanged: (v) => setState(() {
-                      if (v == true) {
-                        _selectedRedactValues.add(val);
-                      } else {
-                        _selectedRedactValues.remove(val);
-                      }
-                    }),
-                  );
-                }),
+                const SizedBox(height: 4),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 200),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: _detectedSensitiveItems.map((item) {
+                        final val = item['value']!;
+                        final sel = _selectedRedactValues.contains(val);
+                        return CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          activeColor: AiAgentTheme.primaryGreen,
+                          title: Text(
+                            '${item['category']}: ${item['masked']}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          value: sel,
+                          onChanged: (v) => setState(() {
+                            if (v == true) {
+                              _selectedRedactValues.add(val);
+                            } else {
+                              _selectedRedactValues.remove(val);
+                            }
+                          }),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
               ],
             ],
           ],
@@ -2224,18 +2707,144 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           ],
         );
 
+      case 'pdf_edit_metadata':
+        Widget metaField(String label, TextEditingController ctrl) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: TextField(
+              controller: ctrl,
+              decoration: InputDecoration(
+                labelText: label,
+                isDense: true,
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.clear_rounded, size: 16),
+                  tooltip: 'Clear $label',
+                  onPressed: () => setState(() => ctrl.clear()),
+                ),
+              ),
+              style: const TextStyle(fontSize: 12),
+            ),
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            metaField('Title', _metaTitleCtrl),
+            metaField('Author', _metaAuthorCtrl),
+            metaField('Subject', _metaSubjectCtrl),
+            metaField('Keywords', _metaKeywordsCtrl),
+            metaField('Creator', _metaCreatorCtrl),
+          ],
+        );
+
       case 'pdf_create_bookmarks':
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                ('auto', 'Auto Headings'),
+                ('toc', 'From TOC'),
+                ('manual', 'Manual'),
+              ].map((m) {
+                final selected = _bmMode == m.$1;
+                return ChoiceChip(
+                  label: Text(m.$2, style: const TextStyle(fontSize: 11)),
+                  selected: selected,
+                  selectedColor: AiAgentTheme.primaryGreen,
+                  labelStyle: TextStyle(color: selected ? Colors.white : null),
+                  onSelected: (_) => setState(() => _bmMode = m.$1),
+                );
+              }).toList(),
+            ),
+            if (_bmMode != 'manual') ...[
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _bmScanning
+                      ? null
+                      : () async {
+                          setState(() {
+                            _bmScanning = true;
+                            _bmScanNotice = null;
+                          });
+                          final found = await BookmarksEditorEngine.extractHeadingsAndToc(
+                            File(widget.filePath),
+                            fromToc: _bmMode == 'toc',
+                          );
+                          if (!mounted) return;
+                          setState(() {
+                            _bmScanning = false;
+                            if (found.isEmpty) {
+                              _bmScanNotice = _bmMode == 'toc'
+                                  ? 'No Table of Contents entries found. Try Auto Headings or Manual.'
+                                  : 'No clear headings detected. Add bookmarks manually below.';
+                            } else {
+                              _customBookmarks
+                                ..clear()
+                                ..addAll(found.map((b) => {'title': b.title, 'pageNumber': b.pageNumber}));
+                            }
+                          });
+                        },
+                  icon: _bmScanning
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.auto_awesome_rounded, size: 15),
+                  label: Text(
+                    _bmMode == 'toc' ? 'Extract from Table of Contents' : 'Auto-Detect Headings',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                ),
+              ),
+              if (_bmScanNotice != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(_bmScanNotice!, style: const TextStyle(fontSize: 11, color: Colors.orange)),
+                ),
+            ],
+            const SizedBox(height: 6),
             for (int i = 0; i < _customBookmarks.length; i++)
               ListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: Text('${_customBookmarks[i]['title']} (Page ${_customBookmarks[i]['pageNumber']})'),
-                trailing: IconButton(
-                  icon: const Icon(Icons.close, size: 16),
-                  onPressed: () => setState(() => _customBookmarks.removeAt(i)),
+                onTap: () {
+                  final p = (_customBookmarks[i]['pageNumber'] as int? ?? 1).clamp(1, _pageCount > 0 ? _pageCount : 1);
+                  setState(() => _currentPreviewPage = p);
+                },
+                title: Text(
+                  '${_customBookmarks[i]['title']} (Page ${_customBookmarks[i]['pageNumber']})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (i > 0)
+                      IconButton(
+                        icon: const Icon(Icons.arrow_upward, size: 15),
+                        onPressed: () => setState(() {
+                          final item = _customBookmarks.removeAt(i);
+                          _customBookmarks.insert(i - 1, item);
+                        }),
+                      ),
+                    if (i < _customBookmarks.length - 1)
+                      IconButton(
+                        icon: const Icon(Icons.arrow_downward, size: 15),
+                        onPressed: () => setState(() {
+                          final item = _customBookmarks.removeAt(i);
+                          _customBookmarks.insert(i + 1, item);
+                        }),
+                      ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 16),
+                      onPressed: () => setState(() => _customBookmarks.removeAt(i)),
+                    ),
+                  ],
                 ),
               ),
             Row(
@@ -2276,6 +2885,55 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 ),
               ],
             ),
+            if (_pdfBytes != null && _pageCount > 0) ...[
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Preview Page ${_currentPreviewPage.clamp(1, _pageCount)} / $_pageCount',
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                        onPressed: _currentPreviewPage > 1
+                            ? () => setState(() => _currentPreviewPage--)
+                            : null,
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                        onPressed: _currentPreviewPage < _pageCount
+                            ? () => setState(() => _currentPreviewPage++)
+                            : null,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              FutureBuilder<Uint8List?>(
+                future: _renderPagePng((_currentPreviewPage - 1).clamp(0, _pageCount - 1)),
+                builder: (ctx, snap) {
+                  if (!snap.hasData || snap.data == null) {
+                    return const SizedBox(
+                      height: 120,
+                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    );
+                  }
+                  return Container(
+                    height: 160,
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.grey.shade300),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Image.memory(snap.data!, fit: BoxFit.contain),
+                  );
+                },
+              ),
+            ],
           ],
         );
 

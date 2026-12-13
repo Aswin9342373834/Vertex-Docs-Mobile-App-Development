@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -3070,6 +3070,204 @@ class LocalPdfService {
     );
   }
 
+  /// Creates and/or updates interactive AcroForm fields, static text, images,
+  /// and signature fields on a PDF, saving to Local Vault.
+  static Future<LocalPdfResult> saveCustomPdfForm({
+    required File file,
+    required Map<String, dynamic> existingFieldValues,
+    required List<Map<String, dynamic>> customFields,
+    bool flatten = false,
+    String? outputTitle,
+  }) async {
+    final fileName = file.path.split(RegExp(r'[\\/]')).last;
+    final bytes = await file.readAsBytes();
+    final doc = _loadPdf(bytes, fileName);
+    final count = doc.pages.count;
+
+    if (doc.form.fields.count > 0) {
+      for (int i = 0; i < doc.form.fields.count; i++) {
+        final f = doc.form.fields[i];
+        final name = f.name;
+        if (name != null && existingFieldValues.containsKey(name)) {
+          final val = existingFieldValues[name];
+          if (f is sf.PdfTextBoxField) {
+            f.text = val?.toString() ?? '';
+          } else if (f is sf.PdfCheckBoxField) {
+            f.isChecked = val == true || val == 'true';
+          } else if (f is sf.PdfComboBoxField) {
+            f.selectedValue = val?.toString() ?? '';
+          } else if (f is sf.PdfRadioButtonListField) {
+            f.selectedValue = val?.toString() ?? '';
+          }
+        }
+      }
+    }
+
+    for (int i = 0; i < customFields.length; i++) {
+      final spec = customFields[i];
+      final type = (spec['type']?.toString() ?? 'text_field').toLowerCase();
+      final pageNum = ((spec['page'] as num?)?.toInt() ?? 1).clamp(1, count);
+      final page = doc.pages[pageNum - 1];
+      final pageSize = page.getClientSize();
+
+      final double nx = ((spec['nx'] as num?)?.toDouble() ?? 0.1).clamp(0.02, 0.9);
+      final double ny = ((spec['ny'] as num?)?.toDouble() ?? 0.15).clamp(0.02, 0.9);
+      final double nw = ((spec['nw'] as num?)?.toDouble() ?? 0.35).clamp(0.05, 0.95);
+      final double nh = ((spec['nh'] as num?)?.toDouble() ?? 0.05).clamp(0.03, 0.5);
+
+      final bounds = Rect.fromLTWH(
+        nx * pageSize.width,
+        ny * pageSize.height,
+        (nw * pageSize.width).clamp(24.0, pageSize.width - nx * pageSize.width),
+        (nh * pageSize.height).clamp(18.0, pageSize.height - ny * pageSize.height),
+      );
+
+      final fieldName = (spec['name']?.toString().trim().isNotEmpty == true)
+          ? spec['name'].toString().trim()
+          : 'field_${i + 1}';
+      final defaultValue = spec['defaultValue']?.toString() ?? '';
+      final placeholder = spec['placeholder']?.toString() ?? '';
+      final isReadOnly = spec['readOnly'] == true;
+      final isMultiline = spec['multiline'] == true;
+      final fontSize = ((spec['fontSize'] as num?)?.toDouble() ?? 11.0).clamp(7.0, 28.0);
+      final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, fontSize);
+
+      switch (type) {
+        case 'text':
+          page.graphics.drawString(
+            defaultValue.isNotEmpty ? defaultValue : (placeholder.isNotEmpty ? placeholder : fieldName),
+            font,
+            brush: sf.PdfSolidBrush(sf.PdfColor(15, 23, 42)),
+            bounds: bounds,
+          );
+          break;
+        case 'text_field':
+        case 'date':
+          final tb = sf.PdfTextBoxField(
+            page,
+            fieldName,
+            bounds,
+            font: font,
+            text: defaultValue.isNotEmpty ? defaultValue : placeholder,
+            multiline: isMultiline,
+            borderColor: sf.PdfColor(0, 107, 63),
+            backColor: sf.PdfColor(248, 252, 249),
+          )..readOnly = isReadOnly;
+          doc.form.fields.add(tb);
+          break;
+        case 'checkbox':
+          final cb = sf.PdfCheckBoxField(
+            page,
+            fieldName,
+            Rect.fromLTWH(bounds.left, bounds.top, 18, 18),
+            isChecked: spec['checked'] == true || defaultValue.toLowerCase() == 'true',
+            borderColor: sf.PdfColor(0, 107, 63),
+          )..readOnly = isReadOnly;
+          doc.form.fields.add(cb);
+          if (placeholder.isNotEmpty) {
+            page.graphics.drawString(
+              placeholder,
+              font,
+              brush: sf.PdfSolidBrush(sf.PdfColor(15, 23, 42)),
+              bounds: Rect.fromLTWH(bounds.left + 24, bounds.top + 1, bounds.width, 18),
+            );
+          }
+          break;
+        case 'radio':
+          final opts = (spec['options'] as List?)?.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() ??
+              ['Option 1', 'Option 2'];
+          final radio = sf.PdfRadioButtonListField(page, fieldName);
+          radio.readOnly = isReadOnly;
+          for (int rIdx = 0; rIdx < opts.length; rIdx++) {
+            final itemTop = bounds.top + rIdx * 24.0;
+            radio.items.add(
+              sf.PdfRadioButtonListItem(
+                opts[rIdx],
+                Rect.fromLTWH(bounds.left, itemTop, 16, 16),
+              ),
+            );
+            page.graphics.drawString(
+              opts[rIdx],
+              font,
+              brush: sf.PdfSolidBrush(sf.PdfColor(15, 23, 42)),
+              bounds: Rect.fromLTWH(bounds.left + 22, itemTop, 140, 18),
+            );
+          }
+          if (defaultValue.isNotEmpty) {
+            radio.selectedValue = defaultValue;
+          }
+          doc.form.fields.add(radio);
+          break;
+        case 'dropdown':
+          final opts = (spec['options'] as List?)?.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() ??
+              ['Choice 1', 'Choice 2', 'Choice 3'];
+          final combo = sf.PdfComboBoxField(
+            page,
+            fieldName,
+            bounds,
+            font: font,
+            items: opts.map((o) => sf.PdfListFieldItem(o, o)).toList(),
+            borderColor: sf.PdfColor(0, 107, 63),
+          )..readOnly = isReadOnly;
+          if (defaultValue.isNotEmpty && opts.contains(defaultValue)) {
+            combo.selectedValue = defaultValue;
+          }
+          doc.form.fields.add(combo);
+          break;
+        case 'signature':
+          final sigField = sf.PdfSignatureField(page, fieldName, bounds: bounds);
+          doc.form.fields.add(sigField);
+          if (defaultValue.isNotEmpty) {
+            page.graphics.drawString(
+              defaultValue,
+              sf.PdfStandardFont(sf.PdfFontFamily.timesRoman, fontSize + 2, style: sf.PdfFontStyle.italic),
+              brush: sf.PdfSolidBrush(sf.PdfColor(0, 59, 32)),
+              bounds: Rect.fromLTWH(bounds.left + 4, bounds.top + 4, bounds.width - 8, bounds.height - 8),
+            );
+          }
+          break;
+        case 'image':
+          final imgPath = spec['imagePath']?.toString();
+          if (imgPath != null && imgPath.isNotEmpty && File(imgPath).existsSync()) {
+            final imgBytes = await File(imgPath).readAsBytes();
+            page.graphics.drawImage(sf.PdfBitmap(imgBytes), bounds);
+          }
+          break;
+      }
+    }
+
+    if (flatten && doc.form.fields.count > 0) {
+      doc.form.flattenAllFields();
+    }
+
+    final savedBytes = await doc.save();
+    doc.dispose();
+
+    final vaultDir = await getLocalVaultDirectory();
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final title = outputTitle ?? 'Form_${timestamp % 10000}';
+    final targetFile = File('${vaultDir.path}/$title.pdf');
+    await targetFile.writeAsBytes(savedBytes, flush: true);
+
+    final docModel = DocumentModel(
+      id: 'local-form-custom-$timestamp',
+      title: title,
+      fileName: '$title.pdf',
+      mimeType: 'application/pdf',
+      fileSizeBytes: await targetFile.length(),
+      storagePath: targetFile.path,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+      syncStatus: SyncStatus.localOnly,
+    );
+
+    return LocalPdfResult(
+      document: docModel,
+      pageCount: count,
+      sizeBytes: await targetFile.length(),
+    );
+  }
+
   // =========================================================================
   // PHASE 5: PDF SECURITY ENGINE METHODS
   // =========================================================================
@@ -3553,14 +3751,31 @@ class LocalPdfService {
     }
 
     // 2. Coordinate Bounding Box Redaction
+    final regionPurgeStrings = <String>[];
     if (regions != null && regions.isNotEmpty) {
+      final extractor = sf.PdfTextExtractor(doc);
       for (final r in regions) {
         final pageIdx = r.pageNumber - 1;
         if (pageIdx >= 0 && pageIdx < count) {
+          final redactionRect = Rect.fromLTWH(r.x, r.y, r.width, r.height);
+          try {
+            final lines = extractor.extractTextLines(
+              startPageIndex: pageIdx,
+              endPageIndex: pageIdx,
+            );
+            for (final line in lines) {
+              for (final word in line.wordCollection) {
+                if (word.bounds.overlaps(redactionRect) &&
+                    word.text.trim().isNotEmpty) {
+                  regionPurgeStrings.add(word.text.trim());
+                }
+              }
+            }
+          } catch (_) {}
           final page = doc.pages[pageIdx];
           page.graphics.drawRectangle(
             brush: redBrush,
-            bounds: Rect.fromLTWH(r.x, r.y, r.width, r.height),
+            bounds: redactionRect,
           );
           redactedOccurrences++;
         }
@@ -3579,9 +3794,12 @@ class LocalPdfService {
     List<int> savedBytes = await doc.save();
     doc.dispose();
 
-    // 4. Content Stream Purge: Permanently wipe any matched query characters from stream
+    // 4. Content Stream Purge: Permanently wipe any matched query or region characters from stream
     if (searchQuery != null && searchQuery.trim().isNotEmpty) {
       savedBytes = purgeTextFromPdfBytes(Uint8List.fromList(savedBytes), searchQuery);
+    }
+    for (final word in regionPurgeStrings.toSet()) {
+      savedBytes = purgeTextFromPdfBytes(Uint8List.fromList(savedBytes), word);
     }
 
     final vaultDir = await getLocalVaultDirectory();

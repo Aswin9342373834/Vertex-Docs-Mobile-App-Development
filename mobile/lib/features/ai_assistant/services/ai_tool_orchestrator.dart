@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show Color, Offset;
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:http/http.dart' as http;
+import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import '../../../core/network/api_client.dart';
@@ -135,6 +136,7 @@ class AiToolOrchestrator {
     'ai-summarizer',
     'pdf_translate',
     'pdf_translator',
+    'ai_question_generator',
   };
 
   /// Returns true only for tools that transmit document content to Cloud AI
@@ -165,6 +167,32 @@ class AiToolOrchestrator {
 
     if (isExploratoryOrExplanation) {
       return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // 0. AI DOCUMENT HISTORY (DIRECT SCREEN LAUNCH, NO ATTACHMENT REQUIRED)
+    // -------------------------------------------------------------------------
+    if (lower.contains('ai document history') ||
+        lower.contains('document history') ||
+        lower.contains('operation history') ||
+        lower.contains('doc history') ||
+        lower.contains('document log') ||
+        lower.contains('ai history') ||
+        lower.contains('history open') ||
+        lower.contains('open history') ||
+        lower.contains('show history') ||
+        lower.contains('history kaattu') ||
+        lower.contains('history kattu') ||
+        prompt.contains('ஆவண வரலாறு') ||
+        prompt.contains('வரலாறு')) {
+      return const DiscoveredToolIntent(
+        toolId: 'ai_document_history',
+        toolName: 'AI Document History',
+        label: 'Open AI Document History',
+        category: 'intelligence',
+        targetFormat: 'screen',
+        acknowledgment: 'Opening AI Document History...',
+      );
     }
 
     // -------------------------------------------------------------------------
@@ -461,14 +489,17 @@ class AiToolOrchestrator {
       );
     }
 
-    if (lower.contains('flatten')) {
+    if (lower.contains('flatten') ||
+        lower.contains('make non-editable') ||
+        lower.contains('flat pannu') ||
+        prompt.contains('பிளாட்டன்')) {
       return const DiscoveredToolIntent(
         toolId: 'pdf_flatten',
         toolName: 'Flatten PDF',
         label: 'Flatten Form Fields and Annotations',
         category: 'optimize',
         targetFormat: 'pdf',
-        acknowledgment: "I'll flatten all annotations and interactive form fields into non-editable page content.",
+        acknowledgment: 'Configure flattening options for form fields and annotations.',
       );
     }
 
@@ -1095,7 +1126,24 @@ class AiToolOrchestrator {
         label: 'Add PDF Bookmarks',
         category: 'organize',
         targetFormat: 'pdf',
-        acknowledgment: 'Add bookmark titles and target pages to embed into your PDF.',
+        acknowledgment: 'Auto-generate from headings, TOC, or add custom PDF bookmarks.',
+      );
+    }
+
+    if (lower.contains('edit metadata') ||
+        lower.contains('pdf metadata') ||
+        lower.contains('edit pdf metadata') ||
+        lower.contains('change metadata') ||
+        lower.contains('update metadata') ||
+        lower.contains('metadata mathu') ||
+        prompt.contains('மெட்டாடேட்டா')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_edit_metadata',
+        toolName: 'Edit PDF Metadata',
+        label: 'Edit PDF Metadata Fields',
+        category: 'organize',
+        targetFormat: 'pdf',
+        acknowledgment: 'Inspect and edit Title, Author, Subject, Keywords, and Creator metadata.',
       );
     }
 
@@ -1243,6 +1291,26 @@ class AiToolOrchestrator {
       );
     }
 
+    if (lower.contains('pdf form') ||
+        lower.contains('pdf forms') ||
+        lower.contains('fill form') ||
+        lower.contains('create form') ||
+        lower.contains('edit form') ||
+        lower.contains('form field') ||
+        lower.contains('interactive form') ||
+        lower.contains('acroform') ||
+        lower.contains('form fill pannu') ||
+        prompt.contains('படிவம்')) {
+      return const DiscoveredToolIntent(
+        toolId: 'pdf_forms',
+        toolName: 'PDF Forms',
+        label: 'Open Interactive PDF Forms Editor',
+        category: 'edit',
+        targetFormat: 'pdf',
+        acknowledgment: 'Launching interactive PDF Forms editor...',
+      );
+    }
+
     if (lower.contains('edit pdf') ||
         lower.contains('modify pdf') ||
         lower.contains('add text to pdf') ||
@@ -1278,7 +1346,11 @@ class AiToolOrchestrator {
     if (lower.contains('translate') ||
         lower.contains('mozhi peyar') ||
         lower.contains('la maathu') ||
-        lower.contains('la mathu')) {
+        lower.contains('la mathu') ||
+        lower.contains('ku maathu') ||
+        lower.contains('ku mathu') ||
+        prompt.contains('மொழிபெயர்') ||
+        prompt.contains('தமிழில்')) {
       final detectedLang = detectLanguageFromPrompt(prompt);
       final translateParams = <String, dynamic>{};
       if (detectedLang != null) {
@@ -2053,6 +2125,26 @@ class AiToolOrchestrator {
           targetFormat: 'pdf',
           acknowledgment: 'Choose translation options and confirm.',
         );
+      case 'pdf_edit_metadata':
+      case 'edit_metadata':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_edit_metadata',
+          toolName: 'Edit PDF Metadata',
+          label: 'Edit PDF Metadata Fields',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Inspect and edit Title, Author, Subject, Keywords, and Creator metadata.',
+        );
+      case 'pdf_edit_metadata':
+      case 'edit_metadata':
+        return const DiscoveredToolIntent(
+          toolId: 'pdf_edit_metadata',
+          toolName: 'Edit PDF Metadata',
+          label: 'Edit PDF Metadata Fields',
+          category: 'organize',
+          targetFormat: 'pdf',
+          acknowledgment: 'Inspect and edit Title, Author, Subject, Keywords, and Creator metadata.',
+        );
       case 'pdf_compare':
       case 'compare_pdf':
         return const DiscoveredToolIntent(
@@ -2484,7 +2576,26 @@ class AiToolOrchestrator {
             );
           }
           onStageChange?.call('Extracting embedded graphics & photos');
-          final res = await ExtractionFormatEngine.extractImages(file: inputFile);
+          List<int>? extractPages;
+          final rawExtractRange = params['pageRange']?.toString().trim() ?? '';
+          if (rawExtractRange.isNotEmpty) {
+            final b = await inputFile.readAsBytes();
+            final d = sf.PdfDocument(inputBytes: b);
+            final maxP = d.pages.count;
+            d.dispose();
+            extractPages = PageRangeParser.parse(rawExtractRange, maxP).toList()..sort();
+            if (extractPages.isEmpty) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Extract Images',
+                errorMessage: 'Page range "$rawExtractRange" has no valid pages (1-$maxP).',
+              );
+            }
+          }
+          final res = await ExtractionFormatEngine.extractImages(
+            file: inputFile,
+            pageNumbers: extractPages,
+          );
           if (res.images.isEmpty) {
             return ToolExecutionResult.failure(
               toolId: toolId,
@@ -2505,6 +2616,8 @@ class AiToolOrchestrator {
                 'mimeType': ext == 'png' ? 'image/png' : 'image/jpeg',
                 'isImage': true,
                 'pageNumber': item.pageNumber,
+                'width': item.width,
+                'height': item.height,
               });
             }
           }
@@ -2780,22 +2893,31 @@ class AiToolOrchestrator {
 
         case 'pdf_flatten':
           onStageChange?.call('Flattening interactive fields and annotations');
+          final flattenForms = params['flattenForms'] != false;
+          final flattenAnnots = params['flattenAnnotations'] != false;
           final bytes = await inputFile.readAsBytes();
           final doc = sf.PdfDocument(inputBytes: bytes);
-          if (doc.form.fields.count > 0) {
+          doc.fileStructure.incrementalUpdate = false;
+          final origPageCount = doc.pages.count;
+          if (flattenForms && doc.form.fields.count > 0) {
             doc.form.flattenAllFields();
           }
-          for (int pIdx = 0; pIdx < doc.pages.count; pIdx++) {
-            final page = doc.pages[pIdx];
-            if (page.annotations.count > 0) {
-              page.annotations.flattenAllAnnotations();
+          if (flattenAnnots) {
+            for (int pIdx = 0; pIdx < doc.pages.count; pIdx++) {
+              final page = doc.pages[pIdx];
+              if (page.annotations.count > 0) {
+                page.annotations.flattenAllAnnotations();
+              }
             }
           }
           final outBytes = await doc.save();
           doc.dispose();
+          final verifyDoc = sf.PdfDocument(inputBytes: outBytes);
+          final remainingFields = verifyDoc.form.fields.count;
+          verifyDoc.dispose();
           final dir = await LocalStorageService.getLocalVaultDirectory();
           final outFile = File('${dir.path}${Platform.pathSeparator}${cleanBaseName}_Flattened.pdf');
-          await outFile.writeAsBytes(outBytes);
+          await outFile.writeAsBytes(outBytes, flush: true);
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -2803,8 +2925,10 @@ class AiToolOrchestrator {
             outputFilePath: outFile.path,
             outputFileName: outFile.path.split(RegExp(r'[/\\]')).last,
             outputFileSize: outFile.lengthSync(),
+            originalFileSize: inputFile.lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'All annotations and forms flattened successfully.',
+            completionMessage:
+                'Flattened "$originalName" ($origPageCount page(s); remaining interactive fields: $remainingFields).',
           );
 
         // -------------------------------------------------------------
@@ -3615,6 +3739,10 @@ class AiToolOrchestrator {
             );
           }
           final targetLang = findLanguageByCode(targetLangCode);
+          final sourceLangCode = params['sourceLanguage']?.toString() ?? 'auto';
+          final sourceLang = (sourceLangCode.isNotEmpty && sourceLangCode != 'auto')
+              ? findLanguageByCode(sourceLangCode)
+              : null;
           final langName = params['languageName']?.toString() ?? targetLang.name;
           final modeStr = params['translationMode']?.toString() ?? 'full';
           final exportFormat = (params['exportFormat']?.toString() ?? 'pdf').toLowerCase();
@@ -3645,6 +3773,7 @@ class AiToolOrchestrator {
           final transOutput = await PdfTranslationService().translateDocument(
             fileBytes: bytes,
             fileName: originalName,
+            sourceLanguage: sourceLang,
             targetLanguage: targetLang,
             hybridMode: HybridTranslationMode.automatic,
             translationMode: transMode,
@@ -4177,18 +4306,16 @@ class AiToolOrchestrator {
           }
           onStageChange?.call('Scanning & removing annotations');
           final annotCounts = await RemoveAnnotationsEngine.inspectAnnotationTypes(inputFile);
-          if (annotCounts.isEmpty) {
-            return ToolExecutionResult.failure(
-              toolId: toolId,
-              toolName: 'Remove Annotations',
-              errorMessage: 'No annotations were found in "$originalName".',
-            );
-          }
           final selTypes = (params['selectedTypes'] as List?)?.map((e) => e.toString()).toList();
           final cleanRes = await RemoveAnnotationsEngine.removeAnnotations(
             file: inputFile,
             selectedTypes: selTypes,
+            pageRange: params['pageRange']?.toString(),
           );
+          final remainingAnnots = await RemoveAnnotationsEngine.inspectAnnotationTypes(
+            File(cleanRes.document.storagePath ?? ''),
+          );
+          final remTotal = remainingAnnots.values.fold<int>(0, (a, b) => a + b);
           final cleanPath = cleanRes.document.storagePath ?? '';
           return ToolExecutionResult(
             success: true,
@@ -4199,8 +4326,9 @@ class AiToolOrchestrator {
             outputFileSize: cleanRes.sizeBytes,
             originalFileSize: inputFile.lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage:
-                'Removed ${selTypes == null || selTypes.isEmpty ? "all" : selTypes.join(", ")} annotations from "$originalName" (${cleanRes.pageCount} pages preserved).',
+            completionMessage: annotCounts.isEmpty
+                ? 'No removable annotations were found in "$originalName"; saved verified copy (${cleanRes.pageCount} pages preserved).'
+                : 'Removed ${selTypes == null || selTypes.isEmpty ? "all" : selTypes.join(", ")} annotations from "$originalName" ($remTotal remaining, ${cleanRes.pageCount} pages preserved).',
           );
 
         case 'pdf_compare':
@@ -4612,6 +4740,10 @@ class AiToolOrchestrator {
               errorMessage: 'Please enter at least one header or footer field.',
             );
           }
+          final fontSize = (params['fontSize'] as num?)?.toDouble() ?? 10.0;
+          final margin = (params['margin'] as num?)?.toDouble() ?? 36.0;
+          final colorHex = (params['colorHex'] as num?)?.toInt() ?? 0xFF4B5563;
+          final pageRange = params['pageRange']?.toString();
           final hfRes = await HeaderFooterEngine.applyHeaderFooter(
             file: inputFile,
             headerLeft: hl,
@@ -4620,6 +4752,10 @@ class AiToolOrchestrator {
             footerLeft: fl,
             footerCenter: fc,
             footerRight: fr,
+            fontSize: fontSize,
+            margin: margin,
+            textColor: Color(colorHex),
+            pageRange: pageRange,
           );
           final hfPath = _requireOutputPath(hfRes.document.storagePath, 'Header & Footer');
           return ToolExecutionResult(
@@ -4655,11 +4791,23 @@ class AiToolOrchestrator {
             orElse: () => PageResizeStandard.a4,
           );
           final drawBorders = params['drawBorders'] == true;
+          final orientStr = (params['orientation']?.toString() ?? 'auto').toLowerCase();
+          final sheetOrient = SheetOrientation.values.firstWhere(
+            (o) => o.name.toLowerCase() == orientStr,
+            orElse: () => SheetOrientation.auto,
+          );
+          final marginVal = (params['margin'] as num?)?.toDouble() ?? 24.0;
+          final pageOrder = params['pageOrder']?.toString() ?? 'ltr_ttb';
+          final addPageNumbers = params['addPageNumbers'] == true;
           final nupRes = await NUpPdfEngine.createNUp(
             file: inputFile,
             layout: layout,
+            orientation: sheetOrient,
             sheetStandard: sheetStd,
+            margin: marginVal,
             drawBorders: drawBorders,
+            pageOrder: pageOrder,
+            addPageNumbers: addPageNumbers,
           );
           final nupPath = _requireOutputPath(nupRes.document.storagePath, 'N-up PDF');
           return ToolExecutionResult(
@@ -4770,7 +4918,12 @@ class AiToolOrchestrator {
 
         case 'pages_to_pdf':
           onStageChange?.call('Converting Apple Pages document to PDF');
-          final pagesRes = await DocumentConversionEngine.convertPagesToPdf(file: inputFile);
+          final pagesRes = await DocumentConversionEngine.convertPagesToPdf(
+            file: inputFile,
+            outputTitle: params['outputTitle']?.toString(),
+            pageRange: params['pageRange']?.toString(),
+            quality: params['quality']?.toString() ?? 'high',
+          );
           final pagesPath = _requireOutputPath(pagesRes.document.storagePath, 'Pages to PDF');
           return ToolExecutionResult(
             success: true,
@@ -4781,7 +4934,8 @@ class AiToolOrchestrator {
             outputFileSize: pagesRes.sizeBytes,
             originalFileSize: inputFile.lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'Apple Pages document converted to PDF (${pagesRes.pageCount} page(s)).',
+            completionMessage:
+                'Apple Pages document converted to PDF (${pagesRes.pageCount} page(s)) using embedded QuickLook vector preview.',
           );
 
         case 'odt_to_pdf':
@@ -4923,11 +5077,18 @@ class AiToolOrchestrator {
 
         case 'pdf_share':
           onStageChange?.call('Opening native Android share sheet');
-          await PdfShareEngine.sharePdf(
+          final shareResult = await PdfShareEngine.sharePdf(
             file: inputFile,
             subject: originalName,
             textMessage: 'Shared via Vertex Docs Mobile',
           );
+          if (shareResult.status == ShareResultStatus.dismissed) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Share PDF',
+              errorMessage: 'Share was cancelled before selecting an app.',
+            );
+          }
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -4936,7 +5097,7 @@ class AiToolOrchestrator {
             outputFileName: originalName,
             outputFileSize: inputFile.lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'Opened native Android sharing interface for "$originalName".',
+            completionMessage: 'Shared "$originalName" via native Android share sheet.',
           );
 
         case 'request_signatures':
@@ -4948,16 +5109,51 @@ class AiToolOrchestrator {
             );
           }
           final recipientName = (params['recipientName']?.toString() ?? '').trim();
-          final recipientEmail = (params['recipientEmail']?.toString() ?? '').trim();
-          if (recipientName.isEmpty || recipientEmail.isEmpty || !recipientEmail.contains('@')) {
+          final rawEmails = (params['recipientEmail']?.toString() ?? '').trim();
+          final emailList = rawEmails
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.contains('@') && e.contains('.'))
+              .toList();
+          if (recipientName.isEmpty || emailList.isEmpty) {
             return ToolExecutionResult.failure(
               toolId: toolId,
               toolName: 'Request Signatures',
               errorMessage: 'Valid recipient name and email address are required.',
             );
           }
+          final targetPageIdx = (((params['targetPage'] as num?)?.toInt() ?? 1) - 1).clamp(0, 9999);
           onStageChange?.call('Dispatching authorized signature request');
           final sigBytes = await inputFile.readAsBytes();
+          final recipients = <SignatureRecipientItem>[];
+          final fields = <SignatureFieldItem>[];
+          for (int rIdx = 0; rIdx < emailList.length; rIdx++) {
+            final rid = 'r${rIdx + 1}';
+            final rEmail = emailList[rIdx];
+            final rName = rIdx == 0 ? recipientName : rEmail.split('@').first;
+            recipients.add(
+              SignatureRecipientItem(
+                id: rid,
+                name: rName,
+                email: rEmail,
+                orderIndex: rIdx,
+              ),
+            );
+            fields.add(
+              SignatureFieldItem(
+                id: 'f${rIdx + 1}',
+                recipientId: rid,
+                recipientEmail: rEmail,
+                fieldType: SignatureFieldType.signature,
+                pageIndex: targetPageIdx,
+                normalizedX: 0.12,
+                normalizedY: (0.78 - rIdx * 0.12).clamp(0.15, 0.85),
+                normalizedWidth: 0.30,
+                normalizedHeight: 0.08,
+                isRequired: true,
+              ),
+            );
+          }
           final sigReq = await SignatureRequestService.createRequest(
             fileBytes: sigBytes,
             fileName: originalName,
@@ -4966,28 +5162,8 @@ class AiToolOrchestrator {
                 : 'Signature Request: $cleanBaseName',
             message: params['message']?.toString().trim(),
             signingOrder: SigningOrder.sequential,
-            recipients: [
-              SignatureRecipientItem(
-                id: 'r1',
-                name: recipientName,
-                email: recipientEmail,
-                orderIndex: 0,
-              ),
-            ],
-            fields: [
-              SignatureFieldItem(
-                id: 'f1',
-                recipientId: 'r1',
-                recipientEmail: recipientEmail,
-                fieldType: SignatureFieldType.signature,
-                pageIndex: 0,
-                normalizedX: 0.12,
-                normalizedY: 0.78,
-                normalizedWidth: 0.30,
-                normalizedHeight: 0.08,
-                isRequired: true,
-              ),
-            ],
+            recipients: recipients,
+            fields: fields,
           );
           return ToolExecutionResult(
             success: true,
@@ -5000,10 +5176,11 @@ class AiToolOrchestrator {
             extraData: {
               'openScreen': 'request_signatures',
               'requestId': sigReq.id,
-              'recipientEmail': recipientEmail,
+              'recipientEmail': emailList.join(', '),
+              'status': sigReq.status.name,
             },
             completionMessage:
-                'Signature request "${sigReq.title}" sent to $recipientName ($recipientEmail).',
+                'Signature request "${sigReq.title}" (${sigReq.status.name.toUpperCase()}) sent to ${emailList.join(", ")}.',
           );
 
         case 'ai_question_generator':
@@ -5022,6 +5199,8 @@ class AiToolOrchestrator {
             (d) => d.name.toLowerCase() == qDiffStr,
             orElse: () => QuestionDifficulty.medium,
           );
+          final qLanguage = params['language']?.toString() ?? 'English';
+          final qExportFmt = (params['exportFormat']?.toString() ?? 'txt').toLowerCase();
           final rawTypes = (params['questionTypes'] as List?)?.map((e) => e.toString()).toList();
           final qTypes = (rawTypes != null && rawTypes.isNotEmpty)
               ? rawTypes.map((t) => QuestionType.fromString(t)).toList()
@@ -5036,6 +5215,7 @@ class AiToolOrchestrator {
             questionTypes: qTypes,
             difficulty: qDiff,
             count: qCount,
+            language: qLanguage,
           );
           if (qResult.questions.isEmpty) {
             return ToolExecutionResult.failure(
@@ -5046,7 +5226,7 @@ class AiToolOrchestrator {
           }
           final qaBuffer = StringBuffer();
           qaBuffer.writeln('Questions & Answers — $originalName');
-          qaBuffer.writeln('Difficulty: ${qDiff.displayName} • Total: ${qResult.questions.length}');
+          qaBuffer.writeln('Difficulty: ${qDiff.displayName} • Language: $qLanguage • Total: ${qResult.questions.length}');
           qaBuffer.writeln('');
           for (int qi = 0; qi < qResult.questions.length; qi++) {
             final q = qResult.questions[qi];
@@ -5063,21 +5243,35 @@ class AiToolOrchestrator {
             qaBuffer.writeln('');
           }
           final qaText = qaBuffer.toString().trim();
-          final qaVaultDir = await LocalPdfService.getLocalVaultDirectory();
-          final qaTxtFile = File('${qaVaultDir.path}${Platform.pathSeparator}${cleanBaseName}_Questions.txt');
-          await qaTxtFile.writeAsString(qaText, flush: true);
+          File qaOutFile;
+          String qaMime;
+          if (qExportFmt == 'pdf') {
+            final qaDoc = await LocalPdfIntelligenceService.exportTextToPdf(
+              title: '${cleanBaseName}_Questions',
+              subtitle: 'AI Question Generator • ${qDiff.displayName} • $qLanguage',
+              textContent: qaText,
+              keyTopics: [qDiff.displayName, qLanguage, '${qResult.questions.length} Questions'],
+            );
+            qaOutFile = File(qaDoc.storagePath ?? '');
+            qaMime = 'application/pdf';
+          } else {
+            final qaVaultDir = await LocalPdfService.getLocalVaultDirectory();
+            qaOutFile = File('${qaVaultDir.path}${Platform.pathSeparator}${cleanBaseName}_Questions.txt');
+            await qaOutFile.writeAsString(qaText, flush: true);
+            qaMime = 'text/plain';
+          }
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
             toolName: 'AI Question Generator',
-            outputFilePath: qaTxtFile.path,
-            outputFileName: qaTxtFile.path.split(RegExp(r'[/\\]')).last,
-            outputFileSize: qaTxtFile.lengthSync(),
+            outputFilePath: qaOutFile.path,
+            outputFileName: qaOutFile.path.split(RegExp(r'[/\\]')).last,
+            outputFileSize: qaOutFile.lengthSync(),
             originalFileSize: inputFile.lengthSync(),
-            outputMimeType: 'text/plain',
+            outputMimeType: qaMime,
             textContent: qaText,
             completionMessage:
-                'Generated ${qResult.questions.length} ${qDiff.displayName.toLowerCase()} question(s) & answer(s) from "$originalName".',
+                'Generated ${qResult.questions.length} ${qDiff.displayName.toLowerCase()} question(s) in $qLanguage from "$originalName".',
           );
 
         case 'pdf_sign':
@@ -5172,16 +5366,31 @@ class AiToolOrchestrator {
 
         case 'pdf_create_bookmarks':
           final rawBms = params['bookmarks'] as List?;
+          CustomBookmarkItem? parseBm(dynamic item) {
+            if (item is! Map) return null;
+            final title = item['title']?.toString().trim() ?? '';
+            final pageNum = (item['pageNumber'] as num?)?.toInt() ?? 1;
+            if (title.isEmpty) return null;
+            final rawChildren = item['children'] as List?;
+            final children = <CustomBookmarkItem>[];
+            if (rawChildren != null) {
+              for (final c in rawChildren) {
+                final parsed = parseBm(c);
+                if (parsed != null) children.add(parsed);
+              }
+            }
+            return CustomBookmarkItem(
+              title: title,
+              pageNumber: pageNum,
+              children: children,
+            );
+          }
+
           final bmList = <CustomBookmarkItem>[];
           if (rawBms != null) {
             for (final item in rawBms) {
-              if (item is Map) {
-                final title = item['title']?.toString().trim() ?? '';
-                final pageNum = (item['pageNumber'] as num?)?.toInt() ?? 1;
-                if (title.isNotEmpty) {
-                  bmList.add(CustomBookmarkItem(title: title, pageNumber: pageNum));
-                }
-              }
+              final parsed = parseBm(item);
+              if (parsed != null) bmList.add(parsed);
             }
           }
           if (bmList.isEmpty) {
@@ -5207,6 +5416,40 @@ class AiToolOrchestrator {
             originalFileSize: inputFile.lengthSync(),
             outputMimeType: 'application/pdf',
             completionMessage: 'Embedded ${bmList.length} bookmark(s) into "$originalName".',
+          );
+
+        case 'pdf_edit_metadata':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Edit PDF Metadata',
+              errorMessage: 'Metadata editing requires explicit user confirmation.',
+            );
+          }
+          onStageChange?.call('Updating PDF metadata fields');
+          final metaRes = await EditMetadataEngine.saveMetadata(
+            file: inputFile,
+            metadata: PdfMetadataModel(
+              title: params['title']?.toString() ?? '',
+              author: params['author']?.toString() ?? '',
+              subject: params['subject']?.toString() ?? '',
+              keywords: params['keywords']?.toString() ?? '',
+              creator: params['creator']?.toString() ?? '',
+              producer: params['producer']?.toString() ?? 'Vertex Docs',
+            ),
+          );
+          final metaOutPath = _requireOutputPath(metaRes.document.storagePath, 'Edit PDF Metadata');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'Edit PDF Metadata',
+            outputFilePath: metaOutPath,
+            outputFileName: metaOutPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: metaRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Updated PDF metadata (${metaRes.pageCount} page(s) preserved) for "$originalName".',
           );
 
         default:

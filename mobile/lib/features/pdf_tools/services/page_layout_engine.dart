@@ -18,6 +18,7 @@ enum NUpLayout {
   twoUp, // 2 pages per sheet (1x2 or 2x1)
   fourUp, // 4 pages per sheet (2x2)
   sixUp, // 6 pages per sheet (2x3 or 3x2)
+  eightUp, // 8 pages per sheet (4x2 or 2x4)
   nineUp, // 9 pages per sheet (3x3)
 }
 
@@ -61,6 +62,8 @@ class NUpPdfEngine {
     double margin = 24.0,
     double spacing = 12.0,
     bool drawBorders = false,
+    String pageOrder = 'ltr_ttb',
+    bool addPageNumbers = false,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
@@ -88,6 +91,10 @@ class NUpPdfEngine {
         break;
       case NUpLayout.sixUp:
         cols = 3;
+        rows = 2;
+        break;
+      case NUpLayout.eightUp:
+        cols = 4;
         rows = 2;
         break;
       case NUpLayout.nineUp:
@@ -164,8 +171,18 @@ class NUpPdfEngine {
         final srcPage = doc.pages[srcPageIdx];
         final template = srcPage.createTemplate();
 
-        final c = cellIdx % cols;
-        final r = cellIdx ~/ cols;
+        int c;
+        int r;
+        if (pageOrder == 'ttb_ltr') {
+          r = cellIdx % rows;
+          c = cellIdx ~/ rows;
+        } else if (pageOrder == 'rtl_ttb') {
+          c = (cols - 1) - (cellIdx % cols);
+          r = cellIdx ~/ cols;
+        } else {
+          c = cellIdx % cols;
+          r = cellIdx ~/ cols;
+        }
 
         final cellX = margin + c * (cellW + spacing);
         final cellY = margin + r * (cellH + spacing);
@@ -187,6 +204,22 @@ class NUpPdfEngine {
         }
 
         g.drawPdfTemplate(template, Offset(offsetX, offsetY), Size(drawW, drawH));
+      }
+      if (addPageNumbers) {
+        final pnFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 9);
+        final pnText = 'Page ${s + 1} of $totalSheets';
+        final pnSize = pnFont.measureString(pnText);
+        g.drawString(
+          pnText,
+          pnFont,
+          brush: sf.PdfSolidBrush(sf.PdfColor(80, 90, 100)),
+          bounds: Rect.fromLTWH(
+            (sheetW - pnSize.width) / 2,
+            sheetH - (margin * 0.7).clamp(10.0, 20.0),
+            pnSize.width + 4,
+            14,
+          ),
+        );
       }
     }
 

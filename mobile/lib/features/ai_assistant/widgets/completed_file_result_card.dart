@@ -710,6 +710,15 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
               final gName = gf['name']?.toString() ?? gf['fileName']?.toString() ?? 'Split.pdf';
               final gSize = (gf['size'] as num?)?.toInt() ?? (gf['sizeBytes'] as num?)?.toInt() ?? 0;
               final gRange = gf['pageRange']?.toString() ?? '';
+              final isImage = gf['isImage'] == true;
+              final gWidth = (gf['width'] as num?)?.toInt();
+              final gHeight = (gf['height'] as num?)?.toInt();
+              final gPage = (gf['pageNumber'] as num?)?.toInt();
+              final subtitleParts = <String>[
+                if (gWidth != null && gHeight != null && gWidth > 0) '${gWidth}×$gHeight',
+                if (gPage != null && gPage > 0) 'Page $gPage',
+                if (gSize > 0) _formatBytes(gSize),
+              ];
               return Container(
                 margin: const EdgeInsets.only(bottom: 6),
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -725,25 +734,59 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.picture_as_pdf_rounded, size: 16, color: Color(0xFFDC2626)),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            gName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        if (isImage && gPath.isNotEmpty && File(gPath).existsSync())
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: Image.file(
+                              File(gPath),
+                              width: 40,
+                              height: 40,
+                              fit: BoxFit.cover,
                             ),
+                          )
+                        else
+                          Icon(
+                            gPath.toLowerCase().endsWith('.zip')
+                                ? Icons.folder_zip_rounded
+                                : Icons.picture_as_pdf_rounded,
+                            size: 18,
+                            color: gPath.toLowerCase().endsWith('.zip')
+                                ? AiAgentTheme.primaryGreen
+                                : const Color(0xFFDC2626),
+                          ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                gName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                ),
+                              ),
+                              if (subtitleParts.isNotEmpty)
+                                Text(
+                                  subtitleParts.join(' • '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: isDark ? const Color(0xFF9EABA2) : const Color(0xFF64748B),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                         if (gRange.isNotEmpty)
                           Flexible(
                             flex: 0,
                             child: Padding(
-                              padding: const EdgeInsets.only(right: 6),
+                              padding: const EdgeInsets.only(left: 6),
                               child: Text(
                                 gRange,
                                 maxLines: 1,
@@ -754,14 +797,6 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                                   color: AiAgentTheme.primaryGreen,
                                 ),
                               ),
-                            ),
-                          ),
-                        if (gSize > 0)
-                          Text(
-                            _formatBytes(gSize),
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: isDark ? const Color(0xFF9EABA2) : const Color(0xFF64748B),
                             ),
                           ),
                       ],

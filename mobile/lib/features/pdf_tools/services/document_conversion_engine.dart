@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import 'package:xml/xml.dart' as xml;
 
+import '../../../core/utils/page_range_parser.dart';
 import '../../documents/models/document_model.dart';
 import 'local_pdf_service.dart';
 
@@ -1294,6 +1295,8 @@ class DocumentConversionEngine {
   static Future<LocalPdfResult> convertPagesToPdf({
     required File file,
     String? outputTitle,
+    String? pageRange,
+    String quality = 'high',
     Function(double progress, String step)? onProgress,
   }) async {
     if (!file.existsSync()) {
@@ -1361,7 +1364,26 @@ class DocumentConversionEngine {
 
     onProgress?.call(0.85, 'Validating output Pages PDF...');
     final testDoc = sf.PdfDocument(inputBytes: pdfBytes);
-    final totalPages = testDoc.pages.count;
+    int totalPages = testDoc.pages.count;
+
+    if (pageRange != null && pageRange.trim().isNotEmpty && totalPages > 1) {
+      final keepPages = PageRangeParser.parse(pageRange.trim(), totalPages).toList()..sort();
+      if (keepPages.isNotEmpty && keepPages.length < totalPages) {
+        final trimmedDoc = sf.PdfDocument();
+        trimmedDoc.pageSettings.margins.all = 0;
+        for (final pNum in keepPages) {
+          final srcPage = testDoc.pages[pNum - 1];
+          final sec = trimmedDoc.sections!.add();
+          sec.pageSettings.size = srcPage.size;
+          sec.pageSettings.margins.all = 0;
+          final outPage = sec.pages.add();
+          outPage.graphics.drawPdfTemplate(srcPage.createTemplate(), Offset.zero, srcPage.size);
+        }
+        pdfBytes = Uint8List.fromList(await trimmedDoc.save());
+        trimmedDoc.dispose();
+        totalPages = keepPages.length;
+      }
+    }
     testDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true

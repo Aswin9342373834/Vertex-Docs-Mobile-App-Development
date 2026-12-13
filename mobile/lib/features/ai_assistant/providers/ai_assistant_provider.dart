@@ -11,6 +11,7 @@ import '../models/assistant_usage_model.dart';
 import '../services/ai_api_service.dart';
 import '../services/ai_tool_orchestrator.dart';
 import '../services/speech_recognition_service.dart';
+import '../services/local_ai_conversation_service.dart';
 import '../../pdf_intelligence/services/local_ai_history_service.dart';
 
 enum AiProviderType {
@@ -87,6 +88,9 @@ class AiAssistantProvider extends ChangeNotifier {
     'pdf_sign',
     'pdf_bates_numbering',
     'pdf_create_bookmarks',
+    'pdf_edit_metadata',
+    'pdf_flatten',
+    'pages_to_pdf',
     'ai_question_generator',
     'pdf_summarize',
     'pdf_remove_pages',
@@ -495,20 +499,93 @@ class AiAssistantProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Loads all past conversations for the user
+  /// Persists the active conversation and all its messages locally per user
+  /// and refreshes the in-memory `_conversations` list.
+  Future<void> _persistCurrentConversation() async {
+    if (_messages.isEmpty) return;
+
+    final now = DateTime.now();
+    String title = _currentConversation?.title ?? '';
+    if (title.isEmpty || title == 'New Conversation') {
+      final firstUserMsg = _messages.where((m) => m.isUser).firstOrNull;
+      final raw = firstUserMsg?.content.trim() ??
+          _attachedDocumentTitle ??
+          'VertexAI Chat';
+      title = raw.length > 40 ? '${raw.substring(0, 37)}...' : raw;
+    }
+
+    final convId = _currentConversation?.id ??
+        'local_conv_${now.microsecondsSinceEpoch}';
+
+    final updatedConv = AiConversationModel(
+      id: convId,
+      title: title,
+      documentId: _currentConversation?.documentId ?? _attachedDocumentId,
+      documentTitle:
+          _currentConversation?.documentTitle ?? _attachedDocumentTitle,
+      documentFileName:
+          _currentConversation?.documentFileName ?? _attachedDocumentTitle,
+      messageCount: _messages.length,
+      createdAt: _currentConversation?.createdAt ?? now,
+      updatedAt: now,
+      messages: List<AiMessageModel>.from(_messages),
+    );
+
+    _currentConversation = updatedConv;
+    _conversations = [
+      updatedConv,
+      ..._conversations.where((c) => c.id != updatedConv.id),
+    ];
+    await LocalAiConversationService.saveConversation(updatedConv);
+  }
+
+  /// Loads all past conversations for the user (merges local + remote)
   Future<void> loadConversations() async {
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
 
+    final localConvs = await LocalAiConversationService.getConversations();
+    List<AiConversationModel> remoteConvs = [];
+    String? remoteError;
+
     try {
-      _conversations = await AiApiService.getConversations();
+      remoteConvs = await AiApiService.getConversations();
     } catch (e) {
-      _errorMessage = e.toString().replaceFirst('Exception: ', '');
-    } finally {
-      _isLoading = false;
-      notifyListeners();
+      remoteError = e.toString().replaceFirst('Exception: ', '');
     }
+
+    final merged = <String, AiConversationModel>{};
+    for (final c in localConvs) {
+      merged[c.id] = c;
+    }
+    for (final rc in remoteConvs) {
+      final existing = merged[rc.id];
+      if (existing == null) {
+        merged[rc.id] = rc;
+      } else {
+        merged[rc.id] = existing.copyWith(
+          title: rc.title.isNotEmpty ? rc.title : existing.title,
+          messageCount: rc.messageCount > existing.messageCount
+              ? rc.messageCount
+              : existing.messageCount,
+          updatedAt: rc.updatedAt.isAfter(existing.updatedAt)
+              ? rc.updatedAt
+              : existing.updatedAt,
+        );
+      }
+    }
+
+    final list = merged.values.toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    _conversations = list;
+
+    if (list.isEmpty && remoteError != null) {
+      _errorMessage = remoteError;
+    }
+
+    _isLoading = false;
+    notifyListeners();
   }
 
   /// Selects an existing conversation and loads its message history
@@ -522,7 +599,43 @@ class AiAssistantProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final conv = await AiApiService.getConversation(conversationId);
+      final localConv =
+          await LocalAiConversationService.getConversation(conversationId);
+      AiConversationModel? conv;
+
+      if (conversationId.startsWith('local_conv_')) {
+        conv = localConv;
+      } else {
+        try {
+          final remoteConv = await AiApiService.getConversation(conversationId);
+          if (localConv != null && localConv.messages.isNotEmpty) {
+            final mergedMsgs = remoteConv.messages.length >= localConv.messages.length
+                ? remoteConv.messages.map((rm) {
+                    final match = localConv.messages
+                        .where((lm) =>
+                            lm.id == rm.id ||
+                            (lm.sender == rm.sender && lm.content == rm.content))
+                        .firstOrNull;
+                    return match ?? rm;
+                  }).toList()
+                : localConv.messages;
+            conv = remoteConv.copyWith(messages: mergedMsgs);
+          } else {
+            conv = remoteConv;
+          }
+        } catch (e) {
+          if (localConv != null) {
+            conv = localConv;
+          } else {
+            rethrow;
+          }
+        }
+      }
+
+      if (conv == null) {
+        throw Exception('Conversation not found.');
+      }
+
       _currentConversation = conv;
       _messages = List.from(conv.messages);
 
@@ -538,6 +651,17 @@ class AiAssistantProvider extends ChangeNotifier {
           'mimeType': _inferMimeType(title),
         });
         _syncPrimaryAttachment();
+      } else {
+        for (int i = _messages.length - 1; i >= 0; i--) {
+          final af = _messages[i].attachedFiles;
+          if (af != null && af.isNotEmpty) {
+            for (final f in af) {
+              _attachedFiles.add(Map<String, dynamic>.from(f));
+            }
+            _syncPrimaryAttachment();
+            break;
+          }
+        }
       }
     } catch (e) {
       _errorMessage = e.toString().replaceFirst('Exception: ', '');
@@ -1156,6 +1280,39 @@ class AiAssistantProvider extends ChangeNotifier {
     if (!_isExploratoryQuestion(cleanText)) {
       final localToolIntent = AiToolOrchestrator.detectIntent(cleanText);
       if (localToolIntent != null &&
+          (localToolIntent.toolId == 'ai_document_history' ||
+              localToolIntent.toolId == 'pdf_forms')) {
+        final files = localToolIntent.toolId == 'pdf_forms'
+            ? await resolveAttachedFilesForExecution()
+            : const <File>[];
+        _pendingWorkspaceLaunch = {
+          'toolId': localToolIntent.toolId,
+          if (files.isNotEmpty) 'filePath': files.first.path,
+          if (files.isNotEmpty)
+            'fileName': files.first.path.split(RegExp(r'[/\\]')).last,
+        };
+        _messages.add(
+          AiMessageModel(
+            id: 'msg_${DateTime.now().millisecondsSinceEpoch}',
+            conversationId: _currentConversation?.id ?? '',
+            sender: 'ASSISTANT',
+            content: localToolIntent.toolId == 'pdf_forms'
+                ? 'Opening the interactive PDF Forms editor so you can fill, add, edit, and save form fields.'
+                : 'Opening AI Document History so you can view, search, preview, download, and share your processed documents.',
+            status: 'COMPLETED',
+            modelName: 'VertexAI',
+            navigationRoute: localToolIntent.toolId == 'pdf_forms'
+                ? '/pdf-tools/forms'
+                : '/ai/document-history',
+            createdAt: DateTime.now(),
+          ),
+        );
+        await _persistCurrentConversation();
+        _isSending = false;
+        notifyListeners();
+        return;
+      }
+      if (localToolIntent != null &&
           !AiToolOrchestrator.isCloudAiTool(localToolIntent.toolId)) {
         try {
           final files = await resolveAttachedFilesForExecution();
@@ -1165,6 +1322,7 @@ class AiAssistantProvider extends ChangeNotifier {
             convId: _currentConversation?.id,
           );
         } finally {
+          await _persistCurrentConversation();
           _isSending = false;
           notifyListeners();
         }
@@ -1342,6 +1500,7 @@ class AiAssistantProvider extends ChangeNotifier {
       _isAiOnline = false;
       _errorMessage = e.toString().replaceFirst('Exception: ', '');
     } finally {
+      await _persistCurrentConversation();
       _isSending = false;
       notifyListeners();
     }
@@ -1553,6 +1712,13 @@ class AiAssistantProvider extends ChangeNotifier {
               'status': 'COMPLETED',
             },
           );
+          if (execResult.toolId == 'pdf_reader' && execResult.outputFilePath != null) {
+            _pendingWorkspaceLaunch = {
+              'toolId': 'pdf_reader',
+              'filePath': execResult.outputFilePath,
+              'fileName': execResult.outputFileName,
+            };
+          }
           if (execResult.outputFilePath != null) {
             unawaited(
               LocalAiHistoryService.recordOperation(
@@ -1644,6 +1810,8 @@ class AiAssistantProvider extends ChangeNotifier {
           voiceSeconds: voiceSecondsCharged,
         );
       }
+    } finally {
+      await _persistCurrentConversation();
     }
   }
 
@@ -1939,7 +2107,7 @@ class AiAssistantProvider extends ChangeNotifier {
   }
 
   /// Records the result of a VertexAI workspace tool execution back into the chat timeline.
-  void recordWorkspaceToolResult({
+  Future<void> recordWorkspaceToolResult({
     required String messageId,
     required String toolId,
     required String toolName,
@@ -1983,6 +2151,7 @@ class AiAssistantProvider extends ChangeNotifier {
     } else {
       _messages.add(updated);
     }
+    await _persistCurrentConversation();
     notifyListeners();
   }
 
@@ -2482,7 +2651,27 @@ class AiAssistantProvider extends ChangeNotifier {
             },
           );
           // Context chaining:
+          if (execResult.toolId == 'pdf_reader' && execResult.outputFilePath != null) {
+            _pendingWorkspaceLaunch = {
+              'toolId': 'pdf_reader',
+              'filePath': execResult.outputFilePath,
+              'fileName': execResult.outputFileName,
+            };
+          }
           if (execResult.outputFilePath != null) {
+            unawaited(
+              LocalAiHistoryService.recordOperation(
+                toolId: execResult.toolId,
+                toolName: execResult.toolName,
+                originalFileName: originalName,
+                generatedFileName: execResult.outputFileName ??
+                    execResult.outputFilePath!.split(RegExp(r'[/\\]')).last,
+                outputFilePath: execResult.outputFilePath!,
+                fileSizeBytes: execResult.outputFileSize ?? 0,
+                textPreview: execResult.textContent ?? execResult.completionMessage,
+                storageTarget: 'Local Vault',
+              ),
+            );
             attachDocument(
               title: execResult.outputFileName ?? 'Converted Document',
               isLocal: true,
@@ -2566,7 +2755,14 @@ class AiAssistantProvider extends ChangeNotifier {
   /// Deletes a conversation
   Future<void> deleteConversation(String conversationId) async {
     try {
-      await AiApiService.deleteConversation(conversationId);
+      await LocalAiConversationService.deleteConversation(conversationId);
+      if (!conversationId.startsWith('local_conv_')) {
+        try {
+          await AiApiService.deleteConversation(conversationId);
+        } catch (_) {
+          // Local deletion still succeeds if offline or not synced remotely
+        }
+      }
       _conversations.removeWhere((c) => c.id == conversationId);
 
       if (_currentConversation?.id == conversationId) {
