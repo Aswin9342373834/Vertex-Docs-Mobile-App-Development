@@ -66,11 +66,13 @@ class AiAssistantProvider extends ChangeNotifier {
   static const Set<String> _interactiveToolIds = {
     'pdf_merge',
     'pdf_organize',
+    'pdf_rotate',
     'pdf_scan_to_pdf',
     'pdf_page_numbers',
     'pdf_watermark',
     'pdf_crop',
     'pdf_edit',
+    'pdf_forms',
     'pdf_split_by_size',
     'pdf_split_by_text',
     'pdf_split_in_half',
@@ -1280,30 +1282,20 @@ class AiAssistantProvider extends ChangeNotifier {
     if (!_isExploratoryQuestion(cleanText)) {
       final localToolIntent = AiToolOrchestrator.detectIntent(cleanText);
       if (localToolIntent != null &&
-          (localToolIntent.toolId == 'ai_document_history' ||
-              localToolIntent.toolId == 'pdf_forms')) {
-        final files = localToolIntent.toolId == 'pdf_forms'
-            ? await resolveAttachedFilesForExecution()
-            : const <File>[];
+          localToolIntent.toolId == 'ai_document_history') {
         _pendingWorkspaceLaunch = {
           'toolId': localToolIntent.toolId,
-          if (files.isNotEmpty) 'filePath': files.first.path,
-          if (files.isNotEmpty)
-            'fileName': files.first.path.split(RegExp(r'[/\\]')).last,
         };
         _messages.add(
           AiMessageModel(
             id: 'msg_${DateTime.now().millisecondsSinceEpoch}',
             conversationId: _currentConversation?.id ?? '',
             sender: 'ASSISTANT',
-            content: localToolIntent.toolId == 'pdf_forms'
-                ? 'Opening the interactive PDF Forms editor so you can fill, add, edit, and save form fields.'
-                : 'Opening AI Document History so you can view, search, preview, download, and share your processed documents.',
+            content:
+                'Opening AI Document History so you can view, search, preview, download, and share your processed documents.',
             status: 'COMPLETED',
             modelName: 'VertexAI',
-            navigationRoute: localToolIntent.toolId == 'pdf_forms'
-                ? '/pdf-tools/forms'
-                : '/ai/document-history',
+            navigationRoute: '/ai/document-history',
             createdAt: DateTime.now(),
           ),
         );
@@ -1735,6 +1727,7 @@ class AiAssistantProvider extends ChangeNotifier {
             );
           }
           const skipAutoAttach = {
+            'pdf_merge',
             'pdf_split',
             'pdf_compress',
             'pdf_split_by_size',
@@ -2120,7 +2113,7 @@ class AiAssistantProvider extends ChangeNotifier {
     String? completionMessage,
     String? errorMessage,
     String? textContent,
-  }) {
+  }) async {
     final idx = _messages.indexWhere((m) => m.id == messageId);
     final convId = _currentConversation?.id ?? '';
     final updated = AiMessageModel(

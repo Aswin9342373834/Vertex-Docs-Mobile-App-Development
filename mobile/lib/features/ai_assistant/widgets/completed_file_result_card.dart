@@ -4,12 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:open_filex/open_filex.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import '../../../core/services/download_service.dart';
 import '../../../core/theme/ai_agent_theme.dart';
 import '../../documents/models/document_model.dart';
 import '../../documents/providers/document_provider.dart';
@@ -1381,30 +1381,12 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
     }
     try {
       final fileName = source.path.split(RegExp(r'[\\/]')).last;
-      String outPath = source.path;
-      bool copied = false;
-      if (Platform.isAndroid) {
-        try {
-          final dl = Directory('/storage/emulated/0/Download');
-          if (await dl.exists()) {
-            final candidate = '${dl.path}${Platform.pathSeparator}$fileName';
-            if (candidate != source.path) {
-              await source.copy(candidate);
-            }
-            outPath = candidate;
-            copied = true;
-          }
-        } catch (_) {
-          // Android 11+ scoped storage may deny direct /Download writes; fall back below.
-        }
-      }
-      if (!copied) {
-        final targetDir = await getApplicationDocumentsDirectory();
-        final candidate = '${targetDir.path}${Platform.pathSeparator}$fileName';
-        if (candidate != source.path) {
-          await source.copy(candidate);
-        }
-        outPath = candidate;
+      final result = await DownloadService.saveToDownloads(
+        sourcePath: source.path,
+        preferredFileName: fileName,
+      );
+      if (!result.success) {
+        throw Exception(result.message ?? 'Unable to save to Downloads.');
       }
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1415,7 +1397,7 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Downloaded: $fileName',
+                    'Saved to Downloads: ${result.displayName ?? fileName}',
                     style: const TextStyle(fontSize: 12),
                   ),
                 ),
@@ -1426,7 +1408,6 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
           ),
         );
       }
-      await OpenFilex.open(outPath);
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

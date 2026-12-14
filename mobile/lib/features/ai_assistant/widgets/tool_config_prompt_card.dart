@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:printing/printing.dart';
@@ -106,13 +108,21 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
 
   // OCR PDF
   bool _ocrExtractImages = false;
-  String _ocrLanguage = 'Auto Detect';
+  String _ocrLanguage = 'English';
   String _ocrPageRangeMode = 'All Pages';
   final TextEditingController _ocrRangeCtrl = TextEditingController(text: '1-3');
-  String _ocrExportFormat = 'txt';
+  String _ocrExportFormat = 'pdf';
 
-  // Compare PDF
+  // Rotate PDF
+  String _rotateScope = 'All Pages';
+  final TextEditingController _rotateRangeCtrl = TextEditingController(text: '1');
+  int _rotateDegrees = 90;
+  int _rotatePreviewPage = 1;
+
+  // Compare PDF / Merge PDF
   final Map<String, int> _fileSizes = {};
+  final Map<String, String> _fileValidationErrors = {};
+  bool _isSubmitting = false;
 
   // Redact PDF
   final Set<String> _redactCategories = {'personal', 'email', 'id_numbers'};
@@ -136,6 +146,9 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
 
   // Organize PDF
   final List<Map<String, dynamic>> _organizePages = [];
+  final Set<String> _organizeSelectedIds = {};
+  final List<List<Map<String, dynamic>>> _organizeUndoStack = [];
+  String? _organizeNotice;
 
   // Scan to PDF
   final List<String> _scanImagePaths = [];
@@ -153,15 +166,18 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
 
   // Add Watermark
   final TextEditingController _wmTextCtrl = TextEditingController(text: 'CONFIDENTIAL');
-  final TextEditingController _wmRangeCtrl = TextEditingController();
+  final TextEditingController _wmRangeCtrl = TextEditingController(text: '1');
   String _wmRangeMode = 'All Pages';
   bool _wmIsImage = false;
   String? _wmImagePath;
+  String _wmFontFamily = 'helvetica';
   double _wmFontSize = 42.0;
-  double _wmOpacity = 0.30;
+  double _wmImageScale = 1.0;
+  double _wmOpacity = 0.40;
   double _wmRotation = -45.0;
-  String _wmPosition = 'diagonal';
-  int _wmColorValue = 0xFF9E9E9E;
+  String _wmPosition = 'center';
+  int _wmColorValue = 0xFF10B981;
+  int _wmPreviewPage = 1;
 
   // Crop PDF
   double _cropLeft = 20.0;
@@ -248,6 +264,16 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   String? _signImagePath;
   int _signPageNumber = 1;
   bool _signConfirmed = false;
+
+  // PDF Forms
+  String _formMode = 'fill'; // 'fill' or 'edit'
+  final List<PdfFormFieldModel> _existingFormFields = [];
+  final Map<String, dynamic> _existingFormValues = {};
+  final Set<String> _deletedFormFieldNames = {};
+  final List<Map<String, dynamic>> _customFormFields = [];
+  int? _selectedCustomFormIdx;
+  bool _flattenForm = false;
+  int _formPreviewPage = 1;
 
   // Bates Numbering
   final TextEditingController _batesPrefixCtrl = TextEditingController(text: 'CONFIDENTIAL-');
@@ -395,6 +421,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     _customMixOrderCtrl.dispose();
     _workflowNameCtrl.dispose();
     _ocrRangeCtrl.dispose();
+    _rotateRangeCtrl.dispose();
     _pnStartCtrl.dispose();
     _pnRangeCtrl.dispose();
     _wmTextCtrl.dispose();
@@ -432,10 +459,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         if (widget.toolId == 'pdf_remove_pages' ||
             widget.toolId == 'pdf_extract_pages' ||
             widget.toolId == 'pdf_organize' ||
+            widget.toolId == 'pdf_rotate' ||
             widget.toolId == 'pdf_page_numbers' ||
             widget.toolId == 'pdf_watermark' ||
             widget.toolId == 'pdf_crop' ||
             widget.toolId == 'pdf_edit' ||
+            widget.toolId == 'pdf_forms' ||
             widget.toolId == 'pdf_create_bookmarks') {
           _pdfBytes = bytes;
         }
@@ -480,21 +509,61 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         _metaSubjectCtrl.text = meta.subject;
         _metaKeywordsCtrl.text = meta.keywords;
         _metaCreatorCtrl.text = meta.creator;
+      } else if (widget.toolId == 'pdf_forms') {
+        final inspectRes = await LocalPdfService.inspectFormFields(File(widget.filePath));
+        _existingFormFields
+          ..clear()
+          ..addAll(inspectRes.fields);
+        _existingFormValues.clear();
+        for (final f in inspectRes.fields) {
+          _existingFormValues[f.name] = f.value;
+        }
       } else if (widget.toolId == 'pdf_alternate_mix' ||
           widget.toolId == 'pdf_compare' ||
           widget.toolId == 'pdf_merge') {
         for (final p in _orderedPaths) {
-          final f = File(p);
-          if (f.existsSync()) {
-            _fileSizes[p] = f.lengthSync();
-            final d = sf.PdfDocument(inputBytes: await f.readAsBytes());
-            _filePageCounts[p] = d.pages.count;
-            d.dispose();
-          }
+          await _validateSingleMergeOrMixFile(p);
         }
       }
     } catch (_) {}
     if (mounted) setState(() => _loadingInfo = false);
+  }
+
+  Future<void> _validateSingleMergeOrMixFile(String p) async {
+    _fileValidationErrors.remove(p);
+    final f = File(p);
+    final name = p.split(RegExp(r'[/\\]')).last;
+    if (!f.existsSync()) {
+      _fileValidationErrors[p] = 'File "$name" does not exist.';
+      return;
+    }
+    final size = f.lengthSync();
+    _fileSizes[p] = size;
+    if (size <= 0) {
+      _fileValidationErrors[p] = 'File "$name" is empty (0 bytes).';
+      return;
+    }
+    try {
+      final headerBytes = <int>[];
+      await for (final chunk in f.openRead(0, 1024)) {
+        headerBytes.addAll(chunk);
+        if (headerBytes.length >= 1024) break;
+      }
+      final headerStr = latin1.decode(headerBytes, allowInvalid: true);
+      if (!headerStr.contains('%PDF-')) {
+        _fileValidationErrors[p] = 'File "$name" is not a valid PDF.';
+        return;
+      }
+      sf.PdfDocument? d;
+      try {
+        d = sf.PdfDocument(inputBytes: await f.readAsBytes());
+        _filePageCounts[p] = d.pages.count;
+      } finally {
+        d?.dispose();
+      }
+    } catch (e) {
+      _fileValidationErrors[p] = 'File "$name" is corrupted or unreadable PDF.';
+    }
   }
 
   Future<void> _detectTextMatches() async {
@@ -529,7 +598,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   }
 
   bool get _canConfirm {
-    if (widget.isProcessing || _loadingInfo) return false;
+    if (widget.isProcessing || _loadingInfo || _isSubmitting) return false;
     switch (widget.toolId) {
       case 'pdf_split_by_size':
         final v = double.tryParse(_sizeController.text.trim());
@@ -553,10 +622,16 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             _fixContent ||
             _fixFormatting;
       case 'pdf_ocr':
-        if (_ocrPageRangeMode == 'Custom Range') {
+        if (_ocrPageRangeMode == 'Custom Range' || _ocrPageRangeMode == 'Selected Pages') {
           final maxP = _pageCount > 0 ? _pageCount : 9999;
           return PageRangeParser.parse(_ocrRangeCtrl.text.trim(), maxP)
               .isNotEmpty;
+        }
+        return true;
+      case 'pdf_rotate':
+        if (_rotateScope == 'Custom Page Range' || _rotateScope == 'Selected Pages') {
+          final maxP = _pageCount > 0 ? _pageCount : 9999;
+          return PageRangeParser.parse(_rotateRangeCtrl.text.trim(), maxP).isNotEmpty;
         }
         return true;
       case 'pdf_summarize':
@@ -577,7 +652,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         }
         return _orderedPaths.length >= 2;
       case 'pdf_merge':
-        return _orderedPaths.length >= 2;
+        return _orderedPaths.length >= 2 && _fileValidationErrors.isEmpty;
       case 'pdf_organize':
         return _organizePages.any((p) => p['isDeleted'] != true);
       case 'pdf_scan_to_pdf':
@@ -591,6 +666,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_watermark':
         if (_wmIsImage) return _wmImagePath != null && File(_wmImagePath!).existsSync();
         return _wmTextCtrl.text.trim().isNotEmpty;
+      case 'pdf_forms':
+        return _existingFormFields.isNotEmpty || _customFormFields.isNotEmpty;
       case 'pdf_edit':
         return false; // Launched via Open Interactive PDF Editor button
       case 'pdf_header_footer':
@@ -632,6 +709,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   }
 
   void _submit() {
+    if (_isSubmitting || widget.isProcessing) return;
+    setState(() => _isSubmitting = true);
     final params = <String, dynamic>{};
     switch (widget.toolId) {
       case 'pdf_split_by_size':
@@ -755,10 +834,16 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_ocr':
         params['language'] = _ocrLanguage;
         params['extractImages'] = _ocrExtractImages;
-        params['pageRange'] = _ocrPageRangeMode == 'Custom Range'
+        params['pageRange'] = (_ocrPageRangeMode == 'Custom Range' || _ocrPageRangeMode == 'Selected Pages')
             ? _ocrRangeCtrl.text.trim()
             : 'all';
         params['exportFormat'] = _ocrExportFormat;
+        break;
+      case 'pdf_rotate':
+        params['degrees'] = _rotateDegrees;
+        params['pageRange'] = (_rotateScope == 'Custom Page Range' || _rotateScope == 'Selected Pages')
+            ? _rotateRangeCtrl.text.trim()
+            : 'all';
         break;
       case 'pdf_summarize':
         params['mode'] = _summaryMode.name;
@@ -806,16 +891,24 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           params['pages'] = PageRangeParser.parse(_pnRangeCtrl.text.trim(), _pageCount);
         }
         break;
+      case 'pdf_forms':
+        params['existingFieldValues'] = Map<String, dynamic>.from(_existingFormValues);
+        params['customFields'] = _customFormFields.map((e) => Map<String, dynamic>.from(e)).toList();
+        params['deletedFieldNames'] = _deletedFormFieldNames.toList();
+        params['flatten'] = _flattenForm;
+        break;
       case 'pdf_watermark':
         params['isImage'] = _wmIsImage;
         params['imagePath'] = _wmImagePath;
         params['text'] = _wmTextCtrl.text.trim();
+        params['fontFamily'] = _wmFontFamily;
         params['fontSize'] = _wmFontSize;
+        params['scale'] = _wmImageScale;
         params['opacity'] = _wmOpacity;
         params['rotation'] = _wmRotation;
         params['position'] = _wmPosition;
         params['colorValue'] = _wmColorValue;
-        if (_wmRangeMode == 'Custom Range' && _pageCount > 0) {
+        if ((_wmRangeMode == 'Custom Range' || _wmRangeMode == 'Selected Pages') && _pageCount > 0) {
           params['pages'] = PageRangeParser.parse(_wmRangeCtrl.text.trim(), _pageCount);
         }
         break;
@@ -978,6 +1071,10 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return 'Merge ${_orderedPaths.length} PDFs';
       case 'pdf_organize':
         return 'Apply Changes';
+      case 'pdf_forms':
+        return 'Save Form';
+      case 'pdf_rotate':
+        return 'Rotate PDF';
       case 'pdf_scan_to_pdf':
         return 'Generate PDF (${_scanImagePaths.length})';
       case 'pdf_page_numbers':
@@ -1114,6 +1211,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return _buildMergePdfBody(isDark);
       case 'pdf_organize':
         return _buildOrganizePdfBody(isDark);
+      case 'pdf_rotate':
+        return _buildRotatePdfBody(isDark);
       case 'pdf_scan_to_pdf':
         return _buildScanToPdfBody(isDark);
       case 'pdf_page_numbers':
@@ -1122,6 +1221,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return _buildWatermarkBody(isDark);
       case 'pdf_crop':
         return _buildCropPdfBody(isDark);
+      case 'pdf_forms':
+        return _buildPdfFormsBody(isDark);
       case 'pdf_edit':
         return _buildEditPdfBody(isDark);
       case 'pdf_split_by_size':
@@ -3469,39 +3570,52 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           initialValue: _ocrLanguage,
           isExpanded: true,
           isDense: true,
-          decoration: const InputDecoration(labelText: 'Document language', isDense: true),
+          decoration: const InputDecoration(labelText: 'OCR Language', isDense: true),
           items: const [
             'Auto Detect',
             'English',
-            'Hindi',
             'Tamil',
-            'Spanish',
+            'Hindi',
+            'Telugu',
+            'Malayalam',
+            'Kannada',
             'French',
-            'German',
-            'Chinese',
-            'Japanese',
-            'Korean',
-          ].map((l) => DropdownMenuItem(value: l, child: Text(l, overflow: TextOverflow.ellipsis))).toList(),
+          ].map((l) {
+            final isDigitalOnly = l == 'Tamil' || l == 'Telugu' || l == 'Malayalam' || l == 'Kannada';
+            return DropdownMenuItem(
+              value: l,
+              child: Text(
+                isDigitalOnly ? '$l (Digital Text Only)' : l,
+                overflow: TextOverflow.ellipsis,
+              ),
+            );
+          }).toList(),
           onChanged: (v) {
             if (v != null) setState(() => _ocrLanguage = v);
           },
         ),
-        if (_ocrLanguage == 'Tamil')
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
+        if (_ocrLanguage == 'Tamil' ||
+            _ocrLanguage == 'Telugu' ||
+            _ocrLanguage == 'Malayalam' ||
+            _ocrLanguage == 'Kannada')
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
             child: Text(
-              'Note: Digital Tamil text is extracted natively; scanned Tamil pages are not supported by the on-device ML Kit OCR engine.',
-              style: TextStyle(fontSize: 11, color: Colors.orange),
+              'Note: On-device ML Kit has no scanned OCR model for $_ocrLanguage. Digital $_ocrLanguage Unicode text is preserved/extracted, while scanned pages require English/Hindi/French.',
+              style: const TextStyle(fontSize: 11, color: Colors.orange),
             ),
           ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 6,
           runSpacing: 4,
-          children: ['All Pages', 'Custom Range'].map((mode) {
+          children: ['All Pages', 'Selected Pages', 'Custom Range'].map((mode) {
             final sel = _ocrPageRangeMode == mode;
+            final labelText = mode == 'All Pages' && _pageCount > 0
+                ? 'All Pages ($_pageCount)'
+                : mode;
             return ChoiceChip(
-              label: Text(mode, style: const TextStyle(fontSize: 11)),
+              label: Text(labelText, style: const TextStyle(fontSize: 11)),
               selected: sel,
               selectedColor: AiAgentTheme.primaryGreen,
               labelStyle: TextStyle(color: sel ? Colors.white : null),
@@ -3509,7 +3623,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             );
           }).toList(),
         ),
-        if (_ocrPageRangeMode == 'Custom Range') ...[
+        if (_ocrPageRangeMode == 'Custom Range' || _ocrPageRangeMode == 'Selected Pages') ...[
           const SizedBox(height: 8),
           TextField(
             controller: _ocrRangeCtrl,
@@ -3544,163 +3658,577 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     );
   }
 
+  Future<void> _replaceMergeFileAt(int index) async {
+    try {
+      final res = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+      );
+      if (res.isEmpty || res.first.path == null) return;
+      final newPath = res.first.path!;
+      if (!_orderedPaths.contains(newPath)) {
+        _orderedPaths[index] = newPath;
+      } else {
+        _orderedPaths.removeAt(index);
+      }
+      await _validateSingleMergeOrMixFile(newPath);
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  Future<void> _addMoreMergeFiles() async {
+    try {
+      final res = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+      );
+      if (res.isEmpty) return;
+      for (final f in res) {
+        final p = f.path;
+        if (p != null && !_orderedPaths.contains(p)) {
+          _orderedPaths.add(p);
+          await _validateSingleMergeOrMixFile(p);
+        }
+      }
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
   Widget _buildMergePdfBody(bool isDark) {
+    final totalBytes = _orderedPaths.fold<int>(
+      0,
+      (sum, p) => sum + (_fileSizes[p] ?? (File(p).existsSync() ? File(p).lengthSync() : 0)),
+    );
+    final invalidCount = _orderedPaths.where((p) => _fileValidationErrors.containsKey(p)).length;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Reorder or remove PDFs below (${_orderedPaths.length} selected):',
-          style: TextStyle(fontSize: 12, color: isDark ? Colors.white70 : const Color(0xFF475569)),
-        ),
-        const SizedBox(height: 8),
-        for (int i = 0; i < _orderedPaths.length; i++)
-          Builder(builder: (_) {
-            final path = _orderedPaths[i];
-            final name = path.split(RegExp(r'[/\\]')).last;
-            final size = _fileSizes[path] ?? (File(path).existsSync() ? File(path).lengthSync() : 0);
-            final pages = _filePageCounts[path];
-            return Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF14231A) : Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.3)),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${_orderedPaths.length} file(s) • Total ${FileUtils.formatBytes(totalBytes)}',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : const Color(0xFF1E293B),
+                ),
               ),
-              child: Row(
-                children: [
-                  Text('${i + 1}.', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: AiAgentTheme.primaryGreen)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+            ),
+            TextButton.icon(
+              onPressed: widget.isProcessing ? null : _addMoreMergeFiles,
+              icon: const Icon(Icons.add_circle_outline_rounded, size: 15),
+              label: const Text('Add PDFs', style: TextStyle(fontSize: 11.5)),
+              style: TextButton.styleFrom(
+                foregroundColor: AiAgentTheme.primaryGreen,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ],
+        ),
+        if (invalidCount > 0) ...[
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.5)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.error_outline_rounded, size: 16, color: Colors.redAccent),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '$invalidCount invalid file(s) detected. Remove or replace them before merging.',
+                    style: const TextStyle(fontSize: 11.5, color: Colors.redAccent, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 280),
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: _orderedPaths.length,
+            itemBuilder: (_, i) {
+              final path = _orderedPaths[i];
+              final name = path.split(RegExp(r'[/\\]')).last;
+              final size = _fileSizes[path] ?? (File(path).existsSync() ? File(path).lengthSync() : 0);
+              final pages = _filePageCounts[path];
+              final err = _fileValidationErrors[path];
+              final isInvalid = err != null;
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: isInvalid
+                      ? Colors.red.withValues(alpha: 0.06)
+                      : (isDark ? const Color(0xFF14231A) : Colors.white),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isInvalid
+                        ? Colors.redAccent
+                        : AiAgentTheme.primaryGreen.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                         Text(
-                          '${FileUtils.formatBytes(size)}${pages != null ? " • $pages pages" : ""}',
-                          style: TextStyle(fontSize: 10.5, color: isDark ? Colors.white54 : Colors.black54),
+                          '${i + 1}.',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                            color: isInvalid ? Colors.redAccent : AiAgentTheme.primaryGreen,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                              Text(
+                                '${FileUtils.formatBytes(size)}${pages != null ? " • $pages pages" : ""}',
+                                style: TextStyle(fontSize: 10.5, color: isDark ? Colors.white54 : Colors.black54),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!isInvalid) ...[
+                          IconButton(
+                            icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                            onPressed: i > 0 ? () => setState(() {
+                              final item = _orderedPaths.removeAt(i);
+                              _orderedPaths.insert(i - 1, item);
+                            }) : null,
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                            onPressed: i < _orderedPaths.length - 1 ? () => setState(() {
+                              final item = _orderedPaths.removeAt(i);
+                              _orderedPaths.insert(i + 1, item);
+                            }) : null,
+                          ),
+                        ] else ...[
+                          TextButton(
+                            onPressed: () => _replaceMergeFileAt(i),
+                            style: TextButton.styleFrom(
+                              foregroundColor: AiAgentTheme.primaryGreen,
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('Replace', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                          ),
+                        ],
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 16, color: Colors.redAccent),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                          onPressed: () => setState(() {
+                            _orderedPaths.removeAt(i);
+                            _fileValidationErrors.remove(path);
+                          }),
                         ),
                       ],
                     ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.arrow_upward_rounded, size: 16),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                    onPressed: i > 0 ? () => setState(() {
-                      final item = _orderedPaths.removeAt(i);
-                      _orderedPaths.insert(i - 1, item);
-                    }) : null,
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.arrow_downward_rounded, size: 16),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                    onPressed: i < _orderedPaths.length - 1 ? () => setState(() {
-                      final item = _orderedPaths.removeAt(i);
-                      _orderedPaths.insert(i + 1, item);
-                    }) : null,
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 16, color: Colors.redAccent),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                    onPressed: _orderedPaths.length > 2 ? () => setState(() => _orderedPaths.removeAt(i)) : null,
-                  ),
-                ],
-              ),
-            );
-          }),
+                    if (isInvalid)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          err,
+                          style: const TextStyle(fontSize: 10.5, color: Colors.redAccent),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
       ],
     );
   }
 
-  Widget _buildOrganizePdfBody(bool isDark) {
-    final activeCount = _organizePages.where((p) => p['isDeleted'] != true).length;
+  void _pushOrganizeUndo() {
+    _organizeUndoStack.add(
+      _organizePages.map((e) => Map<String, dynamic>.from(e)).toList(),
+    );
+    if (_organizeUndoStack.length > 25) {
+      _organizeUndoStack.removeAt(0);
+    }
+  }
+
+  void _undoOrganize() {
+    if (_organizeUndoStack.isEmpty) return;
+    setState(() {
+      _organizePages
+        ..clear()
+        ..addAll(_organizeUndoStack.removeLast());
+      _organizeSelectedIds.clear();
+      _organizeNotice = null;
+    });
+  }
+
+  void _deleteOrganizePages(Set<String> idsToDelete) {
+    final active = _organizePages.where((p) => p['isDeleted'] != true).toList();
+    final remainingAfterDelete = active.where((p) => !idsToDelete.contains(p['id'])).length;
+    if (remainingAfterDelete <= 0) {
+      setState(() {
+        _organizeNotice = 'Cannot delete all pages. At least 1 page must remain.';
+      });
+      return;
+    }
+    _pushOrganizeUndo();
+    setState(() {
+      for (final p in _organizePages) {
+        if (idsToDelete.contains(p['id'])) {
+          p['isDeleted'] = true;
+        }
+      }
+      _organizeSelectedIds.removeAll(idsToDelete);
+      _organizeNotice = null;
+    });
+  }
+
+  Widget _buildRotatePdfBody(bool isDark) {
+    final quarterTurns = ((_rotateDegrees % 360 + 360) % 360) ~/ 90;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '${widget.fileName} • $activeCount/${_organizePages.length} active pages',
+          '${widget.fileName} • ${FileUtils.formatBytes(widget.originalSizeBytes)}${_pageCount > 0 ? " • $_pageCount Pages" : ""}',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : const Color(0xFF334155)),
         ),
         const SizedBox(height: 8),
-        SizedBox(
-          height: 185,
-          child: ReorderableListView.builder(
-            scrollDirection: Axis.horizontal,
-            itemCount: _organizePages.length,
-            onReorder: (oldIndex, newIndex) {
-              setState(() {
-                if (newIndex > oldIndex) newIndex -= 1;
-                final item = _organizePages.removeAt(oldIndex);
-                _organizePages.insert(newIndex, item);
-              });
-            },
-            itemBuilder: (_, idx) {
-              final item = _organizePages[idx];
-              final origIdx = (item['originalPageIndex'] as num).toInt();
-              final rot = (item['rotation'] as num?)?.toInt() ?? 0;
-              final deleted = item['isDeleted'] == true;
-              return Container(
-                key: ValueKey(item['id']),
-                width: 112,
-                margin: const EdgeInsets.only(right: 8),
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: deleted
-                      ? Colors.red.withValues(alpha: 0.08)
-                      : (isDark ? const Color(0xFF14231A) : Colors.white),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: deleted ? Colors.redAccent : AiAgentTheme.primaryGreen.withValues(alpha: 0.45),
+        DropdownButtonFormField<String>(
+          initialValue: _rotateScope,
+          isExpanded: true,
+          isDense: true,
+          decoration: const InputDecoration(labelText: 'Select Pages', isDense: true),
+          items: [
+            DropdownMenuItem(value: 'All Pages', child: Text('All Pages (${_pageCount > 0 ? _pageCount : "All"})')),
+            const DropdownMenuItem(value: 'Selected Pages', child: Text('Selected Pages')),
+            const DropdownMenuItem(value: 'Custom Page Range', child: Text('Custom Page Range')),
+          ],
+          onChanged: (v) {
+            if (v != null) setState(() => _rotateScope = v);
+          },
+        ),
+        if (_rotateScope == 'Selected Pages' || _rotateScope == 'Custom Page Range') ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _rotateRangeCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Page range (e.g. 1-3, 5)',
+              isDense: true,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+        ],
+        const SizedBox(height: 8),
+        DropdownButtonFormField<int>(
+          initialValue: _rotateDegrees,
+          isExpanded: true,
+          isDense: true,
+          decoration: const InputDecoration(labelText: 'Rotate Angle', isDense: true),
+          items: const [
+            DropdownMenuItem(value: 90, child: Text('90° Clockwise')),
+            DropdownMenuItem(value: -90, child: Text('90° Counterclockwise')),
+            DropdownMenuItem(value: 180, child: Text('180°')),
+            DropdownMenuItem(value: 270, child: Text('270° Clockwise')),
+          ],
+          onChanged: (v) {
+            if (v != null) setState(() => _rotateDegrees = v);
+          },
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF14231A) : Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.3)),
+          ),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Container(
+                          height: 120,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: isDark ? Colors.black26 : const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: FutureBuilder<Uint8List?>(
+                            future: _getPreviewFuture(_rotatePreviewPage - 1),
+                            builder: (_, snap) {
+                              if (snap.hasData && snap.data != null) {
+                                return Image.memory(snap.data!, fit: BoxFit.contain);
+                              }
+                              return const Icon(Icons.picture_as_pdf_rounded, size: 32, color: AiAgentTheme.primaryGreen);
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text('Original (Page $_rotatePreviewPage)', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                      ],
+                    ),
                   ),
-                ),
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => _showPageZoomPreview(origIdx),
-                        child: Opacity(
-                          opacity: deleted ? 0.35 : 1.0,
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 6),
+                    child: Icon(Icons.arrow_forward_rounded, size: 18, color: AiAgentTheme.primaryGreen),
+                  ),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Container(
+                          height: 120,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: isDark ? Colors.black26 : const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
                           child: RotatedBox(
-                            quarterTurns: (rot ~/ 90) % 4,
+                            quarterTurns: quarterTurns,
                             child: FutureBuilder<Uint8List?>(
-                              future: _getThumbFuture(origIdx),
+                              future: _getPreviewFuture(_rotatePreviewPage - 1),
                               builder: (_, snap) {
                                 if (snap.hasData && snap.data != null) {
                                   return Image.memory(snap.data!, fit: BoxFit.contain);
                                 }
-                                return const Center(child: Icon(Icons.picture_as_pdf_rounded, size: 28, color: AiAgentTheme.primaryGreen));
+                                return const Icon(Icons.picture_as_pdf_rounded, size: 32, color: AiAgentTheme.primaryGreen);
                               },
                             ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text('Rotated (Page $_rotatePreviewPage)', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AiAgentTheme.primaryGreen)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (_pageCount > 1)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                      onPressed: _rotatePreviewPage > 1
+                          ? () => setState(() => _rotatePreviewPage--)
+                          : null,
+                    ),
+                    Text('$_rotatePreviewPage / $_pageCount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                    IconButton(
+                      icon: const Icon(Icons.chevron_right_rounded, size: 20),
+                      onPressed: _rotatePreviewPage < _pageCount
+                          ? () => setState(() => _rotatePreviewPage++)
+                          : null,
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOrganizePdfBody(bool isDark) {
+    final activePages = _organizePages.where((p) => p['isDeleted'] != true).toList();
+    final totalOriginal = _organizePages.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${widget.fileName} • ${activePages.length} of $totalOriginal page(s) remaining',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : const Color(0xFF334155)),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            if (_organizeSelectedIds.isNotEmpty)
+              ElevatedButton.icon(
+                onPressed: () => _deleteOrganizePages(Set<String>.from(_organizeSelectedIds)),
+                icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                label: Text('Delete Selected (${_organizeSelectedIds.length})', style: const TextStyle(fontSize: 11)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.redAccent,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            OutlinedButton.icon(
+              onPressed: _organizeUndoStack.isNotEmpty ? _undoOrganize : null,
+              icon: const Icon(Icons.undo_rounded, size: 14),
+              label: const Text('Undo', style: TextStyle(fontSize: 11)),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AiAgentTheme.primaryGreen,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ],
+        ),
+        if (_organizeNotice != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            _organizeNotice!,
+            style: const TextStyle(fontSize: 11, color: Colors.redAccent, fontWeight: FontWeight.w600),
+          ),
+        ],
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 195,
+          child: ReorderableListView.builder(
+            scrollDirection: Axis.horizontal,
+            itemCount: activePages.length,
+            onReorder: (oldIndex, newIndex) {
+              _pushOrganizeUndo();
+              setState(() {
+                if (newIndex > oldIndex) newIndex -= 1;
+                final movedItem = activePages[oldIndex];
+                final targetItem = activePages[newIndex];
+                final rawOld = _organizePages.indexOf(movedItem);
+                final rawNew = _organizePages.indexOf(targetItem);
+                if (rawOld != -1 && rawNew != -1) {
+                  final removed = _organizePages.removeAt(rawOld);
+                  _organizePages.insert(rawNew, removed);
+                }
+                _organizeNotice = null;
+              });
+            },
+            itemBuilder: (_, idx) {
+              final item = activePages[idx];
+              final id = item['id'].toString();
+              final origIdx = (item['originalPageIndex'] as num).toInt();
+              final rot = (item['rotation'] as num?)?.toInt() ?? 0;
+              final isSelected = _organizeSelectedIds.contains(id);
+              return Container(
+                key: ValueKey(id),
+                width: 116,
+                margin: const EdgeInsets.only(right: 8),
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? AiAgentTheme.primaryGreen.withValues(alpha: 0.12)
+                      : (isDark ? const Color(0xFF14231A) : Colors.white),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    width: isSelected ? 2 : 1,
+                    color: isSelected
+                        ? AiAgentTheme.primaryGreen
+                        : AiAgentTheme.primaryGreen.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        InkWell(
+                          onTap: () {
+                            setState(() {
+                              if (isSelected) {
+                                _organizeSelectedIds.remove(id);
+                              } else {
+                                _organizeSelectedIds.add(id);
+                              }
+                              _organizeNotice = null;
+                            });
+                          },
+                          child: Icon(
+                            isSelected ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                            size: 16,
+                            color: AiAgentTheme.primaryGreen,
+                          ),
+                        ),
+                        Text(
+                          '#${idx + 1}',
+                          style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AiAgentTheme.primaryGreen),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          setState(() {
+                            if (isSelected) {
+                              _organizeSelectedIds.remove(id);
+                            } else {
+                              _organizeSelectedIds.add(id);
+                            }
+                            _organizeNotice = null;
+                          });
+                        },
+                        onDoubleTap: () => _showPageZoomPreview(origIdx),
+                        child: RotatedBox(
+                          quarterTurns: (rot ~/ 90) % 4,
+                          child: FutureBuilder<Uint8List?>(
+                            future: _getThumbFuture(origIdx),
+                            builder: (_, snap) {
+                              if (snap.hasData && snap.data != null) {
+                                return Image.memory(snap.data!, fit: BoxFit.contain);
+                              }
+                              return const Center(child: Icon(Icons.picture_as_pdf_rounded, size: 28, color: AiAgentTheme.primaryGreen));
+                            },
                           ),
                         ),
                       ),
                     ),
                     const SizedBox(height: 4),
-                    Text('Page ${origIdx + 1}', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700)),
+                    Text('Orig p.${origIdx + 1}', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
                         InkWell(
-                          onTap: () => setState(() => item['rotation'] = (rot + 90) % 360),
+                          onTap: () {
+                            _pushOrganizeUndo();
+                            setState(() {
+                              item['rotation'] = (rot + 90) % 360;
+                              _organizeNotice = null;
+                            });
+                          },
                           child: const Padding(
                             padding: EdgeInsets.all(4),
                             child: Icon(Icons.rotate_right_rounded, size: 16, color: AiAgentTheme.primaryGreen),
                           ),
                         ),
                         InkWell(
-                          onTap: () => setState(() => item['isDeleted'] = !deleted),
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: Icon(
-                              deleted ? Icons.restore_from_trash_rounded : Icons.delete_outline_rounded,
-                              size: 16,
-                              color: deleted ? AiAgentTheme.primaryGreen : Colors.redAccent,
-                            ),
+                          onTap: () => _deleteOrganizePages({id}),
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
                           ),
                         ),
                       ],
@@ -3713,7 +4241,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         ),
         const SizedBox(height: 4),
         Text(
-          'Long-press and drag pages to reorder, tap rotate or delete.',
+          'Tap to select pages, drag to reorder, rotate or delete.',
           style: TextStyle(fontSize: 10.5, color: isDark ? Colors.white54 : Colors.black54),
         ),
       ],
@@ -4014,47 +4542,697 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     );
   }
 
-  Widget _buildWatermarkBody(bool isDark) {
+  Alignment _wmPreviewAlignment() {
+    switch (_wmPosition) {
+      case 'topLeft':
+        return Alignment.topLeft;
+      case 'topCenter':
+        return Alignment.topCenter;
+      case 'topRight':
+        return Alignment.topRight;
+      case 'middleLeft':
+        return Alignment.centerLeft;
+      case 'middleRight':
+        return Alignment.centerRight;
+      case 'bottomLeft':
+        return Alignment.bottomLeft;
+      case 'bottomCenter':
+        return Alignment.bottomCenter;
+      case 'bottomRight':
+        return Alignment.bottomRight;
+      default:
+        return Alignment.center;
+    }
+  }
+
+  void _addCustomFormField(String type) {
+    final idx = _customFormFields.length + 1;
+    final defaultOpts = (type == 'dropdown' || type == 'radio')
+        ? ['Option 1', 'Option 2', 'Option 3']
+        : null;
+    setState(() {
+      _customFormFields.add({
+        'type': type,
+        'name': '${type}_$idx',
+        'page': _formPreviewPage,
+        'nx': 0.12,
+        'ny': (0.14 + (_customFormFields.length % 6) * 0.11).clamp(0.1, 0.8),
+        'nw': type == 'checkbox' ? 0.08 : 0.42,
+        'nh': type == 'multiline_text' ? 0.10 : (type == 'signature' ? 0.09 : 0.055),
+        'defaultValue': type == 'date' ? DateTime.now().toIso8601String().split('T').first : '',
+        'placeholder': type == 'checkbox' ? 'I agree' : 'Enter $type',
+        'required': false,
+        'readOnly': false,
+        'multiline': type == 'multiline_text',
+        'fontFamily': 'helvetica',
+        'fontSize': 11.0,
+        'textColor': 0xFF0F172A,
+        'backgroundColor': 0xFFF8FCF9,
+        'borderColor': 0xFF006B3F,
+        if (defaultOpts != null) 'options': defaultOpts,
+        'checked': false,
+        'signatureConfirmed': false,
+      });
+      _selectedCustomFormIdx = _customFormFields.length - 1;
+    });
+  }
+
+  Widget _buildPdfFormsBody(bool isDark) {
+    final activeExisting = _existingFormFields
+        .where((f) => !_deletedFormFieldNames.contains(f.name))
+        .toList();
+    final pageFields = <int>[
+      for (int i = 0; i < _customFormFields.length; i++)
+        if ((_customFormFields[i]['page'] as int?) == _formPreviewPage) i,
+    ];
+
+    const formTypes = [
+      ('text_field', 'Text'),
+      ('multiline_text', 'Multiline'),
+      ('checkbox', 'Checkbox'),
+      ('radio', 'Radio'),
+      ('dropdown', 'Dropdown'),
+      ('date', 'Date'),
+      ('signature', 'Signature'),
+    ];
+
+    const paletteColors = [
+      0xFF0F172A,
+      0xFF006B3F,
+      0xFF1D4ED8,
+      0xFFDC2626,
+      0xFFF8FCF9,
+      0xFFFFFFFF,
+    ];
+
+    final selField = (_selectedCustomFormIdx != null &&
+            _selectedCustomFormIdx! >= 0 &&
+            _selectedCustomFormIdx! < _customFormFields.length)
+        ? _customFormFields[_selectedCustomFormIdx!]
+        : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_pdfBytes != null && _pageCount > 0)
-          SizedBox(
-            height: 120,
-            child: Center(
-              child: FutureBuilder<Uint8List?>(
-                future: _getPreviewFuture(0),
-                builder: (_, snap) {
-                  if (snap.hasData && snap.data != null) {
-                    return Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Image.memory(snap.data!, fit: BoxFit.contain),
-                        Opacity(
-                          opacity: _wmOpacity.clamp(0.1, 1.0),
-                          child: Transform.rotate(
-                            angle: _wmRotation * 3.14159 / 180.0,
-                            child: _wmIsImage && _wmImagePath != null
-                                ? Image.file(File(_wmImagePath!), width: 64, height: 64, fit: BoxFit.contain)
-                                : Text(
-                                    _wmTextCtrl.text.trim().isEmpty ? 'WATERMARK' : _wmTextCtrl.text.trim(),
-                                    style: TextStyle(
-                                      fontSize: (_wmFontSize * 0.4).clamp(10, 24),
-                                      fontWeight: FontWeight.w800,
-                                      color: Color(_wmColorValue),
+        Text(
+          '${widget.fileName} • $_pageCount Page(s) • ${activeExisting.length} existing, ${_customFormFields.length} added',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : const Color(0xFF334155)),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          children: [
+            ChoiceChip(
+              label: const Text('Fill Form', style: TextStyle(fontSize: 11)),
+              selected: _formMode == 'fill',
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: _formMode == 'fill' ? Colors.white : null),
+              onSelected: (_) => setState(() => _formMode = 'fill'),
+            ),
+            ChoiceChip(
+              label: const Text('Edit Mode', style: TextStyle(fontSize: 11)),
+              selected: _formMode == 'edit',
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: _formMode == 'edit' ? Colors.white : null),
+              onSelected: (_) => setState(() => _formMode = 'edit'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        const Text('Add Form Field:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 5,
+          runSpacing: 4,
+          children: formTypes.map((ft) {
+            return ActionChip(
+              avatar: const Icon(Icons.add_rounded, size: 14, color: AiAgentTheme.primaryGreen),
+              label: Text(ft.$2, style: const TextStyle(fontSize: 10.5)),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onPressed: () => _addCustomFormField(ft.$1),
+            );
+          }).toList(),
+        ),
+        if (_pdfBytes != null && _pageCount > 0) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF14231A) : Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.3)),
+            ),
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 170,
+                  width: double.infinity,
+                  child: LayoutBuilder(
+                    builder: (_, box) {
+                      return Stack(
+                        children: [
+                          Positioned.fill(
+                            child: FutureBuilder<Uint8List?>(
+                              future: _getPreviewFuture(_formPreviewPage - 1),
+                              builder: (_, snap) {
+                                if (snap.hasData && snap.data != null) {
+                                  return Image.memory(snap.data!, fit: BoxFit.contain);
+                                }
+                                return const Center(child: Icon(Icons.dynamic_form_rounded, size: 36, color: AiAgentTheme.primaryGreen));
+                              },
+                            ),
+                          ),
+                          for (final idx in pageFields)
+                            Builder(builder: (_) {
+                              final f = _customFormFields[idx];
+                              final nx = (f['nx'] as num).toDouble();
+                              final ny = (f['ny'] as num).toDouble();
+                              final nw = (f['nw'] as num).toDouble();
+                              final nh = (f['nh'] as num).toDouble();
+                              final isSel = _selectedCustomFormIdx == idx;
+                              return Positioned(
+                                left: nx * box.maxWidth,
+                                top: ny * box.maxHeight,
+                                width: (nw * box.maxWidth).clamp(26.0, box.maxWidth),
+                                height: (nh * box.maxHeight).clamp(18.0, box.maxHeight),
+                                child: GestureDetector(
+                                  onTap: () => setState(() => _selectedCustomFormIdx = idx),
+                                  onPanUpdate: (d) {
+                                    setState(() {
+                                      _selectedCustomFormIdx = idx;
+                                      f['nx'] = (nx + d.delta.dx / box.maxWidth).clamp(0.02, 0.9);
+                                      f['ny'] = (ny + d.delta.dy / box.maxHeight).clamp(0.02, 0.9);
+                                    });
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                                    alignment: Alignment.centerLeft,
+                                    decoration: BoxDecoration(
+                                      color: Color(f['backgroundColor'] as int).withValues(alpha: 0.85),
+                                      border: Border.all(
+                                        width: isSel ? 2 : 1,
+                                        color: isSel ? Colors.orange : Color(f['borderColor'] as int),
+                                      ),
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                    child: Text(
+                                      f['defaultValue'].toString().isNotEmpty
+                                          ? f['defaultValue'].toString()
+                                          : f['name'].toString(),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 9,
+                                        color: Color(f['textColor'] as int),
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
-                          ),
-                        ),
-                      ],
-                    );
-                  }
-                  return const Icon(Icons.picture_as_pdf_rounded, size: 40, color: AiAgentTheme.primaryGreen);
-                },
-              ),
+                                ),
+                              );
+                            }),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+                if (_pageCount > 1)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                        onPressed: _formPreviewPage > 1
+                            ? () => setState(() => _formPreviewPage--)
+                            : null,
+                      ),
+                      Text('Page $_formPreviewPage / $_pageCount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                      IconButton(
+                        icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                        onPressed: _formPreviewPage < _pageCount
+                            ? () => setState(() => _formPreviewPage++)
+                            : null,
+                      ),
+                    ],
+                  ),
+              ],
             ),
           ),
+        ],
         const SizedBox(height: 8),
+        if (_formMode == 'fill') ...[
+          if (activeExisting.isEmpty && _customFormFields.isEmpty)
+            const Text(
+              'No interactive fields detected yet. Use "Add Form Field" above to add fields.',
+              style: TextStyle(fontSize: 11.5, color: Colors.black54),
+            ),
+          for (final ef in activeExisting)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ef.type == PdfFormFieldType.checkbox
+                        ? CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            activeColor: AiAgentTheme.primaryGreen,
+                            title: Text(ef.name, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                            value: _existingFormValues[ef.name] == true || _existingFormValues[ef.name] == 'true',
+                            onChanged: ef.isReadOnly ? null : (v) => setState(() => _existingFormValues[ef.name] = v ?? false),
+                          )
+                        : ((ef.type == PdfFormFieldType.dropdown || ef.type == PdfFormFieldType.radio) &&
+                                ef.options != null &&
+                                ef.options!.isNotEmpty)
+                            ? DropdownButtonFormField<String>(
+                                initialValue: ef.options!.contains(_existingFormValues[ef.name]?.toString())
+                                    ? _existingFormValues[ef.name].toString()
+                                    : ef.options!.first,
+                                isExpanded: true,
+                                isDense: true,
+                                decoration: InputDecoration(labelText: ef.name, isDense: true),
+                                items: ef.options!
+                                    .map((o) => DropdownMenuItem(value: o, child: Text(o)))
+                                    .toList(),
+                                onChanged: ef.isReadOnly ? null : (v) => setState(() => _existingFormValues[ef.name] = v),
+                              )
+                            : TextFormField(
+                                initialValue: _existingFormValues[ef.name]?.toString() ?? '',
+                                readOnly: ef.isReadOnly,
+                                decoration: InputDecoration(labelText: ef.name, isDense: true),
+                                onChanged: (v) => _existingFormValues[ef.name] = v,
+                              ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
+                    onPressed: () => setState(() => _deletedFormFieldNames.add(ef.name)),
+                  ),
+                ],
+              ),
+            ),
+          for (int i = 0; i < _customFormFields.length; i++)
+            Builder(builder: (_) {
+              final f = _customFormFields[i];
+              final fType = f['type'].toString();
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF14231A) : Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.3)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${f['name']} ($fType • p.${f['page']})',
+                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.edit_outlined, size: 16, color: AiAgentTheme.primaryGreen),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                          onPressed: () => setState(() {
+                            _selectedCustomFormIdx = i;
+                            _formMode = 'edit';
+                          }),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                          onPressed: () => setState(() {
+                            _customFormFields.removeAt(i);
+                            if (_selectedCustomFormIdx == i) _selectedCustomFormIdx = null;
+                          }),
+                        ),
+                      ],
+                    ),
+                    if (fType == 'checkbox')
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        activeColor: AiAgentTheme.primaryGreen,
+                        title: Text(f['placeholder'].toString(), style: const TextStyle(fontSize: 12)),
+                        value: f['checked'] == true,
+                        onChanged: f['readOnly'] == true
+                            ? null
+                            : (v) => setState(() => f['checked'] = v ?? false),
+                      )
+                    else if (fType == 'dropdown' || fType == 'radio')
+                      DropdownButtonFormField<String>(
+                        initialValue: (f['options'] as List).contains(f['defaultValue'])
+                            ? f['defaultValue'].toString()
+                            : (f['options'] as List).first.toString(),
+                        isExpanded: true,
+                        isDense: true,
+                        items: (f['options'] as List)
+                            .map((o) => DropdownMenuItem(value: o.toString(), child: Text(o.toString())))
+                            .toList(),
+                        onChanged: f['readOnly'] == true
+                            ? null
+                            : (v) => setState(() => f['defaultValue'] = v ?? ''),
+                      )
+                    else if (fType == 'signature') ...[
+                      TextFormField(
+                        initialValue: f['defaultValue'].toString(),
+                        decoration: const InputDecoration(labelText: 'Signer name / initials', isDense: true),
+                        onChanged: (v) => setState(() => f['defaultValue'] = v),
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final img = await ImagePicker().pickImage(source: ImageSource.gallery);
+                              if (img != null && mounted) {
+                                setState(() => f['signatureImagePath'] = img.path);
+                              }
+                            },
+                            icon: const Icon(Icons.image_outlined, size: 14),
+                            label: Text(
+                              f['signatureImagePath'] != null ? 'Signature Image Selected' : 'Upload Signature Image',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ),
+                        ],
+                      ),
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        activeColor: AiAgentTheme.primaryGreen,
+                        title: const Text('Confirm applying this signature', style: TextStyle(fontSize: 11.5)),
+                        value: f['signatureConfirmed'] == true,
+                        onChanged: (v) => setState(() => f['signatureConfirmed'] = v ?? false),
+                      ),
+                    ] else
+                      TextFormField(
+                        initialValue: f['defaultValue'].toString(),
+                        maxLines: f['multiline'] == true ? 3 : 1,
+                        readOnly: f['readOnly'] == true,
+                        decoration: InputDecoration(
+                          labelText: f['placeholder'].toString(),
+                          isDense: true,
+                        ),
+                        onChanged: (v) => setState(() => f['defaultValue'] = v),
+                      ),
+                  ],
+                ),
+              );
+            }),
+        ] else ...[
+          if (selField == null)
+            const Text(
+              'Tap a field in the preview or add a new field to edit its properties.',
+              style: TextStyle(fontSize: 11.5, color: Colors.black54),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF14231A) : Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.4)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Edit Field: ${selField['name']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                      TextButton.icon(
+                        onPressed: () => setState(() {
+                          _customFormFields.removeAt(_selectedCustomFormIdx!);
+                          _selectedCustomFormIdx = null;
+                        }),
+                        icon: const Icon(Icons.delete_outline_rounded, size: 15, color: Colors.redAccent),
+                        label: const Text('Delete', style: TextStyle(fontSize: 11, color: Colors.redAccent)),
+                      ),
+                    ],
+                  ),
+                  TextFormField(
+                    key: ValueKey('fn_$_selectedCustomFormIdx'),
+                    initialValue: selField['name'].toString(),
+                    decoration: const InputDecoration(labelText: 'Field Name', isDense: true),
+                    onChanged: (v) => setState(() => selField['name'] = v),
+                  ),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    key: ValueKey('fdv_$_selectedCustomFormIdx'),
+                    initialValue: selField['defaultValue'].toString(),
+                    decoration: const InputDecoration(labelText: 'Default Value', isDense: true),
+                    onChanged: (v) => setState(() => selField['defaultValue'] = v),
+                  ),
+                  const SizedBox(height: 6),
+                  TextFormField(
+                    key: ValueKey('fph_$_selectedCustomFormIdx'),
+                    initialValue: selField['placeholder'].toString(),
+                    decoration: const InputDecoration(labelText: 'Placeholder', isDense: true),
+                    onChanged: (v) => setState(() => selField['placeholder'] = v),
+                  ),
+                  if (selField['type'] == 'dropdown' || selField['type'] == 'radio') ...[
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      key: ValueKey('fopt_$_selectedCustomFormIdx'),
+                      initialValue: (selField['options'] as List?)?.join(', ') ?? '',
+                      decoration: const InputDecoration(labelText: 'Choices (comma-separated)', isDense: true),
+                      onChanged: (v) => setState(() {
+                        selField['options'] = v.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+                      }),
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          initialValue: selField['fontFamily'].toString(),
+                          isExpanded: true,
+                          isDense: true,
+                          decoration: const InputDecoration(labelText: 'Font', isDense: true),
+                          items: const [
+                            DropdownMenuItem(value: 'helvetica', child: Text('Helvetica')),
+                            DropdownMenuItem(value: 'timesRoman', child: Text('Times Roman')),
+                            DropdownMenuItem(value: 'courier', child: Text('Courier')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setState(() => selField['fontFamily'] = v);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<double>(
+                          initialValue: (selField['fontSize'] as num).toDouble(),
+                          isExpanded: true,
+                          isDense: true,
+                          decoration: const InputDecoration(labelText: 'Size', isDense: true),
+                          items: const [9.0, 11.0, 13.0, 16.0, 20.0]
+                              .map((s) => DropdownMenuItem(value: s, child: Text('${s.round()}')))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setState(() => selField['fontSize'] = v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          activeColor: AiAgentTheme.primaryGreen,
+                          title: const Text('Required', style: TextStyle(fontSize: 11)),
+                          value: selField['required'] == true,
+                          onChanged: (v) => setState(() => selField['required'] = v ?? false),
+                        ),
+                      ),
+                      Expanded(
+                        child: CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          activeColor: AiAgentTheme.primaryGreen,
+                          title: const Text('Read-only', style: TextStyle(fontSize: 11)),
+                          value: selField['readOnly'] == true,
+                          onChanged: (v) => setState(() => selField['readOnly'] = v ?? false),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const Text('Width:', style: TextStyle(fontSize: 11)),
+                      Expanded(
+                        child: Slider(
+                          value: (selField['nw'] as num).toDouble().clamp(0.08, 0.85),
+                          min: 0.08,
+                          max: 0.85,
+                          activeColor: AiAgentTheme.primaryGreen,
+                          onChanged: (v) => setState(() => selField['nw'] = v),
+                        ),
+                      ),
+                      const Text('Height:', style: TextStyle(fontSize: 11)),
+                      Expanded(
+                        child: Slider(
+                          value: (selField['nh'] as num).toDouble().clamp(0.04, 0.35),
+                          min: 0.04,
+                          max: 0.35,
+                          activeColor: AiAgentTheme.primaryGreen,
+                          onChanged: (v) => setState(() => selField['nh'] = v),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text('Border:', style: TextStyle(fontSize: 11)),
+                      for (final c in paletteColors)
+                        GestureDetector(
+                          onTap: () => setState(() => selField['borderColor'] = c),
+                          child: Container(
+                            width: 18,
+                            height: 18,
+                            decoration: BoxDecoration(
+                              color: Color(c),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                width: selField['borderColor'] == c ? 2 : 1,
+                                color: selField['borderColor'] == c ? Colors.orange : Colors.grey,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          activeTrackColor: AiAgentTheme.primaryGreen,
+          title: const Text('Flatten form fields (make read-only)', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+          value: _flattenForm,
+          onChanged: (v) => setState(() => _flattenForm = v),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWatermarkBody(bool isDark) {
+    const posGrid = [
+      ['topLeft', 'topCenter', 'topRight'],
+      ['middleLeft', 'center', 'middleRight'],
+      ['bottomLeft', 'bottomCenter', 'bottomRight'],
+    ];
+    const wmColors = [
+      0xFF10B981,
+      0xFF1E293B,
+      0xFFEF4444,
+      0xFF3B82F6,
+      0xFF9E9E9E,
+      0xFFF59E0B,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_pdfBytes != null && _pageCount > 0) ...[
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF14231A) : Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.3)),
+            ),
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 145,
+                  child: Center(
+                    child: FutureBuilder<Uint8List?>(
+                      future: _getPreviewFuture(_wmPreviewPage - 1),
+                      builder: (_, snap) {
+                        if (snap.hasData && snap.data != null) {
+                          return Stack(
+                            alignment: _wmPreviewAlignment(),
+                            children: [
+                              Image.memory(snap.data!, fit: BoxFit.contain),
+                              Padding(
+                                padding: const EdgeInsets.all(10),
+                                child: Opacity(
+                                  opacity: _wmOpacity.clamp(0.05, 1.0),
+                                  child: Transform.rotate(
+                                    angle: _wmRotation * 3.14159 / 180.0,
+                                    child: _wmIsImage && _wmImagePath != null
+                                        ? Image.file(
+                                            File(_wmImagePath!),
+                                            width: 56 * _wmImageScale,
+                                            height: 56 * _wmImageScale,
+                                            fit: BoxFit.contain,
+                                          )
+                                        : Text(
+                                            _wmTextCtrl.text.trim().isEmpty
+                                                ? 'WATERMARK'
+                                                : _wmTextCtrl.text.trim(),
+                                            style: TextStyle(
+                                              fontSize: (_wmFontSize * 0.36).clamp(9, 26),
+                                              fontWeight: FontWeight.w800,
+                                              fontFamily: _wmFontFamily == 'courier'
+                                                  ? 'monospace'
+                                                  : (_wmFontFamily == 'timesRoman' ? 'serif' : null),
+                                              color: Color(_wmColorValue),
+                                            ),
+                                          ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        }
+                        return const Icon(Icons.picture_as_pdf_rounded, size: 40, color: AiAgentTheme.primaryGreen);
+                      },
+                    ),
+                  ),
+                ),
+                if (_pageCount > 1)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                        onPressed: _wmPreviewPage > 1
+                            ? () => setState(() => _wmPreviewPage--)
+                            : null,
+                      ),
+                      Text('$_wmPreviewPage / $_pageCount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                      IconButton(
+                        icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                        onPressed: _wmPreviewPage < _pageCount
+                            ? () => setState(() => _wmPreviewPage++)
+                            : null,
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
         Wrap(
           spacing: 6,
           children: [
@@ -4075,13 +5253,75 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           ],
         ),
         const SizedBox(height: 8),
-        if (!_wmIsImage)
+        if (!_wmIsImage) ...[
           TextField(
             controller: _wmTextCtrl,
             onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(labelText: 'Watermark text', isDense: true),
-          )
-        else
+            decoration: const InputDecoration(labelText: 'Watermark Text', isDense: true),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: DropdownButtonFormField<String>(
+                  initialValue: _wmFontFamily,
+                  isExpanded: true,
+                  isDense: true,
+                  decoration: const InputDecoration(labelText: 'Font', isDense: true),
+                  items: const [
+                    DropdownMenuItem(value: 'helvetica', child: Text('Helvetica')),
+                    DropdownMenuItem(value: 'timesRoman', child: Text('Times Roman')),
+                    DropdownMenuItem(value: 'courier', child: Text('Courier')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _wmFontFamily = v);
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: DropdownButtonFormField<double>(
+                  initialValue: _wmFontSize,
+                  isExpanded: true,
+                  isDense: true,
+                  decoration: const InputDecoration(labelText: 'Size', isDense: true),
+                  items: const [24.0, 32.0, 42.0, 56.0, 72.0]
+                      .map((s) => DropdownMenuItem(value: s, child: Text('${s.round()}')))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => _wmFontSize = v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text('Color:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+              for (final c in wmColors)
+                GestureDetector(
+                  onTap: () => setState(() => _wmColorValue = c),
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: Color(c),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        width: _wmColorValue == c ? 2.5 : 1,
+                        color: _wmColorValue == c ? Colors.white : Colors.black26,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ] else ...[
           OutlinedButton.icon(
             onPressed: () async {
               final img = await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -4090,39 +5330,120 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             icon: const Icon(Icons.image_outlined, size: 16),
             label: Text(_wmImagePath != null ? _wmImagePath!.split(RegExp(r'[/\\]')).last : 'Select Watermark Image'),
           ),
-        const SizedBox(height: 6),
+          Row(
+            children: [
+              Text('Scale ${(_wmImageScale * 100).round()}%', style: const TextStyle(fontSize: 11)),
+              Expanded(
+                child: Slider(
+                  value: _wmImageScale,
+                  min: 0.3,
+                  max: 1.5,
+                  divisions: 12,
+                  activeColor: AiAgentTheme.primaryGreen,
+                  onChanged: (v) => setState(() => _wmImageScale = v),
+                ),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 4),
         Row(
           children: [
             Text('Opacity ${(_wmOpacity * 100).round()}%', style: const TextStyle(fontSize: 11)),
             Expanded(
               child: Slider(
                 value: _wmOpacity,
-                min: 0.1,
+                min: 0.05,
                 max: 1.0,
-                divisions: 9,
+                divisions: 19,
                 activeColor: AiAgentTheme.primaryGreen,
                 onChanged: (v) => setState(() => _wmOpacity = v),
               ),
             ),
           ],
         ),
-        Wrap(
-          spacing: 6,
-          runSpacing: 4,
+        Row(
           children: [
-            (-45.0, '-45°'),
-            (0.0, '0°'),
-            (45.0, '45°'),
-          ].map((r) {
-            final sel = _wmRotation == r.$1;
-            return ChoiceChip(
-              label: Text(r.$2, style: const TextStyle(fontSize: 11)),
-              selected: sel,
-              selectedColor: AiAgentTheme.primaryGreen,
-              labelStyle: TextStyle(color: sel ? Colors.white : null),
-              onSelected: (_) => setState(() => _wmRotation = r.$1),
-            );
-          }).toList(),
+            Text('Rotation ${_wmRotation.round()}°', style: const TextStyle(fontSize: 11)),
+            Expanded(
+              child: Slider(
+                value: _wmRotation,
+                min: -180,
+                max: 180,
+                divisions: 24,
+                activeColor: AiAgentTheme.primaryGreen,
+                onChanged: (v) => setState(() => _wmRotation = v),
+              ),
+            ),
+          ],
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Page Range:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: ['All Pages', 'Selected Pages', 'Custom Range'].map((mode) {
+                      final sel = _wmRangeMode == mode;
+                      return ChoiceChip(
+                        label: Text(mode, style: const TextStyle(fontSize: 10.5)),
+                        selected: sel,
+                        selectedColor: AiAgentTheme.primaryGreen,
+                        labelStyle: TextStyle(color: sel ? Colors.white : null),
+                        onSelected: (_) => setState(() => _wmRangeMode = mode),
+                      );
+                    }).toList(),
+                  ),
+                  if (_wmRangeMode == 'Selected Pages' || _wmRangeMode == 'Custom Range') ...[
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _wmRangeCtrl,
+                      decoration: const InputDecoration(labelText: 'Pages (e.g. 1-3, 5)', isDense: true),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const Text('Position', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                for (final row in posGrid)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final pos in row)
+                        GestureDetector(
+                          onTap: () => setState(() => _wmPosition = pos),
+                          child: Container(
+                            width: 18,
+                            height: 18,
+                            margin: const EdgeInsets.all(2),
+                            decoration: BoxDecoration(
+                              color: _wmPosition == pos
+                                  ? AiAgentTheme.primaryGreen
+                                  : (isDark ? Colors.white12 : Colors.grey.shade200),
+                              borderRadius: BorderRadius.circular(3),
+                              border: Border.all(
+                                color: _wmPosition == pos ? AiAgentTheme.primaryGreen : Colors.grey.shade400,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ],
         ),
       ],
     );

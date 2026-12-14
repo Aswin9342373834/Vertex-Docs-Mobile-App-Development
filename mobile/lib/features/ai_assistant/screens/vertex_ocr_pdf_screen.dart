@@ -56,6 +56,9 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
     'English',
     'Hindi',
     'Tamil',
+    'Telugu',
+    'Malayalam',
+    'Kannada',
     'Spanish',
     'French',
     'German',
@@ -64,9 +67,16 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
     'Korean',
   ];
 
-  // ML Kit supports Latin, Devanagari, Chinese, Japanese, Korean for scanned OCR.
-  // Tamil is supported for digital PDF text extraction, but NOT for scanned image OCR on ML Kit.
-  static const Set<String> _scannedUnsupportedLanguages = {'Tamil'};
+  // ML Kit supports Latin, Devanagari, Chinese, Japanese and Korean models for
+  // scanned OCR. Tamil, Telugu, Malayalam and Kannada have no on-device model:
+  // digital PDF text in those scripts is still extracted, but scanned image
+  // pages cannot be recognised by ML Kit.
+  static const Set<String> _scannedUnsupportedLanguages = {
+    'Tamil',
+    'Telugu',
+    'Malayalam',
+    'Kannada',
+  };
 
   @override
   void initState() {
@@ -130,6 +140,12 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
         return OcrLanguage.hindi;
       case 'Tamil':
         return OcrLanguage.tamil;
+      case 'Telugu':
+        return OcrLanguage.telugu;
+      case 'Malayalam':
+        return OcrLanguage.malayalam;
+      case 'Kannada':
+        return OcrLanguage.kannada;
       case 'Spanish':
         return OcrLanguage.spanish;
       case 'French':

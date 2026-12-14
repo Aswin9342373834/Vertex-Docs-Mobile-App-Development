@@ -3303,8 +3303,28 @@ class AiToolOrchestrator {
 
         case 'pdf_rotate':
           final degrees = (params['degrees'] as num?)?.toInt() ?? 90;
+          final rotRangeStr = params['pageRange']?.toString().trim() ?? '';
+          List<int>? selectedPages;
+          if (rotRangeStr.isNotEmpty && rotRangeStr.toLowerCase() != 'all') {
+            final checkDoc = sf.PdfDocument(inputBytes: await inputFile.readAsBytes());
+            final total = checkDoc.pages.count;
+            checkDoc.dispose();
+            final parsed = PageRangeParser.parse(rotRangeStr, total);
+            if (parsed.isEmpty) {
+              return ToolExecutionResult.failure(
+                toolId: toolId,
+                toolName: 'Rotate PDF',
+                errorMessage: 'Invalid page range "$rotRangeStr" (document has $total pages).',
+              );
+            }
+            selectedPages = parsed;
+          }
           onStageChange?.call('Rotating document pages');
-          final res = await LocalPdfService.rotatePdf(file: inputFile, degrees: degrees);
+          final res = await LocalPdfService.rotatePdfAdvanced(
+            file: inputFile,
+            defaultRotation: degrees,
+            selectedPages: selectedPages,
+          );
           final outPath = _requireOutputPath(res.document.storagePath, 'Rotate PDF');
           return ToolExecutionResult(
             success: true,
@@ -3314,7 +3334,9 @@ class AiToolOrchestrator {
             outputFileName: outPath.split(RegExp(r'[/\\]')).last,
             outputFileSize: File(outPath).lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'All pages rotated $degrees degrees clockwise.',
+            completionMessage: selectedPages == null
+                ? 'All pages rotated $degrees degrees.'
+                : '${selectedPages.length} selected page(s) rotated $degrees degrees.',
           );
 
         case 'pdf_reverse_pages':
@@ -3386,9 +3408,18 @@ class AiToolOrchestrator {
           final wmRotation = (params['rotation'] as num?)?.toDouble() ?? -45.0;
           final wmColorVal = (params['colorValue'] as num?)?.toInt();
           final wmColor = wmColorVal != null ? Color(wmColorVal) : const Color(0xFF9E9E9E);
-          final wmPos = params['position']?.toString() ?? 'diagonal';
+          final wmPos = params['position']?.toString() ?? 'center';
+          final wmFontFamily = params['fontFamily']?.toString() ?? 'helvetica';
+          final wmScale = (params['scale'] as num?)?.toDouble() ?? 1.0;
           final wmPagesRaw = params['pages'] as List?;
-          final wmPages = wmPagesRaw?.map((e) => (e as num).toInt()).toList();
+          List<int>? wmPages = wmPagesRaw?.map((e) => (e as num).toInt()).toList();
+          final wmRangeStr = params['pageRange']?.toString().trim() ?? '';
+          if (wmPages == null && wmRangeStr.isNotEmpty && wmRangeStr.toLowerCase() != 'all') {
+            final checkDoc = sf.PdfDocument(inputBytes: await inputFile.readAsBytes());
+            final total = checkDoc.pages.count;
+            checkDoc.dispose();
+            wmPages = PageRangeParser.parse(wmRangeStr, total);
+          }
           onStageChange?.call('Stamping watermark across pages');
           final res = await LocalPdfService.addWatermarkAdvanced(
             file: inputFile,
@@ -3397,6 +3428,8 @@ class AiToolOrchestrator {
               text: wmText,
               imageFile: wmIsImage ? File(wmImagePath) : null,
               fontSize: wmFontSize,
+              fontFamily: wmFontFamily,
+              scale: wmScale,
               color: wmColor,
               opacity: wmOpacity,
               rotationDegrees: wmRotation,
@@ -3581,6 +3614,42 @@ class AiToolOrchestrator {
             completionMessage: 'Cropped PDF saved (${cropRes.pageCount} page(s)).',
           );
 
+        case 'pdf_forms':
+          onStageChange?.call('Saving interactive PDF form');
+          final rawExisting = params['existingFieldValues'];
+          final existingValues = rawExisting is Map
+              ? Map<String, dynamic>.from(rawExisting)
+              : <String, dynamic>{};
+          final rawCustom = params['customFields'];
+          final customFields = rawCustom is List
+              ? rawCustom.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+              : <Map<String, dynamic>>[];
+          final rawDeleted = params['deletedFieldNames'];
+          final deletedNames = rawDeleted is List
+              ? rawDeleted.map((e) => e.toString()).toSet()
+              : <String>{};
+          final flatten = params['flatten'] == true;
+          final res = await LocalPdfService.saveCustomPdfForm(
+            file: inputFile,
+            existingFieldValues: existingValues,
+            customFields: customFields,
+            deletedFieldNames: deletedNames,
+            flatten: flatten,
+          );
+          final outPath = _requireOutputPath(res.document.storagePath, 'PDF Forms');
+          return ToolExecutionResult(
+            success: true,
+            toolId: toolId,
+            toolName: 'PDF Forms',
+            outputFilePath: outPath,
+            outputFileName: outPath.split(RegExp(r'[/\\]')).last,
+            outputFileSize: File(outPath).lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage: flatten
+                ? 'Form fields filled and flattened into PDF.'
+                : 'Interactive PDF form saved (${existingValues.length + customFields.length} field(s)).',
+          );
+
         case 'pdf_edit':
           final editedFilePath = params['generatedFilePath']?.toString();
           if (editedFilePath != null && editedFilePath.isNotEmpty && File(editedFilePath).existsSync()) {
@@ -3610,7 +3679,7 @@ class AiToolOrchestrator {
           final extractImages = params['extractImages'] == true;
           final pageRangeStr = params['pageRange']?.toString().trim() ?? '';
           final ocrExportFmt =
-              (params['exportFormat']?.toString() ?? 'txt').toLowerCase();
+              (params['exportFormat']?.toString() ?? 'pdf').toLowerCase();
 
           final analysis = await IntelligentOcrEngine.analyzeDocument(inputFile);
           final hasScanned = analysis.scannedPages.isNotEmpty;
@@ -3658,6 +3727,7 @@ class AiToolOrchestrator {
             mode: OcrMode.standard,
             languages: [ocrLang],
             options: OcrAdvancedOptions.standardDefault,
+            selectedPages: customPages,
             onProgress: (stage, _, cur, tot) {
               onStageChange?.call(
                   tot > 0 ? '${stage.displayTitle} ($cur/$tot)' : stage.displayTitle);

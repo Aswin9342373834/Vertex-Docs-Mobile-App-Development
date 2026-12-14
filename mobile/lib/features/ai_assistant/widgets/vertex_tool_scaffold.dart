@@ -3,11 +3,11 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../core/services/download_service.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../documents/models/document_model.dart';
 import '../../documents/providers/document_provider.dart';
@@ -463,22 +463,19 @@ class VertexPdfOutputActions {
     try {
       final fileName =
           preferredFileName ?? source.path.split(RegExp(r'[/\\]')).last;
-      Directory? targetDir;
-      if (Platform.isAndroid) {
-        final dl = Directory('/storage/emulated/0/Download');
-        if (await dl.exists()) {
-          targetDir = dl;
-        }
-      }
-      targetDir ??= await getApplicationDocumentsDirectory();
-      final outPath = '${targetDir.path}${Platform.pathSeparator}$fileName';
-      if (outPath != source.path) {
-        await source.copy(outPath);
+      final result = await DownloadService.saveToDownloads(
+        sourcePath: source.path,
+        preferredFileName: fileName,
+      );
+      if (!result.success) {
+        throw Exception(result.message ?? 'Unable to save to Downloads.');
       }
       if (context.mounted) {
-        _showSnack(context, 'Saved to $outPath');
+        _showSnack(
+          context,
+          'Saved to Downloads: ${result.displayName ?? fileName}',
+        );
       }
-      await OpenFilex.open(outPath);
     } catch (e) {
       if (context.mounted) {
         _showSnack(context, 'Download failed: $e', isError: true);
