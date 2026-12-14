@@ -55,6 +55,7 @@ app.use(
         accept.includes("text/event-stream") ||
         contentType.includes("text/event-stream") ||
         path.startsWith("/api/admin/events") ||
+        path.startsWith("/wopi/") ||
         path.startsWith("/api/wopi/")
       ) {
         return false;
@@ -64,10 +65,15 @@ app.use(
   })
 );
 const standardRequestTimeout = requestTimeout(60000);
-const officeConversionRequestTimeout = requestTimeout(90000);
+const longRunningRequestTimeout = requestTimeout(90000);
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if ((req.path || "").startsWith("/api/pdf/office-to-pdf")) {
-    return officeConversionRequestTimeout(req, res, next);
+  const path = req.path || "";
+  if (
+    path.startsWith("/api/pdf/office-to-pdf") ||
+    path.startsWith("/api/pdf/ai") ||
+    path.startsWith("/api/ai")
+  ) {
+    return longRunningRequestTimeout(req, res, next);
   }
   return standardRequestTimeout(req, res, next);
 });
