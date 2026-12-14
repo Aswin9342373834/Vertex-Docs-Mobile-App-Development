@@ -304,6 +304,9 @@ class DownloadService {
     if (lower.endsWith('.html')) return 'text/html';
     if (lower.endsWith('.json')) return 'application/json';
     if (lower.endsWith('.zip')) return 'application/zip';
+    if (lower.endsWith('.odt')) return 'application/vnd.oasis.opendocument.text';
+    if (lower.endsWith('.ods')) return 'application/vnd.oasis.opendocument.spreadsheet';
+    if (lower.endsWith('.odp')) return 'application/vnd.oasis.opendocument.presentation';
     if (lower.endsWith('.png')) return 'image/png';
     if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
     if (lower.endsWith('.webp')) return 'image/webp';

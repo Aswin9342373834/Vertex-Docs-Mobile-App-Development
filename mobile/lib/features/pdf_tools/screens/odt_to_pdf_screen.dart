@@ -60,10 +60,17 @@ class _OdtToPdfScreenState extends State<OdtToPdfScreen> {
   Future<void> _pickFile() async {
     try {
       final res = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['odt'],
+        type: FileType.any,
       );
       if (res.isNotEmpty && res.first.path != null) {
+        if (!res.first.name.toLowerCase().endsWith('.odt')) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Please select a valid .odt document file.')),
+            );
+          }
+          return;
+        }
         final f = File(res.first.path!);
         _loadFile(f, res.first.name);
       }

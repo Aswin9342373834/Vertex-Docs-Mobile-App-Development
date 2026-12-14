@@ -4491,6 +4491,7 @@ class AiToolOrchestrator {
             textContent: diffSummaryBuf.toString().trim(),
             extraData: {
               'similarityPercentage': sim,
+              'differencePercentage': cmpResult.differencePercentage,
               'matchTier': matchTier,
               'totalPages': cmpResult.pageComparisons.length,
               'matchedPages': matchedPages,
@@ -4505,6 +4506,11 @@ class AiToolOrchestrator {
               'fileBSize': fileB.lengthSync(),
               'fileBPages': cmpResult.docBPageCount,
               'fileBPath': fileB.path,
+              'commonTopics': cmpResult.commonTopics,
+              'uniqueTopicsA': cmpResult.uniqueTopicsA,
+              'uniqueTopicsB': cmpResult.uniqueTopicsB,
+              'summary': cmpResult.summary,
+              'usedOcr': cmpResult.usedOcr,
               'pageDiffs': pageDiffs,
             },
             completionMessage:
@@ -4701,6 +4707,12 @@ class AiToolOrchestrator {
               ...?(step['params'] is Map ? Map<String, dynamic>.from(step['params'] as Map) : null),
               'confirmed': true,
             };
+            if (stepToolId == 'pdf_watermark' && (stepParams['text'] == null || stepParams['text'].toString().trim().isEmpty)) {
+              stepParams['text'] = 'CONFIDENTIAL';
+            }
+            if (stepToolId == 'pdf_rotate' && stepParams['degrees'] == null) {
+              stepParams['degrees'] = 90;
+            }
             onStageChange?.call('Step ${i + 1}/${rawSteps.length}: Running $stepToolName');
             final stepRes = await executeTool(
               toolId: stepToolId,

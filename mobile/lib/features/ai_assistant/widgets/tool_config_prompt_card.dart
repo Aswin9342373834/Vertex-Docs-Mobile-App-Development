@@ -303,10 +303,14 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     'pdf_grayscale': 'Grayscale PDF',
     'pdf_resize': 'Resize PDF (A4)',
     'pdf_deskew': 'Deskew PDF',
+    'pdf_compress': 'Compress PDF',
     'pdf_remove_annotations': 'Remove Annotations',
-    'pdf_rotate': 'Rotate 90°',
+    'pdf_flatten': 'Flatten PDF',
+    'pdf_rotate': 'Rotate PDF',
+    'pdf_page_numbers': 'Add Page Numbers',
     'pdf_watermark': 'Add Watermark',
     'pdf_summarize': 'AI PDF Summarizer',
+    'pdf_to_markdown': 'PDF to Markdown',
   };
 
   @override
@@ -1030,15 +1034,17 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
               ),
               const SizedBox(width: 8),
               Expanded(
-                flex: 3,
+                flex: 4,
                 child: ElevatedButton.icon(
                   onPressed: _canConfirm ? _submit : null,
                   icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
-                  label: Text(
-                    _confirmButtonLabel(),
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      _confirmButtonLabel(),
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AiAgentTheme.primaryGreen,
@@ -2521,44 +2527,166 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
               controller: _workflowNameCtrl,
               decoration: const InputDecoration(labelText: 'Workflow Name', isDense: true),
             ),
-            const SizedBox(height: 6),
-            for (int i = 0; i < _workflowSteps.length; i++)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text('${i + 1}. ${_workflowSteps[i]['toolName']}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_upward, size: 15),
-                      onPressed: i == 0
-                          ? null
-                          : () => setState(() {
-                                final item = _workflowSteps.removeAt(i);
-                                _workflowSteps.insert(i - 1, item);
-                              }),
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: ListView.separated(
+                shrinkWrap: true,
+                physics: const ClampingScrollPhysics(),
+                itemCount: _workflowSteps.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 6),
+                itemBuilder: (context, i) {
+                  final step = _workflowSteps[i];
+                  final stepId = step['toolId']?.toString() ?? '';
+                  final stepParams = (step['params'] is Map<String, dynamic>)
+                      ? step['params'] as Map<String, dynamic>
+                      : (step['params'] = <String, dynamic>{});
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: AiAgentTheme.primaryGreen.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: AiAgentTheme.primaryGreen.withValues(alpha: 0.25),
+                      ),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
-                      onPressed: () => setState(() => _workflowSteps.removeAt(i)),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${i + 1}. ${step['toolName']}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.arrow_upward_rounded, size: 15),
+                              tooltip: 'Move up',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              onPressed: i == 0
+                                  ? null
+                                  : () => setState(() {
+                                        final item = _workflowSteps.removeAt(i);
+                                        _workflowSteps.insert(i - 1, item);
+                                      }),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.arrow_downward_rounded, size: 15),
+                              tooltip: 'Move down',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              onPressed: i == _workflowSteps.length - 1
+                                  ? null
+                                  : () => setState(() {
+                                        final item = _workflowSteps.removeAt(i);
+                                        _workflowSteps.insert(i + 1, item);
+                                      }),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
+                              tooltip: 'Remove step',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              onPressed: () => setState(() => _workflowSteps.removeAt(i)),
+                            ),
+                          ],
+                        ),
+                        if (stepId == 'pdf_rotate') ...[
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            children: [90, 180, 270].map((deg) {
+                              final cur = (stepParams['degrees'] as num?)?.toInt() ?? 90;
+                              return ChoiceChip(
+                                label: Text('$deg°', style: const TextStyle(fontSize: 10.5)),
+                                selected: cur == deg,
+                                selectedColor: AiAgentTheme.primaryGreen,
+                                labelStyle: TextStyle(color: cur == deg ? Colors.white : null),
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) => setState(() => stepParams['degrees'] = deg),
+                              );
+                            }).toList(),
+                          ),
+                        ] else if (stepId == 'pdf_watermark') ...[
+                          const SizedBox(height: 4),
+                          TextFormField(
+                            initialValue: stepParams['text']?.toString() ?? 'CONFIDENTIAL',
+                            style: const TextStyle(fontSize: 11.5),
+                            decoration: const InputDecoration(
+                              labelText: 'Watermark text',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                            ),
+                            onChanged: (v) => stepParams['text'] = v.trim(),
+                          ),
+                        ] else if (stepId == 'pdf_compress') ...[
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            children: ['low', 'medium', 'high'].map((lvl) {
+                              final cur = stepParams['compressionLevel']?.toString() ?? 'medium';
+                              return ChoiceChip(
+                                label: Text(lvl.toUpperCase(), style: const TextStyle(fontSize: 10)),
+                                selected: cur == lvl,
+                                selectedColor: AiAgentTheme.primaryGreen,
+                                labelStyle: TextStyle(color: cur == lvl ? Colors.white : null),
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) => setState(() => stepParams['compressionLevel'] = lvl),
+                              );
+                            }).toList(),
+                          ),
+                        ] else if (stepId == 'pdf_resize') ...[
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            children: ['a4', 'letter'].map((std) {
+                              final cur = stepParams['standard']?.toString() ?? 'a4';
+                              return ChoiceChip(
+                                label: Text(std.toUpperCase(), style: const TextStyle(fontSize: 10)),
+                                selected: cur == std,
+                                selectedColor: AiAgentTheme.primaryGreen,
+                                labelStyle: TextStyle(color: cur == std ? Colors.white : null),
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) => setState(() => stepParams['standard'] = std),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ],
                     ),
-                  ],
-                ),
+                  );
+                },
               ),
+            ),
+            const SizedBox(height: 8),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    initialValue: _nextStepToolId,
+                    initialValue: _workflowSupportedTools.containsKey(_nextStepToolId)
+                        ? _nextStepToolId
+                        : _workflowSupportedTools.keys.first,
                     isExpanded: true,
                     isDense: true,
                     decoration: const InputDecoration(labelText: 'Add operation', isDense: true),
                     items: _workflowSupportedTools.entries
-                        .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))))
+                        .map((e) => DropdownMenuItem(
+                              value: e.key,
+                              child: Text(
+                                e.value,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ))
                         .toList(),
                     onChanged: (v) {
                       if (v != null) setState(() => _nextStepToolId = v);
@@ -2577,6 +2705,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AiAgentTheme.primaryGreen,
                     foregroundColor: Colors.white,
+                    minimumSize: const Size(56, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
                   ),
                   child: const Text('Add'),
                 ),

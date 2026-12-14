@@ -901,9 +901,10 @@ class DocumentConversionEngine {
     onProgress?.call(0.1, 'Auditing ZIP archive security posture...');
     final items = await inspectZipArchive(file);
 
-    final selected = (selectedPaths != null && selectedPaths.isNotEmpty)
+    final selected = ((selectedPaths != null && selectedPaths.isNotEmpty)
         ? items.where((i) => selectedPaths.contains(i.cleanPath) && i.isSupported).toList()
-        : items.where((i) => i.isSupported).toList();
+        : items.where((i) => i.isSupported).toList())
+      ..sort((a, b) => a.cleanPath.toLowerCase().compareTo(b.cleanPath.toLowerCase()));
 
     if (selected.isEmpty) {
       throw FormatException('No supported document or image files selected for conversion.');

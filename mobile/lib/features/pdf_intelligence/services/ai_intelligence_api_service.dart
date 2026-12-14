@@ -1,11 +1,15 @@
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exceptions.dart';
 import '../../pdf_tools/services/pdf_conversion_api_service.dart';
+import '../../pdf_tools/services/unicode_pdf_font_helper.dart';
 import '../models/ai_document_history_model.dart';
 import '../models/ai_summary_model.dart';
 import '../models/markdown_conversion_model.dart';
@@ -95,7 +99,173 @@ class AiIntelligenceApiService {
     return AiSummaryResult.fromJson(data);
   }
 
-  /// Summarizes a PDF and falls back to OCR if the backend reports an image-only/scanned PDF.
+  /// Threshold above which we extract text locally and send compact text-only PDF chunks
+  /// instead of uploading a massive binary PDF (avoids the 25 MB upload middleware limit).
+  static const int _largePdfThresholdBytes = 15 * 1024 * 1024;
+  static const int _maxChunkChars = 28000;
+  static const int _maxChunks = 6;
+
+  static Future<Map<String, dynamic>> _extractPagesTextInIsolate(String filePath) async {
+    return Isolate.run<Map<String, dynamic>>(() {
+      sf.PdfDocument? doc;
+      try {
+        final bytes = File(filePath).readAsBytesSync();
+        doc = sf.PdfDocument(inputBytes: bytes);
+        final count = doc.pages.count;
+        final extractor = sf.PdfTextExtractor(doc);
+        final pages = <String>[];
+        for (int i = 0; i < count; i++) {
+          pages.add(extractor.extractText(startPageIndex: i, endPageIndex: i).trim());
+        }
+        return {'pageCount': count, 'pages': pages};
+      } finally {
+        doc?.dispose();
+      }
+    });
+  }
+
+  static Future<Uint8List> _buildCompactTextPdfBytes(String text) async {
+    await UnicodePdfFontHelper.ensureLoaded();
+    final doc = sf.PdfDocument();
+    try {
+      doc.pageSettings.margins.all = 36;
+      final font = UnicodePdfFontHelper.selectFont(text: text, size: 10);
+      final page = doc.pages.add();
+      final clientSize = page.getClientSize();
+      final element = sf.PdfTextElement(
+        text: text,
+        font: font,
+        brush: sf.PdfSolidBrush(sf.PdfColor(15, 23, 42)),
+      );
+      element.draw(
+        page: page,
+        bounds: Rect.fromLTWH(0, 0, clientSize.width, clientSize.height),
+        format: sf.PdfLayoutFormat(layoutType: sf.PdfLayoutType.paginate),
+      );
+      final saved = await doc.save();
+      return Uint8List.fromList(saved);
+    } finally {
+      doc.dispose();
+    }
+  }
+
+  static Future<AiSummaryResult> _summarizeViaLocalExtraction({
+    required File file,
+    required String fileName,
+    required SummaryMode mode,
+    String? customInstruction,
+    String? language,
+    String? summaryLength,
+    void Function(String stage)? onStageChange,
+  }) async {
+    onStageChange?.call('Extracting text locally from large PDF');
+    final extracted = await _extractPagesTextInIsolate(file.path);
+    final totalPages = extracted['pageCount'] as int;
+    final pages = List<String>.from(extracted['pages'] as List);
+
+    final nonEmptyPages = <MapEntry<int, String>>[];
+    for (int i = 0; i < pages.length; i++) {
+      if (pages[i].trim().isNotEmpty) {
+        nonEmptyPages.add(MapEntry(i + 1, pages[i].trim()));
+      }
+    }
+
+    if (nonEmptyPages.isEmpty) {
+      final sizeMb = (await file.length() / (1024 * 1024)).toStringAsFixed(1);
+      throw Exception(
+        'This $sizeMb MB PDF contains no selectable text (image-only/scanned) and exceeds the 25 MB upload limit. Please split it into smaller page ranges or run OCR first.',
+      );
+    }
+
+    // Build bounded text chunks preserving page markers
+    final chunks = <String>[];
+    final buf = StringBuffer();
+    for (final entry in nonEmptyPages) {
+      final section = '--- Page ${entry.key} ---\n${entry.value}\n\n';
+      if (buf.length + section.length > _maxChunkChars && buf.isNotEmpty) {
+        chunks.add(buf.toString());
+        buf.clear();
+        if (chunks.length >= _maxChunks) break;
+      }
+      if (section.length > _maxChunkChars) {
+        buf.write(section.substring(0, _maxChunkChars));
+      } else {
+        buf.write(section);
+      }
+    }
+    if (buf.isNotEmpty && chunks.length < _maxChunks) {
+      chunks.add(buf.toString());
+    }
+
+    final chunkResults = <AiSummaryResult>[];
+    for (int i = 0; i < chunks.length; i++) {
+      onStageChange?.call(
+        chunks.length == 1
+            ? 'Summarizing extracted PDF text with Gemini AI'
+            : 'Summarizing section ${i + 1} of ${chunks.length} with Gemini AI',
+      );
+      final compactPdf = await _buildCompactTextPdfBytes(chunks[i]);
+      final res = await summarize(
+        fileBytes: compactPdf,
+        fileName: '${fileName}_part${i + 1}.pdf',
+        mode: mode,
+        customInstruction: customInstruction,
+        language: language,
+        summaryLength: summaryLength,
+      );
+      chunkResults.add(res);
+    }
+
+    if (chunkResults.length == 1) {
+      final single = chunkResults.first;
+      return AiSummaryResult(
+        documentTitle: fileName,
+        totalPages: totalPages,
+        summary: single.summary,
+        keyTopics: single.keyTopics,
+        importantFindings: single.importantFindings,
+        conclusion: single.conclusion,
+        pageReferences: single.pageReferences,
+        durationMs: single.durationMs,
+        jobId: single.jobId,
+      );
+    }
+
+    // Combine chunk summaries coherently
+    final combinedSummary = StringBuffer();
+    final topics = <String>{};
+    final findings = <String>{};
+    final conclusions = <String>[];
+    final refs = <PageReference>[];
+    int totalDuration = 0;
+    for (int i = 0; i < chunkResults.length; i++) {
+      final r = chunkResults[i];
+      if (r.summary.trim().isNotEmpty) {
+        combinedSummary.writeln('### Section ${i + 1}\n${r.summary.trim()}\n');
+      }
+      topics.addAll(r.keyTopics.where((t) => t.trim().isNotEmpty));
+      findings.addAll(r.importantFindings.where((f) => f.trim().isNotEmpty));
+      if (r.conclusion.trim().isNotEmpty) {
+        conclusions.add(r.conclusion.trim());
+      }
+      refs.addAll(r.pageReferences);
+      totalDuration += r.durationMs;
+    }
+
+    return AiSummaryResult(
+      documentTitle: fileName,
+      totalPages: totalPages,
+      summary: combinedSummary.toString().trim(),
+      keyTopics: topics.take(12).toList(),
+      importantFindings: findings.take(12).toList(),
+      conclusion: conclusions.isNotEmpty ? conclusions.last : '',
+      pageReferences: refs.take(20).toList(),
+      durationMs: totalDuration,
+    );
+  }
+
+  /// Summarizes a PDF and falls back to local extraction/OCR if the file is large (>15 MB)
+  /// or if the backend reports an image-only/scanned PDF.
   static Future<AiSummaryResult> summarizeWithOcrFallback({
     required File file,
     required String fileName,
@@ -105,6 +275,19 @@ class AiIntelligenceApiService {
     String? summaryLength,
     void Function(String stage)? onStageChange,
   }) async {
+    final fileSize = await file.length();
+    if (fileSize > _largePdfThresholdBytes && summarizeOverride == null) {
+      return _summarizeViaLocalExtraction(
+        file: file,
+        fileName: fileName,
+        mode: mode,
+        customInstruction: customInstruction,
+        language: language,
+        summaryLength: summaryLength,
+        onStageChange: onStageChange,
+      );
+    }
+
     final bytes = await file.readAsBytes();
     try {
       return await summarize(
@@ -117,6 +300,17 @@ class AiIntelligenceApiService {
       );
     } on ApiException catch (e) {
       final lower = e.message.toLowerCase();
+      if (lower.contains('file size exceeds') || lower.contains('allowed limit')) {
+        return _summarizeViaLocalExtraction(
+          file: file,
+          fileName: fileName,
+          mode: mode,
+          customInstruction: customInstruction,
+          language: language,
+          summaryLength: summaryLength,
+          onStageChange: onStageChange,
+        );
+      }
       final isScanned = e.errorType == 'EmptyPdfError' ||
           lower.contains('no extractable text') ||
           lower.contains('image-only scan');

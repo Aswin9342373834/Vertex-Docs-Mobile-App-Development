@@ -239,8 +239,10 @@ void main() {
         inputFile: pdfOdd5,
         params: const {'confirmed': true},
       );
-      expect(noAnnotations.success, isFalse);
-      expect(noAnnotations.errorMessage, contains('No annotations'));
+      expect(noAnnotations.success, isTrue);
+      expect(noAnnotations.completionMessage, contains('No removable annotations were found'));
+      expect(noAnnotations.outputFilePath, isNotNull);
+      expect(File(noAnnotations.outputFilePath!).existsSync(), isTrue);
 
       final textNotFound = await AiToolOrchestrator.executeTool(
         toolId: 'pdf_split_by_text',
@@ -477,7 +479,7 @@ void main() {
       provider.cancelPendingToolMessage(promptMsg);
       expect(provider.messages.last.status, 'CANCELLED');
 
-      // Workflow failure should not report false success
+      // Workflow failure should not report false success (step 2 fails cleanly on PDF without bookmarks)
       final failWf = await AiToolOrchestrator.executeTool(
         toolId: 'automated_workflows',
         inputFile: pdfOdd5,
@@ -485,7 +487,7 @@ void main() {
           'confirmed': true,
           'steps': [
             {'toolId': 'pdf_grayscale', 'toolName': 'Grayscale PDF', 'params': {'dpi': 100}},
-            {'toolId': 'pdf_remove_annotations', 'toolName': 'Remove Annotations', 'params': {}},
+            {'toolId': 'pdf_split_by_bookmarks', 'toolName': 'Split by Bookmarks', 'params': {}},
           ],
         },
       );

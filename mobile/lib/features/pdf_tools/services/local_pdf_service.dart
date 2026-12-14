@@ -592,23 +592,37 @@ class PageDiffComparison {
 class PdfCompareResult {
   final int docAPageCount;
   final int docBPageCount;
+  final int docASizeBytes;
+  final int docBSizeBytes;
   final bool isIdentical;
   final double similarityPercentage;
+  final double differencePercentage;
   final int totalAdditions;
   final int totalDeletions;
+  final List<String> commonTopics;
+  final List<String> uniqueTopicsA;
+  final List<String> uniqueTopicsB;
   final List<PageDiffComparison> pageComparisons;
   final String summary;
+  final bool usedOcr;
 
   const PdfCompareResult({
     required this.docAPageCount,
     required this.docBPageCount,
+    this.docASizeBytes = 0,
+    this.docBSizeBytes = 0,
     required this.isIdentical,
     required this.similarityPercentage,
+    double? differencePercentage,
     required this.totalAdditions,
     required this.totalDeletions,
+    this.commonTopics = const [],
+    this.uniqueTopicsA = const [],
+    this.uniqueTopicsB = const [],
     required this.pageComparisons,
     required this.summary,
-  });
+    this.usedOcr = false,
+  }) : differencePercentage = differencePercentage ?? (100.0 - similarityPercentage);
 }
 
 /// Result of an on-device PDF processing operation
@@ -4061,7 +4075,51 @@ class LocalPdfService {
     );
   }
 
-  /// 5. COMPARE PDF (Page-by-page token diffs, scanned detection, similarity percentage)
+  static Future<bool> _hasPdfHeader(File file) async {
+    try {
+      final stream = file.openRead(0, 1024);
+      final chunks = <int>[];
+      await for (final c in stream) {
+        chunks.addAll(c);
+      }
+      final header = String.fromCharCodes(chunks);
+      return header.contains('%PDF-');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static const Set<String> _compareStopWords = {
+    'the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'was', 'were',
+    'have', 'has', 'had', 'not', 'but', 'you', 'your', 'all', 'can', 'will',
+    'one', 'two', 'three', 'page', 'pages', 'document', 'pdf', 'into', 'out',
+    'use', 'used', 'using', 'such', 'also', 'more', 'most', 'other', 'some',
+    'any', 'each', 'which', 'their', 'there', 'these', 'those', 'when', 'where',
+    'who', 'what', 'how', 'why', 'than', 'then', 'only', 'over', 'under',
+    'between', 'after', 'before', 'about', 'above', 'below', 'its', 'may',
+    'shall', 'must', 'should', 'would', 'could', 'been', 'being', 'per',
+  };
+
+  static Map<String, int> _extractTopicFrequencies(List<String> pagesText) {
+    final freq = <String, int>{};
+    final wordRe = RegExp(r"[A-Za-z][A-Za-z0-9\-']{2,}");
+    for (final text in pagesText) {
+      for (final m in wordRe.allMatches(text)) {
+        final token = m.group(0)!.toLowerCase();
+        if (_compareStopWords.contains(token)) continue;
+        if (token.length < 3 || RegExp(r'^\d+$').hasMatch(token)) continue;
+        freq[token] = (freq[token] ?? 0) + 1;
+      }
+    }
+    return freq;
+  }
+
+  static String _capitalizeTopic(String s) {
+    if (s.isEmpty) return s;
+    return s[0].toUpperCase() + s.substring(1);
+  }
+
+  /// 5. COMPARE PDF (Isolate-backed page-by-page token & paragraph diffs, OCR fallback for scanned pages, topics & similarity)
   static Future<PdfCompareResult> comparePdfs({
     required File fileA,
     required File fileB,
@@ -4075,34 +4133,131 @@ class LocalPdfService {
       throw Exception('File "$fileNameB" does not exist on device storage.');
     }
 
-    final bytesA = await fileA.readAsBytes();
-    final bytesB = await fileB.readAsBytes();
+    final sizeA = await fileA.length();
+    final sizeB = await fileB.length();
+    if (sizeA == 0) {
+      throw Exception('File "$fileNameA" is empty (0 bytes).');
+    }
+    if (sizeB == 0) {
+      throw Exception('File "$fileNameB" is empty (0 bytes).');
+    }
+    if (!await _hasPdfHeader(fileA)) {
+      throw Exception('"$fileNameA" is not a valid PDF file.');
+    }
+    if (!await _hasPdfHeader(fileB)) {
+      throw Exception('"$fileNameB" is not a valid PDF file.');
+    }
 
-    final docA = _loadPdf(bytesA, fileNameA);
-    final docB = _loadPdf(bytesB, fileNameB);
+    final pathA = fileA.path;
+    final pathB = fileB.path;
 
-    final countA = docA.pages.count;
-    final countB = docB.pages.count;
+    // Run heavy PDF loading + text extraction in a background isolate to prevent UI freeze / native crashes.
+    final extracted = await Isolate.run<Map<String, dynamic>>(() {
+      sf.PdfDocument? docA;
+      sf.PdfDocument? docB;
+      try {
+        final bytesA = File(pathA).readAsBytesSync();
+        docA = sf.PdfDocument(inputBytes: bytesA);
+        final countA = docA.pages.count;
+        final extractorA = sf.PdfTextExtractor(docA);
+        final pagesA = <String>[];
+        for (int i = 0; i < countA; i++) {
+          pagesA.add(extractorA.extractText(startPageIndex: i, endPageIndex: i).trim());
+        }
+        docA.dispose();
+        docA = null;
+
+        final bytesB = File(pathB).readAsBytesSync();
+        docB = sf.PdfDocument(inputBytes: bytesB);
+        final countB = docB.pages.count;
+        final extractorB = sf.PdfTextExtractor(docB);
+        final pagesB = <String>[];
+        for (int i = 0; i < countB; i++) {
+          pagesB.add(extractorB.extractText(startPageIndex: i, endPageIndex: i).trim());
+        }
+        docB.dispose();
+        docB = null;
+
+        return {
+          'countA': countA,
+          'countB': countB,
+          'pagesA': pagesA,
+          'pagesB': pagesB,
+        };
+      } finally {
+        docA?.dispose();
+        docB?.dispose();
+      }
+    });
+
+    final countA = extracted['countA'] as int;
+    final countB = extracted['countB'] as int;
+    final pagesA = List<String>.from(extracted['pagesA'] as List);
+    final pagesB = List<String>.from(extracted['pagesB'] as List);
+
+    // Detect scanned pages and run on-device OCR where needed (up to 20 scanned pages per doc)
+    bool usedOcr = false;
+    final scannedPagesA = <int>[];
+    for (int i = 0; i < pagesA.length; i++) {
+      if (pagesA[i].split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length < 5) {
+        scannedPagesA.add(i + 1);
+      }
+    }
+    if (scannedPagesA.isNotEmpty && scannedPagesA.length <= 20) {
+      try {
+        final ocrA = await IntelligentOcrEngine.processOcr(
+          pdfFile: fileA,
+          mode: OcrMode.standard,
+          languages: const [OcrLanguage.english],
+          options: const OcrAdvancedOptions(),
+          selectedPages: scannedPagesA.toSet(),
+        );
+        for (final p in ocrA.pages) {
+          if (p.pageNumber >= 1 && p.pageNumber <= pagesA.length && p.text.trim().isNotEmpty) {
+            pagesA[p.pageNumber - 1] = p.text.trim();
+            usedOcr = true;
+          }
+        }
+      } catch (_) {
+        // OCR plugin may be unavailable in headless tests; proceed gracefully
+      }
+    }
+
+    final scannedPagesB = <int>[];
+    for (int i = 0; i < pagesB.length; i++) {
+      if (pagesB[i].split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length < 5) {
+        scannedPagesB.add(i + 1);
+      }
+    }
+    if (scannedPagesB.isNotEmpty && scannedPagesB.length <= 20) {
+      try {
+        final ocrB = await IntelligentOcrEngine.processOcr(
+          pdfFile: fileB,
+          mode: OcrMode.standard,
+          languages: const [OcrLanguage.english],
+          options: const OcrAdvancedOptions(),
+          selectedPages: scannedPagesB.toSet(),
+        );
+        for (final p in ocrB.pages) {
+          if (p.pageNumber >= 1 && p.pageNumber <= pagesB.length && p.text.trim().isNotEmpty) {
+            pagesB[p.pageNumber - 1] = p.text.trim();
+            usedOcr = true;
+          }
+        }
+      } catch (_) {
+        // OCR plugin may be unavailable in headless tests; proceed gracefully
+      }
+    }
+
     final maxPages = countA > countB ? countA : countB;
-
-    final extractorA = sf.PdfTextExtractor(docA);
-    final extractorB = sf.PdfTextExtractor(docB);
-
     final pageComparisons = <PageDiffComparison>[];
     int totalAdditions = 0;
     int totalDeletions = 0;
     int totalWordsAll = 0;
 
     for (int i = 0; i < maxPages; i++) {
-      String textA = '';
-      String textB = '';
-
-      if (i < countA) {
-        textA = extractorA.extractText(startPageIndex: i, endPageIndex: i).trim();
-      }
-      if (i < countB) {
-        textB = extractorB.extractText(startPageIndex: i, endPageIndex: i).trim();
-      }
+      final textA = i < countA ? pagesA[i] : '';
+      final textB = i < countB ? pagesB[i] : '';
 
       final wordsA = textA
           .split(RegExp(r'\s+'))
@@ -4199,8 +4354,19 @@ class LocalPdfService {
       );
     }
 
-    docA.dispose();
-    docB.dispose();
+    // Topic extraction across both documents
+    final freqA = _extractTopicFrequencies(pagesA);
+    final freqB = _extractTopicFrequencies(pagesB);
+    final commonKeys = freqA.keys.where((k) => freqB.containsKey(k)).toList()
+      ..sort((a, b) => (freqA[b]! + freqB[b]!).compareTo(freqA[a]! + freqB[a]!));
+    final uniqueKeysA = freqA.keys.where((k) => !freqB.containsKey(k)).toList()
+      ..sort((a, b) => freqA[b]!.compareTo(freqA[a]!));
+    final uniqueKeysB = freqB.keys.where((k) => !freqA.containsKey(k)).toList()
+      ..sort((a, b) => freqB[b]!.compareTo(freqB[a]!));
+
+    final commonTopics = commonKeys.take(8).map(_capitalizeTopic).toList();
+    final uniqueTopicsA = uniqueKeysA.take(8).map(_capitalizeTopic).toList();
+    final uniqueTopicsB = uniqueKeysB.take(8).map(_capitalizeTopic).toList();
 
     final isIdentical = (countA == countB && totalAdditions == 0 && totalDeletions == 0);
     double similarity = 100.0;
@@ -4208,24 +4374,57 @@ class LocalPdfService {
       if (totalWordsAll == 0) {
         similarity = countA == countB ? 100.0 : 0.0;
       } else {
+        // Weighted combination of token-diff ratio and document vocabulary overlap (Jaccard)
         final diffCount = totalAdditions + totalDeletions;
-        similarity = ((1.0 - (diffCount / totalWordsAll)) * 100).clamp(0.0, 99.9);
+        final tokenSim = ((1.0 - (diffCount / totalWordsAll)) * 100).clamp(0.0, 99.9);
+        final vocabUnion = freqA.keys.toSet().union(freqB.keys.toSet()).length;
+        final vocabSim = vocabUnion > 0 ? (commonKeys.length / vocabUnion) * 100.0 : tokenSim;
+        similarity = ((tokenSim * 0.7) + (vocabSim * 0.3)).clamp(0.0, 99.9);
       }
     }
+    final simRounded = double.parse(similarity.toStringAsFixed(1));
+    final diffRounded = double.parse((100.0 - simRounded).toStringAsFixed(1));
 
-    final summary = isIdentical
-        ? 'Both documents are identical in structure and text content.'
-        : 'Found $totalAdditions additions and $totalDeletions deletions across $maxPages pages. Similarity: ${similarity.toStringAsFixed(1)}%.';
+    final summaryBuf = StringBuffer();
+    if (isIdentical) {
+      summaryBuf.write(
+        'Both "$fileNameA" ($countA pages) and "$fileNameB" ($countB pages) are 100% identical in structure and text content.',
+      );
+    } else {
+      summaryBuf.write(
+        'Compared "$fileNameA" ($countA pages, ${FileUtils.formatBytes(sizeA)}) with "$fileNameB" ($countB pages, ${FileUtils.formatBytes(sizeB)}). '
+        'Overall similarity is ${simRounded.toStringAsFixed(1)}% (${diffRounded.toStringAsFixed(1)}% difference) with $totalAdditions added and $totalDeletions removed unique tokens across $maxPages pages.',
+      );
+      if (commonTopics.isNotEmpty) {
+        summaryBuf.write(' Shared focus areas: ${commonTopics.take(4).join(", ")}.');
+      }
+      if (uniqueTopicsA.isNotEmpty) {
+        summaryBuf.write(' "$fileNameA" uniquely covers ${uniqueTopicsA.take(3).join(", ")}.');
+      }
+      if (uniqueTopicsB.isNotEmpty) {
+        summaryBuf.write(' "$fileNameB" uniquely introduces ${uniqueTopicsB.take(3).join(", ")}.');
+      }
+      if (usedOcr) {
+        summaryBuf.write(' On-device OCR was applied to scanned pages.');
+      }
+    }
 
     return PdfCompareResult(
       docAPageCount: countA,
       docBPageCount: countB,
+      docASizeBytes: sizeA,
+      docBSizeBytes: sizeB,
       isIdentical: isIdentical,
-      similarityPercentage: double.parse(similarity.toStringAsFixed(1)),
+      similarityPercentage: simRounded,
+      differencePercentage: diffRounded,
       totalAdditions: totalAdditions,
       totalDeletions: totalDeletions,
+      commonTopics: commonTopics,
+      uniqueTopicsA: uniqueTopicsA,
+      uniqueTopicsB: uniqueTopicsB,
       pageComparisons: pageComparisons,
-      summary: summary,
+      summary: summaryBuf.toString(),
+      usedOcr: usedOcr,
     );
   }
 
@@ -4237,199 +4436,261 @@ class LocalPdfService {
     String? outputTitle,
   }) async {
     final reportDoc = sf.PdfDocument();
-    reportDoc.pageSettings.margins.all = 36;
-    sf.PdfPage page = reportDoc.pages.add();
+    try {
+      reportDoc.pageSettings.margins.all = 36;
+      sf.PdfPage page = reportDoc.pages.add();
 
-    final titleFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 18, style: sf.PdfFontStyle.bold);
-    final headerFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 12, style: sf.PdfFontStyle.bold);
-    final normalFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
-    final smallFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8.5);
+      final titleFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 18, style: sf.PdfFontStyle.bold);
+      final headerFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 12, style: sf.PdfFontStyle.bold);
+      final normalFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
+      final smallFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8.5);
 
-    final primaryBrush = sf.PdfSolidBrush(sf.PdfColor(22, 163, 74));
-    final textBrush = sf.PdfSolidBrush(sf.PdfColor(23, 23, 43));
-    final greenBrush = sf.PdfSolidBrush(sf.PdfColor(21, 128, 61));
-    final amberBrush = sf.PdfSolidBrush(sf.PdfColor(146, 64, 14));
-    final redBrush = sf.PdfSolidBrush(sf.PdfColor(185, 28, 28));
+      final primaryBrush = sf.PdfSolidBrush(sf.PdfColor(22, 163, 74));
+      final textBrush = sf.PdfSolidBrush(sf.PdfColor(23, 23, 43));
+      final greenBrush = sf.PdfSolidBrush(sf.PdfColor(21, 128, 61));
+      final amberBrush = sf.PdfSolidBrush(sf.PdfColor(146, 64, 14));
+      final redBrush = sf.PdfSolidBrush(sf.PdfColor(185, 28, 28));
 
-    double y = 10;
+      double y = 10;
 
-    void ensureSpace(double needed) {
-      if (y + needed > page.getClientSize().height - 20) {
-        page = reportDoc.pages.add();
-        y = 10;
+      void ensureSpace(double needed) {
+        if (y + needed > page.getClientSize().height - 20) {
+          page = reportDoc.pages.add();
+          y = 10;
+        }
       }
-    }
 
-    String sanitizeWinAnsi(String s) {
-      return s
-          .replaceAll('→', '->')
-          .replaceAll('•', '-')
-          .replaceAll(RegExp(r'[^\x20-\x7E\n\r]'), ' ')
-          .trim();
-    }
-    page.graphics.drawString(
-      'Vertex Docs - Document Comparison Report',
-      titleFont,
-      bounds: Rect.fromLTWH(0, y, 500, 24),
-      brush: primaryBrush,
-    );
-    y += 30;
+      String sanitizeWinAnsi(String s) {
+        return s
+            .replaceAll('→', '->')
+            .replaceAll('•', '-')
+            .replaceAll(RegExp(r'[^\x20-\x7E\n\r]'), ' ')
+            .trim();
+      }
 
-    page.graphics.drawString(
-      'Baseline (A): $docAName (${result.docAPageCount} pages)',
-      normalFont,
-      bounds: Rect.fromLTWH(0, y, 500, 16),
-      brush: textBrush,
-    );
-    y += 18;
-    page.graphics.drawString(
-      'Revision (B): $docBName (${result.docBPageCount} pages)',
-      normalFont,
-      bounds: Rect.fromLTWH(0, y, 500, 16),
-      brush: textBrush,
-    );
-    y += 22;
+      final safeDocA = sanitizeWinAnsi(docAName);
+      final safeDocB = sanitizeWinAnsi(docBName);
 
-    page.graphics.drawString(
-      'Overall Similarity: ${result.similarityPercentage}% | Identical: ${result.isIdentical ? "YES" : "NO"}',
-      headerFont,
-      bounds: Rect.fromLTWH(0, y, 500, 18),
-      brush: primaryBrush,
-    );
-    y += 20;
-    page.graphics.drawString(
-      'Total Additions: +${result.totalAdditions} words',
-      normalFont,
-      bounds: Rect.fromLTWH(0, y, 250, 16),
-      brush: greenBrush,
-    );
-    page.graphics.drawString(
-      'Total Deletions: -${result.totalDeletions} words',
-      normalFont,
-      bounds: Rect.fromLTWH(260, y, 250, 16),
-      brush: redBrush,
-    );
-    y += 28;
-
-    page.graphics.drawString(
-      'Page-by-Page Comparison Breakdown',
-      headerFont,
-      bounds: Rect.fromLTWH(0, y, 500, 18),
-      brush: primaryBrush,
-    );
-    y += 22;
-
-    for (final p in result.pageComparisons) {
-      ensureSpace(48);
-      final status = p.hasDifferences ? 'DIFF DETECTED' : 'IDENTICAL';
-      final ocrNotice = (p.isScannedA || p.isScannedB) ? ' [Scanned Page - OCR Recommended]' : '';
       page.graphics.drawString(
-        'Page ${p.pageNumber}: $status (A: ${p.docAWordCount}w, B: ${p.docBWordCount}w)$ocrNotice',
-        normalFont,
-        bounds: Rect.fromLTWH(6, y, 510, 16),
-        brush: p.hasDifferences ? redBrush : greenBrush,
+        'Vertex Docs - Document Comparison Report',
+        titleFont,
+        bounds: Rect.fromLTWH(0, y, 500, 24),
+        brush: primaryBrush,
       );
-      y += 16;
+      y += 30;
 
-      for (final pair in p.modifiedPairs.take(8)) {
-        ensureSpace(34);
-        final orig = sanitizeWinAnsi(pair['original'] ?? '');
-        final mod = sanitizeWinAnsi(pair['modified'] ?? '');
-        final origShort = orig.length > 90 ? '${orig.substring(0, 87)}...' : orig;
-        final modShort = mod.length > 90 ? '${mod.substring(0, 87)}...' : mod;
-        page.graphics.drawString(
-          'ORIG: $origShort',
-          smallFont,
-          bounds: Rect.fromLTWH(16, y, 245, 28),
-          brush: redBrush,
-        );
-        page.graphics.drawString(
-          'MOD:  $modShort',
-          smallFont,
-          bounds: Rect.fromLTWH(270, y, 245, 28),
-          brush: amberBrush,
-        );
-        y += 30;
-      }
+      final sizeAStr = result.docASizeBytes > 0 ? ', ${FileUtils.formatBytes(result.docASizeBytes)}' : '';
+      final sizeBStr = result.docBSizeBytes > 0 ? ', ${FileUtils.formatBytes(result.docBSizeBytes)}' : '';
+      page.graphics.drawString(
+        'PDF 1 (Baseline): $safeDocA (${result.docAPageCount} pages$sizeAStr)',
+        normalFont,
+        bounds: Rect.fromLTWH(0, y, 510, 16),
+        brush: textBrush,
+      );
+      y += 18;
+      page.graphics.drawString(
+        'PDF 2 (Revision): $safeDocB (${result.docBPageCount} pages$sizeBStr)',
+        normalFont,
+        bounds: Rect.fromLTWH(0, y, 510, 16),
+        brush: textBrush,
+      );
+      y += 22;
 
-      for (final added in p.addedParagraphs.take(6)) {
-        ensureSpace(18);
-        final txt = sanitizeWinAnsi(added);
-        final short = txt.length > 130 ? '${txt.substring(0, 127)}...' : txt;
+      page.graphics.drawString(
+        'Similarity: ${result.similarityPercentage}% | Difference: ${result.differencePercentage}% | Identical: ${result.isIdentical ? "YES" : "NO"}',
+        headerFont,
+        bounds: Rect.fromLTWH(0, y, 510, 18),
+        brush: primaryBrush,
+      );
+      y += 20;
+      page.graphics.drawString(
+        'Total Additions: +${result.totalAdditions} words',
+        normalFont,
+        bounds: Rect.fromLTWH(0, y, 250, 16),
+        brush: greenBrush,
+      );
+      page.graphics.drawString(
+        'Total Deletions: -${result.totalDeletions} words',
+        normalFont,
+        bounds: Rect.fromLTWH(260, y, 250, 16),
+        brush: redBrush,
+      );
+      y += 24;
+
+      if (result.commonTopics.isNotEmpty) {
+        ensureSpace(20);
         page.graphics.drawString(
-          '+ Added: $short',
+          'Common Topics: ${sanitizeWinAnsi(result.commonTopics.join(", "))}',
           smallFont,
-          bounds: Rect.fromLTWH(16, y, 500, 16),
+          bounds: Rect.fromLTWH(0, y, 510, 16),
           brush: greenBrush,
         );
-        y += 15;
+        y += 16;
       }
-
-      for (final rem in p.removedParagraphs.take(6)) {
-        ensureSpace(18);
-        final txt = sanitizeWinAnsi(rem);
-        final short = txt.length > 130 ? '${txt.substring(0, 127)}...' : txt;
+      if (result.uniqueTopicsA.isNotEmpty) {
+        ensureSpace(20);
         page.graphics.drawString(
-          '- Removed: $short',
+          'Unique to PDF 1: ${sanitizeWinAnsi(result.uniqueTopicsA.join(", "))}',
           smallFont,
-          bounds: Rect.fromLTWH(16, y, 500, 16),
+          bounds: Rect.fromLTWH(0, y, 510, 16),
           brush: redBrush,
         );
-        y += 15;
+        y += 16;
+      }
+      if (result.uniqueTopicsB.isNotEmpty) {
+        ensureSpace(20);
+        page.graphics.drawString(
+          'Unique to PDF 2: ${sanitizeWinAnsi(result.uniqueTopicsB.join(", "))}',
+          smallFont,
+          bounds: Rect.fromLTWH(0, y, 510, 16),
+          brush: amberBrush,
+        );
+        y += 18;
       }
 
-      if (p.modifiedPairs.isEmpty && p.addedParagraphs.isEmpty && p.removedParagraphs.isEmpty && p.hasDifferences) {
-        ensureSpace(16);
-        final aSample = p.additions.take(10).join(', ');
-        final dSample = p.deletions.take(10).join(', ');
-        if (aSample.isNotEmpty) {
+      ensureSpace(24);
+      page.graphics.drawString(
+        'Final Summary',
+        headerFont,
+        bounds: Rect.fromLTWH(0, y, 500, 18),
+        brush: primaryBrush,
+      );
+      y += 18;
+      final summaryText = sanitizeWinAnsi(result.summary);
+      final summaryShort = summaryText.length > 380 ? '${summaryText.substring(0, 377)}...' : summaryText;
+      ensureSpace(44);
+      page.graphics.drawString(
+        summaryShort,
+        smallFont,
+        bounds: Rect.fromLTWH(0, y, 510, 40),
+        brush: textBrush,
+      );
+      y += 46;
+
+      ensureSpace(24);
+      page.graphics.drawString(
+        'Page-by-Page Comparison Breakdown',
+        headerFont,
+        bounds: Rect.fromLTWH(0, y, 500, 18),
+        brush: primaryBrush,
+      );
+      y += 22;
+
+      for (final p in result.pageComparisons) {
+        ensureSpace(48);
+        final status = p.hasDifferences ? 'DIFF DETECTED' : 'IDENTICAL';
+        final ocrNotice = (p.isScannedA || p.isScannedB) ? ' [Scanned Page]' : '';
+        page.graphics.drawString(
+          'Page ${p.pageNumber}: $status (A: ${p.docAWordCount}w, B: ${p.docBWordCount}w)$ocrNotice',
+          normalFont,
+          bounds: Rect.fromLTWH(6, y, 510, 16),
+          brush: p.hasDifferences ? redBrush : greenBrush,
+        );
+        y += 16;
+
+        for (final pair in p.modifiedPairs.take(8)) {
+          ensureSpace(34);
+          final orig = sanitizeWinAnsi(pair['original'] ?? '');
+          final mod = sanitizeWinAnsi(pair['modified'] ?? '');
+          final origShort = orig.length > 90 ? '${orig.substring(0, 87)}...' : orig;
+          final modShort = mod.length > 90 ? '${mod.substring(0, 87)}...' : mod;
           page.graphics.drawString(
-            '+ Words: ${sanitizeWinAnsi(aSample)}',
+            'ORIG: $origShort',
             smallFont,
-            bounds: Rect.fromLTWH(16, y, 500, 14),
-            brush: greenBrush,
-          );
-          y += 14;
-        }
-        if (dSample.isNotEmpty) {
-          page.graphics.drawString(
-            '- Words: ${sanitizeWinAnsi(dSample)}',
-            smallFont,
-            bounds: Rect.fromLTWH(16, y, 500, 14),
+            bounds: Rect.fromLTWH(16, y, 245, 28),
             brush: redBrush,
           );
-          y += 14;
+          page.graphics.drawString(
+            'MOD:  $modShort',
+            smallFont,
+            bounds: Rect.fromLTWH(270, y, 245, 28),
+            brush: amberBrush,
+          );
+          y += 30;
         }
+
+        for (final added in p.addedParagraphs.take(6)) {
+          ensureSpace(18);
+          final txt = sanitizeWinAnsi(added);
+          final short = txt.length > 130 ? '${txt.substring(0, 127)}...' : txt;
+          page.graphics.drawString(
+            '+ Added: $short',
+            smallFont,
+            bounds: Rect.fromLTWH(16, y, 500, 16),
+            brush: greenBrush,
+          );
+          y += 15;
+        }
+
+        for (final rem in p.removedParagraphs.take(6)) {
+          ensureSpace(18);
+          final txt = sanitizeWinAnsi(rem);
+          final short = txt.length > 130 ? '${txt.substring(0, 127)}...' : txt;
+          page.graphics.drawString(
+            '- Removed: $short',
+            smallFont,
+            bounds: Rect.fromLTWH(16, y, 500, 16),
+            brush: redBrush,
+          );
+          y += 15;
+        }
+
+        if (p.modifiedPairs.isEmpty && p.addedParagraphs.isEmpty && p.removedParagraphs.isEmpty && p.hasDifferences) {
+          ensureSpace(32);
+          final aSample = p.additions.take(10).join(', ');
+          final dSample = p.deletions.take(10).join(', ');
+          if (aSample.isNotEmpty) {
+            page.graphics.drawString(
+              '+ Words: ${sanitizeWinAnsi(aSample)}',
+              smallFont,
+              bounds: Rect.fromLTWH(16, y, 500, 14),
+              brush: greenBrush,
+            );
+            y += 14;
+          }
+          if (dSample.isNotEmpty) {
+            page.graphics.drawString(
+              '- Words: ${sanitizeWinAnsi(dSample)}',
+              smallFont,
+              bounds: Rect.fromLTWH(16, y, 500, 14),
+              brush: redBrush,
+            );
+            y += 14;
+          }
+        }
+        y += 6;
       }
-      y += 6;
+
+      final pageCount = reportDoc.pages.count;
+      final savedBytes = await reportDoc.save();
+
+      final vaultDir = await getLocalVaultDirectory();
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final title = outputTitle ?? 'CompareReport_${timestamp % 10000}';
+      final targetFile = File('${vaultDir.path}/$title.pdf');
+      await targetFile.writeAsBytes(savedBytes, flush: true);
+      final finalSize = await targetFile.length();
+
+      final docModel = DocumentModel(
+        id: 'local-compare-report-$timestamp',
+        title: title,
+        fileName: '$title.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: finalSize,
+        storagePath: targetFile.path,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+        syncStatus: SyncStatus.localOnly,
+      );
+
+      return LocalPdfResult(
+        document: docModel,
+        pageCount: pageCount,
+        sizeBytes: finalSize,
+      );
+    } finally {
+      reportDoc.dispose();
     }
-
-    final savedBytes = await reportDoc.save();
-    reportDoc.dispose();
-
-    final vaultDir = await getLocalVaultDirectory();
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final title = outputTitle ?? 'CompareReport_${timestamp % 10000}';
-    final targetFile = File('${vaultDir.path}/$title.pdf');
-    await targetFile.writeAsBytes(savedBytes, flush: true);
-
-    final docModel = DocumentModel(
-      id: 'local-compare-report-$timestamp',
-      title: title,
-      fileName: '$title.pdf',
-      mimeType: 'application/pdf',
-      fileSizeBytes: await targetFile.length(),
-      storagePath: targetFile.path,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-      syncStatus: SyncStatus.localOnly,
-    );
-
-    return LocalPdfResult(
-      document: docModel,
-      pageCount: 1,
-      sizeBytes: await targetFile.length(),
-    );
   }
 
   static String _xmlEscape(String text) {

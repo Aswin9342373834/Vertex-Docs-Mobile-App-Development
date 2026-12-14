@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/constants/file_type_registry.dart';
 import '../../../core/theme/ai_agent_theme.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../documents/providers/document_provider.dart';
@@ -1000,7 +1001,10 @@ class _AiChatScreenState extends State<AiChatScreen>
   }
 
   Future<void> _pickFromLocalVault(BuildContext context) async {
-    final selectedDocs = await LocalVaultPdfPickerModal.show(context);
+    final selectedDocs = await LocalVaultPdfPickerModal.show(
+      context,
+      allowAllSupportedFiles: true,
+    );
     if (selectedDocs != null && selectedDocs.isNotEmpty && context.mounted) {
       final provider = context.read<AiAssistantProvider>();
       final mapped = selectedDocs
@@ -1036,24 +1040,20 @@ class _AiChatScreenState extends State<AiChatScreen>
 
   Future<void> _pickFromDeviceStorage(BuildContext context) async {
     try {
+      // Use FileType.any so Android DocumentsUI never greys out .zip, .odt, .ods, .odp
+      // due to OEM MimeTypeMap gaps; validate extension cleanly below.
       final files = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: [
-          'pdf',
-          'doc',
-          'docx',
-          'xlsx',
-          'pptx',
-          'jpg',
-          'jpeg',
-          'png',
-          'txt',
-          'csv',
-          'epub',
-        ],
+        type: FileType.any,
       );
 
+      const allowedExts = {
+        'pdf', 'doc', 'docx', 'xlsx', 'xls', 'pptx', 'ppt',
+        'jpg', 'jpeg', 'png', 'webp', 'txt', 'csv', 'epub',
+        'zip', 'odt', 'ods', 'odp', 'rtf', 'html', 'htm', 'pages', 'hwp', 'md',
+      };
+
       final picked = <Map<String, dynamic>>[];
+      final rejected = <String>[];
       for (final f in files) {
         if (f.path != null) {
           final file = File(f.path!);
@@ -1063,23 +1063,30 @@ class _AiChatScreenState extends State<AiChatScreen>
               final ext = f.name.contains('.')
                   ? f.name.split('.').last.toLowerCase()
                   : '';
-              final mime = ext == 'pdf'
-                  ? 'application/pdf'
-                  : (ext == 'png'
-                      ? 'image/png'
-                      : (ext == 'jpg' || ext == 'jpeg'
-                          ? 'image/jpeg'
-                          : null));
+              if (!allowedExts.contains(ext)) {
+                rejected.add(f.name);
+                continue;
+              }
+              final mime = FileTypeRegistry.getMimeType(f.name);
               picked.add({
                 'title': f.name,
                 'isLocal': true,
                 'localPath': f.path!,
                 'sizeBytes': len,
-                if (mime != null) 'mimeType': mime,
+                'mimeType': mime,
               });
             }
           }
         }
+      }
+
+      if (rejected.isNotEmpty && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unsupported file type skipped: ${rejected.join(", ")}'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
       }
 
       if (picked.isNotEmpty && context.mounted) {

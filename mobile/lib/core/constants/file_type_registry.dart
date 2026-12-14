@@ -136,6 +136,38 @@ class FileTypeRegistry {
       isViewableInApp: false,
       icon: Icons.archive_rounded,
     ),
+    'odt': FileTypeInfo(
+      extension: 'odt',
+      mimeType: 'application/vnd.oasis.opendocument.text',
+      displayName: 'OpenDocument Text',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.description_rounded,
+    ),
+    'ods': FileTypeInfo(
+      extension: 'ods',
+      mimeType: 'application/vnd.oasis.opendocument.spreadsheet',
+      displayName: 'OpenDocument Spreadsheet',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.table_chart_rounded,
+    ),
+    'odp': FileTypeInfo(
+      extension: 'odp',
+      mimeType: 'application/vnd.oasis.opendocument.presentation',
+      displayName: 'OpenDocument Presentation',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.slideshow_rounded,
+    ),
+    'md': FileTypeInfo(
+      extension: 'md',
+      mimeType: 'text/markdown',
+      displayName: 'Markdown',
+      isEditableInApp: false,
+      isViewableInApp: true,
+      icon: Icons.article_rounded,
+    ),
   };
 
   /// Extracts the lower-case file extension from a path or file name.

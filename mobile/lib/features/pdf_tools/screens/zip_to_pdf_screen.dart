@@ -93,10 +93,17 @@ class _ZipToPdfScreenState extends State<ZipToPdfScreen> {
   Future<void> _pickFile() async {
     try {
       final res = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['zip'],
+        type: FileType.any,
       );
       if (res.isNotEmpty && res.first.path != null) {
+        if (!res.first.name.toLowerCase().endsWith('.zip')) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Please select a valid .zip archive file.')),
+            );
+          }
+          return;
+        }
         final f = File(res.first.path!);
         await _loadFile(f, res.first.name);
       }

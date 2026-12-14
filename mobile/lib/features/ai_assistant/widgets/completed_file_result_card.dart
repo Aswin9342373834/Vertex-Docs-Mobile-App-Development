@@ -306,15 +306,26 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
             ],
           ),
 
-          // Compare PDF circular similarity & page breakdown (Image 5)
+          // Compare PDF circular similarity & page breakdown
           if (toolId == 'pdf_compare' && extraData['similarityPercentage'] != null) ...[
             const SizedBox(height: 10),
             Builder(builder: (context) {
               final sim = (extraData['similarityPercentage'] as num).toDouble();
+              final diff = (extraData['differencePercentage'] as num?)?.toDouble() ??
+                  double.parse((100.0 - sim).toStringAsFixed(1));
               final tier = extraData['matchTier']?.toString() ?? 'Match';
               final tierColor = sim >= 80
                   ? AiAgentTheme.primaryGreen
                   : (sim >= 50 ? Colors.orange : Colors.redAccent);
+              final fileAName = extraData['fileAName']?.toString() ?? 'PDF 1';
+              final fileBName = extraData['fileBName']?.toString() ?? 'PDF 2';
+              final fileASize = (extraData['fileASize'] as num?)?.toInt() ?? 0;
+              final fileBSize = (extraData['fileBSize'] as num?)?.toInt() ?? 0;
+              final fileAPages = (extraData['fileAPages'] as num?)?.toInt() ?? 0;
+              final fileBPages = (extraData['fileBPages'] as num?)?.toInt() ?? 0;
+              final commonTopics = (extraData['commonTopics'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
+              final uniqueTopicsA = (extraData['uniqueTopicsA'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
+              final uniqueTopicsB = (extraData['uniqueTopicsB'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
               return Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
@@ -325,6 +336,33 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF102419) : Colors.white.withValues(alpha: 0.8),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.grey.withValues(alpha: 0.2)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'PDF 1: $fileAName (${_formatBytes(fileASize)}, $fileAPages pages)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'PDF 2: $fileBName (${_formatBytes(fileBSize)}, $fileBPages pages)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ),
                     Row(
                       children: [
                         SizedBox(
@@ -351,7 +389,10 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(tier, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: tierColor)),
+                              Text(
+                                '$tier • ${sim.toStringAsFixed(1)}% Similar / ${diff.toStringAsFixed(1)}% Diff',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: tierColor),
+                              ),
                               const SizedBox(height: 2),
                               Text(
                                 'Matched: ${extraData['matchedPages'] ?? 0} • Modified: ${extraData['modifiedPages'] ?? 0} • Added/Removed: ${(extraData['addedPages'] ?? 0) + (extraData['removedPages'] ?? 0)}',
@@ -362,6 +403,27 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                         ),
                       ],
                     ),
+                    if (commonTopics.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'Common Topics: ${commonTopics.join(", ")}',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF15803D)),
+                      ),
+                    ],
+                    if (uniqueTopicsA.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        'Unique to PDF 1: ${uniqueTopicsA.join(", ")}',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFFB91C1C)),
+                      ),
+                    ],
+                    if (uniqueTopicsB.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        'Unique to PDF 2: ${uniqueTopicsB.join(", ")}',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF92400E)),
+                      ),
+                    ],
                     if (extraData['pageDiffs'] is List && (extraData['pageDiffs'] as List).isNotEmpty) ...[
                       const SizedBox(height: 8),
                       ...(extraData['pageDiffs'] as List).take(4).map((d) {
@@ -1007,7 +1069,7 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
               onPressed: () => _downloadFile(context, path),
               icon: const Icon(Icons.download_rounded, size: 17, color: Colors.white),
               label: Text(
-                meta.downloadLabel,
+                toolId == 'pdf_compare' ? 'Download Comparison Report' : meta.downloadLabel,
                 style: const TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
@@ -1024,6 +1086,52 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
               ),
             ),
           ),
+
+          if (toolId == 'pdf_compare') ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _openSideBySideComparison(context, extraData),
+                    icon: const Icon(Icons.compare_rounded, size: 15),
+                    label: const Text('View Side-by-Side', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AiAgentTheme.primaryGreen,
+                      side: BorderSide(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.6)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      if (file.existsSync()) {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => PdfReaderScreen(
+                              initialFile: file,
+                              initialFileName: fileName,
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.menu_book_rounded, size: 15),
+                    label: const Text('Open in PDF Reader', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AiAgentTheme.primaryGreen,
+                      side: BorderSide(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.6)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
 
           const SizedBox(height: 8),
 
@@ -1563,6 +1671,151 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                     ),
                   ),
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openSideBySideComparison(BuildContext context, Map<String, dynamic> extraData) {
+    final fileAName = extraData['fileAName']?.toString() ?? 'PDF 1';
+    final fileBName = extraData['fileBName']?.toString() ?? 'PDF 2';
+    final pageDiffs = (extraData['pageDiffs'] as List?) ?? const [];
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.all(14),
+        child: SizedBox(
+          width: double.maxFinite,
+          height: MediaQuery.of(ctx).size.height * 0.78,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.compare_rounded, color: AiAgentTheme.primaryGreen, size: 20),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Side-by-Side Comparison',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.of(ctx).pop(),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'PDF 1: $fileAName',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFB91C1C)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'PDF 2: $fileBName',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF15803D)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: pageDiffs.isEmpty
+                    ? const Center(
+                        child: Text(
+                          'No content differences detected between the two PDFs.',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.all(12),
+                        itemCount: pageDiffs.length,
+                        itemBuilder: (_, idx) {
+                          final m = pageDiffs[idx] as Map;
+                          final mods = (m['modifiedPairs'] as List?) ?? const [];
+                          final adds = (m['addedParagraphs'] as List?) ?? const [];
+                          final rems = (m['removedParagraphs'] as List?) ?? const [];
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            child: Padding(
+                              padding: const EdgeInsets.all(10),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Page ${m['page']} (A: ${m['docAWords'] ?? 0}w • B: ${m['docBWords'] ?? 0}w)',
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  for (final mod in mods)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 6),
+                                      child: Row(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Expanded(
+                                            child: Container(
+                                              padding: const EdgeInsets.all(6),
+                                              decoration: BoxDecoration(
+                                                color: Colors.red.withValues(alpha: 0.08),
+                                                borderRadius: BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                (mod as Map)['original']?.toString() ?? '',
+                                                style: const TextStyle(fontSize: 11, color: Color(0xFFB91C1C)),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: Container(
+                                              padding: const EdgeInsets.all(6),
+                                              decoration: BoxDecoration(
+                                                color: Colors.green.withValues(alpha: 0.08),
+                                                borderRadius: BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                mod['modified']?.toString() ?? '',
+                                                style: const TextStyle(fontSize: 11, color: Color(0xFF15803D)),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  for (final rem in rems)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
+                                      child: Text('- $rem', style: const TextStyle(fontSize: 11, color: Color(0xFFB91C1C))),
+                                    ),
+                                  for (final add in adds)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
+                                      child: Text('+ $add', style: const TextStyle(fontSize: 11, color: Color(0xFF15803D))),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
             ],
           ),
         ),

@@ -75,10 +75,17 @@ class _OdsToPdfScreenState extends State<OdsToPdfScreen> {
   Future<void> _pickFile() async {
     try {
       final res = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['ods'],
+        type: FileType.any,
       );
       if (res.isNotEmpty && res.first.path != null) {
+        if (!res.first.name.toLowerCase().endsWith('.ods')) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Please select a valid .ods spreadsheet file.')),
+            );
+          }
+          return;
+        }
         final f = File(res.first.path!);
         await _loadFile(f, res.first.name);
       }
