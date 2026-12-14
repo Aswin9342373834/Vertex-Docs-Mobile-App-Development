@@ -19,6 +19,7 @@ import { assistantRouter } from "./modules/assistant/assistant.routes";
 import { ocrRouter } from "./routes/ocr.routes";
 import { ollamaRouter } from "./routes/ollama.routes";
 import { adminRouter } from "./routes/admin.routes";
+import { activityRouter } from "./routes/activity.routes";
 import { notificationsRouter } from "./routes/notifications.routes";
 import { env } from "./config/environment";
 import { AppError } from "./errors/app-error";
@@ -125,6 +126,7 @@ app.use("/api/assistant", assistantRouter);
 app.use("/api/ocr", ocrRouter);
 app.use("/api/ollama", ollamaRouter);
 app.use("/api/admin", adminRouter);
+app.use("/api/activity", activityRouter);
 app.use("/api/notifications", notificationsRouter);
 
 // 404 handler
@@ -197,8 +199,31 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   }
 
   console.error("Unhandled Error:", err);
+  const rawMsg = err?.message || "";
+  if (
+    rawMsg.includes("EMAXCONNSESSION") ||
+    rawMsg.includes("max clients reached") ||
+    rawMsg.includes("P2024") ||
+    rawMsg.includes("P1001")
+  ) {
+    res.status(503).json({
+      error: "DatabaseBusy",
+      message: "Database connection pool is busy. Please retry in a moment.",
+    });
+    return;
+  }
+  if (rawMsg.includes("P2021") || rawMsg.includes("does not exist in the current database")) {
+    res.status(503).json({
+      error: "MigrationRequired",
+      message: "Required database table is not yet migrated in production.",
+    });
+    return;
+  }
   res.status(500).json({
     error: "InternalServerError",
-    message: process.env.NODE_ENV === "development" ? err.message : "An unexpected error occurred",
+    message:
+      process.env.NODE_ENV === "development" && !rawMsg.includes("Invalid `prisma")
+        ? rawMsg
+        : "An unexpected server error occurred. Please try again.",
   });
 });

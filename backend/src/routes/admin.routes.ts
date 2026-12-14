@@ -1,12 +1,13 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { authenticateToken } from "../middlewares/auth.middleware";
-import { requireAdmin, requirePermission, requireSuperAdmin } from "../middlewares/role.middleware";
+import { requireAdmin, requirePermission, requireRole, requireSuperAdmin } from "../middlewares/role.middleware";
 import { validateBody } from "../middlewares/validate.middleware";
 import { AdminActor, AdminService } from "../services/admin.service";
 import { AdminOpsService } from "../services/admin-ops.service";
 import { SseTicketService } from "../services/sse-ticket.service";
 import { PresenceService } from "../services/presence.service";
+import { ToolAnalyticsService } from "../services/tool-analytics.service";
 import { adminEventsBus, AdminDomainEvent } from "../services/admin-events.service";
 import {
   getPermissionsForRole,
@@ -84,6 +85,7 @@ adminRouter.get("/stream", async (req: Request, res: Response) => {
 
   let closed = false;
   let timer: NodeJS.Timeout | null = null;
+  let keepaliveTimer: NodeJS.Timeout | null = null;
   let debounceTimer: NodeJS.Timeout | null = null;
 
   const cleanup = () => {
@@ -91,6 +93,10 @@ adminRouter.get("/stream", async (req: Request, res: Response) => {
     if (timer) {
       clearInterval(timer);
       timer = null;
+    }
+    if (keepaliveTimer) {
+      clearInterval(keepaliveTimer);
+      keepaliveTimer = null;
     }
     if (debounceTimer) {
       clearTimeout(debounceTimer);
@@ -167,6 +173,17 @@ adminRouter.get("/stream", async (req: Request, res: Response) => {
   }, intervalMs);
   timer.unref?.();
 
+  keepaliveTimer = setInterval(() => {
+    if (!closed && !res.writableEnded) {
+      res.write(": keepalive\n\n");
+    }
+  }, 25000);
+  keepaliveTimer.unref?.();
+
+  req.on("close", () => {
+    cleanup();
+  });
+
   res.on("close", () => {
     cleanup();
     if (!res.writableEnded) {
@@ -214,13 +231,40 @@ const createAdminSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   email: z.string().trim().email(),
   password: z.string().min(8).max(128),
-  role: z.enum(["OPERATIONS_ADMIN", "FINANCE_ADMIN", "SUPPORT_ADMIN"]),
+  role: z.enum(["ADMIN", "OPERATIONS_ADMIN", "FINANCE_ADMIN", "SUPPORT_ADMIN"]),
   permissions: z.array(z.string().min(2).max(64)).optional(),
 });
 
 const updateAdminPermissionsSchema = z.object({
   permissions: z.array(z.string().min(2).max(64)),
   useCustomPermissions: z.boolean().optional(),
+});
+
+const updateAdminDetailsSchema = z.object({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  isActive: z.boolean().optional(),
+});
+
+const manageSubscriptionSchema = z.object({
+  storagePlan: z.enum(["FREE", "SUBSCRIPTION"]),
+  subscriptionStatus: z.enum(["FREE", "ACTIVE", "CANCELLED", "EXPIRED"]),
+  durationDays: z.number().int().positive().max(3650).optional(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+const announcementUpdateSchema = z.object({
+  title: z.string().min(2).max(160).optional(),
+  message: z.string().min(2).max(4000).optional(),
+  category: z.enum(["GENERAL", "MAINTENANCE", "FEATURE", "SECURITY"]).optional(),
+  severity: z.enum(["INFO", "WARNING", "CRITICAL"]).optional(),
+  status: z.enum(["DRAFT", "SCHEDULED", "PUBLISHED", "ARCHIVED"]).optional(),
+  scheduledAt: z.string().datetime().optional().nullable(),
+  expiresAt: z.string().datetime().optional().nullable(),
+});
+
+const systemSettingsUpdateSchema = z.object({
+  maintenanceBannerEnabled: z.boolean().optional(),
+  maintenanceMessage: z.string().max(500).optional(),
 });
 
 const deletionActionSchema = z.object({
@@ -402,9 +446,36 @@ adminRouter.patch(
   }
 );
 
+adminRouter.get(
+  "/admins",
+  requirePermission("ROLES_VIEW"),
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await AdminService.listAdmins();
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.get(
+  "/administrators",
+  requirePermission("ROLES_VIEW"),
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await AdminService.listAdmins();
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 adminRouter.post(
   "/admins",
   requireSuperAdmin,
+  requirePermission("ROLES_MANAGE"),
   validateBody(createAdminSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -417,8 +488,28 @@ adminRouter.post(
 );
 
 adminRouter.patch(
+  "/admins/:id",
+  requireSuperAdmin,
+  requirePermission("ROLES_MANAGE"),
+  validateBody(updateAdminDetailsSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await AdminService.updateAdminDetails(
+        getActor(req),
+        getParamId(req),
+        req.body
+      );
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.patch(
   "/admins/:id/permissions",
   requireSuperAdmin,
+  requirePermission("ROLES_MANAGE"),
   validateBody(updateAdminPermissionsSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -483,6 +574,24 @@ adminRouter.get(
         status: typeof req.query.status === "string" ? req.query.status : undefined,
         planId: typeof req.query.planId === "string" ? req.query.planId : undefined,
       });
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.patch(
+  "/subscriptions/users/:id",
+  requirePermission("SUBSCRIPTIONS_MANAGE"),
+  validateBody(manageSubscriptionSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await AdminService.updateUserSubscription(
+        getActor(req),
+        getParamId(req),
+        req.body
+      );
       res.json({ data });
     } catch (err) {
       next(err);
@@ -575,6 +684,243 @@ adminRouter.get(
 );
 
 adminRouter.get(
+  "/analytics",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const days = req.query.days ? Number.parseInt(String(req.query.days), 10) : 30;
+      const [overview, documents] = await Promise.all([
+        AdminService.getDashboardOverview({ days }),
+        AdminOpsService.getDocumentAnalytics(days),
+      ]);
+      res.json({
+        data: {
+          generatedAt: new Date().toISOString(),
+          rangeDays: days,
+          kpis: overview.kpis,
+          timeSeries: overview.charts.timeSeries,
+          operationsByTool: documents.operationsByTool,
+          aiJobsByType: documents.aiJobsByType,
+          dailyTrend: documents.dailyTrend,
+          recentAdminActivity: overview.recentActivity,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+function parseAnalyticsQuery(req: Request) {
+  return {
+    preset: typeof req.query.preset === "string" ? req.query.preset : undefined,
+    startDate: typeof req.query.startDate === "string" ? req.query.startDate : undefined,
+    endDate: typeof req.query.endDate === "string" ? req.query.endDate : undefined,
+  };
+}
+
+const handleAnalyticsOverview = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const data = await ToolAnalyticsService.getOverview(parseAnalyticsQuery(req));
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const handleAnalyticsTools = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const data = await ToolAnalyticsService.getToolUsage(parseAnalyticsQuery(req));
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const handleAnalyticsUsers = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { page, limit } = parsePagination(req);
+    const data = await ToolAnalyticsService.getUsersActivity({
+      ...parseAnalyticsQuery(req),
+      search: typeof req.query.search === "string" ? req.query.search : undefined,
+      role: typeof req.query.role === "string" ? req.query.role : undefined,
+      tool: typeof req.query.tool === "string" ? req.query.tool : undefined,
+      sortBy: typeof req.query.sortBy === "string" ? req.query.sortBy : undefined,
+      sortOrder: typeof req.query.sortOrder === "string" ? req.query.sortOrder : undefined,
+      page,
+      limit,
+    });
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const handleAnalyticsUserDetail = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { page, limit } = parsePagination(req);
+    const data = await ToolAnalyticsService.getUserActivityDetail(
+      getParamId(req, "userId"),
+      { ...parseAnalyticsQuery(req), page, limit }
+    );
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const handleAnalyticsBundle = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const { page, limit } = parsePagination(req);
+    const actor = getActor(req);
+    const includeUsers =
+      actor.role === "SUPER_ADMIN" ||
+      req.user?.effectivePermissions?.includes("USERS_VIEW") === true;
+    const data = await ToolAnalyticsService.getBundle({
+      ...parseAnalyticsQuery(req),
+      includeUsers,
+      search: typeof req.query.search === "string" ? req.query.search : undefined,
+      role: typeof req.query.role === "string" ? req.query.role : undefined,
+      tool: typeof req.query.tool === "string" ? req.query.tool : undefined,
+      sortBy: typeof req.query.sortBy === "string" ? req.query.sortBy : undefined,
+      sortOrder: typeof req.query.sortOrder === "string" ? req.query.sortOrder : undefined,
+      page,
+      limit,
+    });
+    res.json({ data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+adminRouter.get(
+  "/analytics/bundle",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  handleAnalyticsBundle
+);
+adminRouter.get(
+  "/tool-analytics/bundle",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  handleAnalyticsBundle
+);
+
+adminRouter.get(
+  "/analytics/overview",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  handleAnalyticsOverview
+);
+adminRouter.get(
+  "/tool-analytics/overview",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  handleAnalyticsOverview
+);
+
+adminRouter.get(
+  "/analytics/tool-usage",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  handleAnalyticsTools
+);
+adminRouter.get(
+  "/tool-analytics/tools",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  handleAnalyticsTools
+);
+
+adminRouter.get(
+  "/analytics/time-spent",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await ToolAnalyticsService.getTimeSpent(parseAnalyticsQuery(req));
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.get(
+  "/analytics/most-used-tools",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("DASHBOARD_VIEW"),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await ToolAnalyticsService.getMostUsedTools(parseAnalyticsQuery(req));
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.get(
+  "/analytics/users",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("USERS_VIEW"),
+  handleAnalyticsUsers
+);
+adminRouter.get(
+  "/tool-analytics/users",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("USERS_VIEW"),
+  handleAnalyticsUsers
+);
+
+adminRouter.get(
+  "/analytics/users/:userId",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("USERS_VIEW"),
+  handleAnalyticsUserDetail
+);
+adminRouter.get(
+  "/tool-analytics/users/:userId",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("USERS_VIEW"),
+  handleAnalyticsUserDetail
+);
+
+adminRouter.get(
+  "/analytics/users/:userId/activity",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("USERS_VIEW"),
+  handleAnalyticsUserDetail
+);
+adminRouter.get(
+  "/tool-analytics/users/:userId/activity",
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  requirePermission("USERS_VIEW"),
+  handleAnalyticsUserDetail
+);
+
+adminRouter.get(
   "/storage",
   requirePermission("STORAGE_VIEW"),
   async (_req: Request, res: Response, next: NextFunction) => {
@@ -624,6 +970,37 @@ adminRouter.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const data = await AdminOpsService.publishAnnouncement(getActor(req), getParamId(req));
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.patch(
+  "/notifications/:id",
+  requirePermission("NOTIFICATIONS_MANAGE"),
+  validateBody(announcementUpdateSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await AdminOpsService.updateAnnouncement(
+        getActor(req),
+        getParamId(req),
+        req.body
+      );
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.delete(
+  "/notifications/:id",
+  requirePermission("NOTIFICATIONS_MANAGE"),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await AdminOpsService.deleteAnnouncement(getActor(req), getParamId(req));
       res.json({ data });
     } catch (err) {
       next(err);
@@ -781,6 +1158,33 @@ adminRouter.patch(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const data = await AdminService.updateOwnPassword(getActor(req), req.body);
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.get(
+  "/settings/system",
+  requirePermission("SETTINGS_SYSTEM_MANAGE"),
+  async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = AdminOpsService.getSystemSettings();
+      res.json({ data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.patch(
+  "/settings/system",
+  requirePermission("SETTINGS_SYSTEM_MANAGE"),
+  validateBody(systemSettingsUpdateSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const data = await AdminOpsService.updateSystemSettings(getActor(req), req.body);
       res.json({ data });
     } catch (err) {
       next(err);

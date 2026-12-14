@@ -2,6 +2,7 @@ import { prisma } from "../lib/prisma";
 import { AppError } from "../errors/app-error";
 import {
   ADMIN_ROLE_DEFINITIONS,
+  ALL_ADMIN_DB_ROLES,
   ASSIGNABLE_ROLES,
   CREATABLE_ADMIN_ROLES,
   getPermissionsForRole,
@@ -11,6 +12,8 @@ import {
   validateRestrictedPermissions,
 } from "../config/admin-rbac";
 import { AdminAuditService } from "./admin-audit.service";
+import { PresenceService } from "./presence.service";
+import { adminEventsBus } from "./admin-events.service";
 import { S3Service } from "./s3.service";
 import { OllamaService } from "./ollama.service";
 import { getRazorpayInstance, isRazorpayConfigured } from "../config/razorpay";
@@ -51,101 +54,118 @@ export class AdminService {
     const { start, end } = buildDateRange(params.days, params.startDate, params.endDate);
     const dateFilter = { gte: start, lte: end };
 
-    const [
-      totalUsers,
-      activeUsers,
-      suspendedUsers,
-      newRegistrations,
-      freeUsers,
-      premiumUsers,
-      capturedPaymentsAgg,
-      successfulPaymentsCount,
-      failedPaymentsCount,
-      refundedPaymentsCount,
-      totalDocuments,
-      storageAgg,
-      docOpsSuccess,
-      docOpsFailed,
-      aiJobsCompleted,
-      aiJobsFailed,
-      aiMessagesCount,
-      usageEventsCount,
-      recentAuditLogs,
-      recentUsers,
-      usersInRange,
-      paymentsInRange,
-      docOpsInRange,
-      aiMessagesInRange,
-    ] = await Promise.all([
-      prisma.user.count(),
-      prisma.user.count({ where: { isActive: true } }),
-      prisma.user.count({ where: { isActive: false } }),
-      prisma.user.count({ where: { createdAt: dateFilter } }),
-      prisma.user.count({
-        where: {
-          OR: [
-            { subscriptionStatus: "FREE" },
-            { storagePlan: "FREE", subscriptionStatus: { not: "ACTIVE" } },
-          ],
-        },
-      }),
-      prisma.user.count({
-        where: {
-          subscriptionStatus: { in: ["ACTIVE", "SUBSCRIPTION"] },
-        },
-      }),
-      prisma.payment.aggregate({
-        where: { status: "CAPTURED", createdAt: dateFilter },
-        _sum: { amount: true },
-      }),
-      prisma.payment.count({ where: { status: "CAPTURED", createdAt: dateFilter } }),
-      prisma.payment.count({ where: { status: "FAILED", createdAt: dateFilter } }),
-      prisma.payment.count({ where: { status: "REFUNDED", createdAt: dateFilter } }),
-      prisma.document.count(),
-      prisma.document.aggregate({ _sum: { fileSizeBytes: true } }),
-      prisma.documentOperationLog.count({ where: { status: "SUCCESS", createdAt: dateFilter } }),
-      prisma.documentOperationLog.count({ where: { status: "FAILED", createdAt: dateFilter } }),
-      prisma.aiJob.count({ where: { status: "COMPLETED", createdAt: dateFilter } }),
-      prisma.aiJob.count({ where: { status: "FAILED", createdAt: dateFilter } }),
-      prisma.aiMessage.count({ where: { createdAt: dateFilter } }),
-      prisma.usageEvent.count({ where: { createdAt: dateFilter } }),
-      prisma.adminAuditLog.findMany({
+    const totalUsers = await prisma.user.count();
+    const activeUsers = await prisma.user.count({ where: { isActive: true } });
+    const suspendedUsers = await prisma.user.count({ where: { isActive: false } });
+    const totalAdmins = await prisma.user.count({
+      where: { role: { in: [...ALL_ADMIN_DB_ROLES] } },
+    });
+    const newRegistrations = await prisma.user.count({ where: { createdAt: dateFilter } });
+    const freeUsers = await prisma.user.count({
+      where: {
+        OR: [
+          { subscriptionStatus: "FREE" },
+          { storagePlan: "FREE", subscriptionStatus: { not: "ACTIVE" } },
+        ],
+      },
+    });
+    const premiumUsers = await prisma.user.count({
+      where: {
+        subscriptionStatus: { in: ["ACTIVE", "SUBSCRIPTION"] },
+      },
+    });
+    const capturedPaymentsAgg = await prisma.payment.aggregate({
+      where: { status: "CAPTURED", createdAt: dateFilter },
+      _sum: { amount: true },
+    });
+    const successfulPaymentsCount = await prisma.payment.count({
+      where: { status: "CAPTURED", createdAt: dateFilter },
+    });
+    const failedPaymentsCount = await prisma.payment.count({
+      where: { status: "FAILED", createdAt: dateFilter },
+    });
+    const refundedPaymentsCount = await prisma.payment.count({
+      where: { status: "REFUNDED", createdAt: dateFilter },
+    });
+    const totalDocuments = await prisma.document.count();
+    const storageAgg = await prisma.document.aggregate({
+      _sum: { fileSizeBytes: true },
+    });
+    const docOpsSuccess = await prisma.documentOperationLog.count({
+      where: { status: "SUCCESS", createdAt: dateFilter },
+    });
+    const docOpsFailed = await prisma.documentOperationLog.count({
+      where: { status: "FAILED", createdAt: dateFilter },
+    });
+    const docOpsByType = await prisma.documentOperationLog.groupBy({
+      by: ["operationType"],
+      where: { status: "SUCCESS", createdAt: dateFilter },
+      _count: { _all: true },
+    });
+    const aiJobsCompleted = await prisma.aiJob.count({
+      where: { status: "COMPLETED", createdAt: dateFilter },
+    });
+    const aiJobsFailed = await prisma.aiJob.count({
+      where: { status: "FAILED", createdAt: dateFilter },
+    });
+    const aiMessagesCount = await prisma.aiMessage.count({
+      where: { createdAt: dateFilter },
+    });
+    const usageEventsCount = await prisma.usageEvent.count({
+      where: { createdAt: dateFilter },
+    });
+    let recentAuditLogs: Awaited<ReturnType<typeof prisma.adminAuditLog.findMany>> = [];
+    try {
+      recentAuditLogs = await prisma.adminAuditLog.findMany({
         orderBy: { createdAt: "desc" },
         take: 10,
-      }),
-      prisma.user.findMany({
-        orderBy: { createdAt: "desc" },
-        take: 8,
-        select: {
-          id: true,
-          email: true,
-          fullName: true,
-          role: true,
-          isActive: true,
-          storagePlan: true,
-          subscriptionStatus: true,
-          storageUsedBytes: true,
-          createdAt: true,
-          _count: { select: { documents: true } },
-        },
-      }),
-      prisma.user.findMany({
-        where: { createdAt: dateFilter },
-        select: { createdAt: true },
-      }),
-      prisma.payment.findMany({
-        where: { createdAt: dateFilter },
-        select: { createdAt: true, amount: true, status: true },
-      }),
-      prisma.documentOperationLog.findMany({
-        where: { createdAt: dateFilter },
-        select: { createdAt: true, status: true },
-      }),
-      prisma.aiMessage.findMany({
-        where: { createdAt: dateFilter },
-        select: { createdAt: true },
-      }),
-    ]);
+      });
+    } catch (err: any) {
+      const code = String(err?.code || "");
+      const msg = String(err?.message || "");
+      if (
+        code === "42501" ||
+        code === "P2021" ||
+        msg.includes("permission denied") ||
+        msg.includes("does not exist")
+      ) {
+        recentAuditLogs = [];
+      } else {
+        throw err;
+      }
+    }
+    const recentUsers = await prisma.user.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 8,
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        role: true,
+        isActive: true,
+        storagePlan: true,
+        subscriptionStatus: true,
+        storageUsedBytes: true,
+        createdAt: true,
+        _count: { select: { documents: true } },
+      },
+    });
+    const usersInRange = await prisma.user.findMany({
+      where: { createdAt: dateFilter },
+      select: { createdAt: true },
+    });
+    const paymentsInRange = await prisma.payment.findMany({
+      where: { createdAt: dateFilter },
+      select: { createdAt: true, amount: true, status: true },
+    });
+    const docOpsInRange = await prisma.documentOperationLog.findMany({
+      where: { createdAt: dateFilter },
+      select: { createdAt: true, status: true },
+    });
+    const aiMessagesInRange = await prisma.aiMessage.findMany({
+      where: { createdAt: dateFilter },
+      select: { createdAt: true },
+    });
 
     // Real-time connectivity checks (never fabricated)
     let dbConnected = false;
@@ -226,6 +246,17 @@ export class AdminService {
     const verifiedRevenuePaise = capturedPaymentsAgg._sum.amount || 0;
     const totalStorageBytes = Number(storageAgg._sum.fileSizeBytes || 0);
 
+    const opTypeCounts = new Map<string, number>();
+    for (const row of docOpsByType) {
+      opTypeCounts.set(row.operationType, row._count._all);
+    }
+    const pdfConversions =
+      (opTypeCounts.get("WORD_TO_PDF") || 0) +
+      (opTypeCounts.get("PDF_TO_WORD") || 0) +
+      (opTypeCounts.get("HWP_TO_PDF") || 0);
+    const pdfCompressions = opTypeCounts.get("PDF_COMPRESS") || 0;
+    const pdfMerges = opTypeCounts.get("PDF_MERGE") || 0;
+
     return {
       generatedAt: new Date().toISOString(),
       range: { start: start.toISOString(), end: end.toISOString() },
@@ -233,6 +264,7 @@ export class AdminService {
         totalUsers,
         activeUsers,
         suspendedUsers,
+        totalAdmins,
         newRegistrations,
         freeSubscriptions: freeUsers,
         premiumSubscriptions: premiumUsers,
@@ -245,6 +277,9 @@ export class AdminService {
         totalStorageBytes,
         completedDocumentOps: docOpsSuccess + aiJobsCompleted,
         failedDocumentOps: docOpsFailed + aiJobsFailed,
+        pdfConversions,
+        pdfCompressions,
+        pdfMerges,
         aiRequests: aiMessagesCount + usageEventsCount,
       },
       system: {
@@ -303,7 +338,18 @@ export class AdminService {
       ];
     }
     if (params.role && params.role !== "ALL") {
-      where.role = params.role.toUpperCase();
+      const roleUpper = params.role.trim().toUpperCase();
+      if (roleUpper === "ADMIN") {
+        where.role = {
+          in: ["ADMIN", "OPERATIONS_ADMIN", "TEAM_ADMIN", "FINANCE_ADMIN", "SUPPORT_ADMIN"],
+        };
+      } else if (roleUpper === "SUPER_ADMIN") {
+        where.role = { in: ["SUPER_ADMIN", "MAIN_ADMIN"] };
+      } else if (roleUpper === "ALL_ADMINS") {
+        where.role = { in: [...ALL_ADMIN_DB_ROLES] };
+      } else {
+        where.role = roleUpper;
+      }
     }
     if (params.status === "ACTIVE") {
       where.isActive = true;
@@ -494,6 +540,15 @@ export class AdminService {
       },
       select: { id: true, email: true, isActive: true, suspendedAt: true, suspendedReason: true },
     });
+
+    if (!input.isActive) {
+      await prisma.refreshToken.updateMany({
+        where: { userId, revoked: false },
+        data: { revoked: true },
+      });
+      await PresenceService.markOffline(userId).catch(() => {});
+      adminEventsBus.emitDomainEvent("USER_LOGOUT");
+    }
 
     await AdminAuditService.log({
       actorId: actor.id,
@@ -810,6 +865,115 @@ export class AdminService {
     };
   }
 
+  public static async listAdmins() {
+    const rows = await prisma.user.findMany({
+      where: { role: { in: [...ALL_ADMIN_DB_ROLES] } },
+      orderBy: [{ role: "asc" }, { createdAt: "desc" }],
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        role: true,
+        isActive: true,
+        useCustomPermissions: true,
+        customPermissions: true,
+        lastLoginAt: true,
+        createdAt: true,
+      },
+    });
+    return {
+      items: rows.map((u) => ({
+        ...u,
+        effectivePermissions: [
+          ...resolveEffectivePermissions(u.role, u.useCustomPermissions, u.customPermissions),
+        ],
+      })),
+    };
+  }
+
+  public static async updateAdminDetails(
+    actor: AdminActor,
+    targetUserId: string,
+    input: { fullName?: string; isActive?: boolean }
+  ) {
+    if (normalizeAdminRole(actor.role) !== "SUPER_ADMIN") {
+      throw new AppError(403, "Forbidden", "Only Super Administrator can edit administrator details");
+    }
+
+    const target = await prisma.user.findUnique({
+      where: { id: targetUserId },
+      select: { id: true, email: true, fullName: true, role: true, isActive: true },
+    });
+    if (!target || !isAdminRole(target.role)) {
+      throw new AppError(404, "NotFound", "Administrator not found");
+    }
+
+    if (actor.id === targetUserId && input.isActive === false) {
+      throw new AppError(400, "BadRequest", "Administrators cannot deactivate their own account");
+    }
+
+    if (normalizeAdminRole(target.role) === "SUPER_ADMIN" && input.isActive === false) {
+      const activeSuperCount = await prisma.user.count({
+        where: { role: { in: ["SUPER_ADMIN", "MAIN_ADMIN"] }, isActive: true },
+      });
+      if (activeSuperCount <= 1) {
+        throw new AppError(400, "BadRequest", "Cannot deactivate the last active Super Administrator");
+      }
+    }
+
+    const data: Record<string, unknown> = {};
+    if (typeof input.fullName === "string") {
+      data.fullName = input.fullName.trim();
+    }
+    if (typeof input.isActive === "boolean") {
+      data.isActive = input.isActive;
+      data.suspendedAt = input.isActive ? null : new Date();
+      data.suspendedReason = input.isActive ? null : "Deactivated via Admin Management";
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: targetUserId },
+      data,
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        role: true,
+        isActive: true,
+        useCustomPermissions: true,
+        customPermissions: true,
+      },
+    });
+
+    if (input.isActive === false) {
+      await prisma.refreshToken.updateMany({
+        where: { userId: targetUserId, revoked: false },
+        data: { revoked: true },
+      });
+      await PresenceService.markOffline(targetUserId).catch(() => {});
+      adminEventsBus.emitDomainEvent("USER_LOGOUT");
+    }
+
+    await AdminAuditService.log({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "ADMIN_UPDATED",
+      targetType: "USER",
+      targetId: targetUserId,
+      result: "SUCCESS",
+      metadata: {
+        targetEmail: updated.email,
+        fullName: updated.fullName,
+        isActive: updated.isActive,
+      },
+      ipAddress: actor.ipAddress,
+      userAgent: actor.userAgent,
+    });
+
+    return updated;
+  }
+
   public static async handleDeletionRequest(
     actor: AdminActor,
     userId: string,
@@ -934,6 +1098,79 @@ export class AdminService {
         totalPages: Math.max(1, Math.ceil(total / params.limit)),
       },
     };
+  }
+
+  public static async updateUserSubscription(
+    actor: AdminActor,
+    userId: string,
+    input: {
+      storagePlan: "FREE" | "SUBSCRIPTION";
+      subscriptionStatus: "FREE" | "ACTIVE" | "CANCELLED" | "EXPIRED";
+      durationDays?: number;
+      reason: string;
+    }
+  ) {
+    const target = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, storagePlan: true, subscriptionStatus: true },
+    });
+    if (!target) {
+      throw new AppError(404, "NotFound", "User not found");
+    }
+
+    const now = new Date();
+    const isActiveSub =
+      input.storagePlan === "SUBSCRIPTION" && input.subscriptionStatus === "ACTIVE";
+    const days = Math.max(1, Math.min(3650, input.durationDays ?? 30));
+    const expiresAt = isActiveSub
+      ? new Date(now.getTime() + days * 24 * 60 * 60 * 1000)
+      : input.subscriptionStatus === "FREE"
+      ? null
+      : now;
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: {
+        storagePlan: input.storagePlan,
+        subscriptionStatus: input.subscriptionStatus,
+        subscriptionStartDate: isActiveSub ? now : undefined,
+        subscriptionEndDate: expiresAt,
+        subscriptionExpiresAt: expiresAt,
+        storageQuotaBytes: isActiveSub
+          ? BigInt(5 * 1024 * 1024 * 1024)
+          : BigInt(104857600),
+      },
+      select: {
+        id: true,
+        email: true,
+        storagePlan: true,
+        subscriptionStatus: true,
+        subscriptionExpiresAt: true,
+      },
+    });
+
+    await AdminAuditService.log({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "SUBSCRIPTION_MANAGED",
+      targetType: "USER",
+      targetId: userId,
+      result: "SUCCESS",
+      metadata: {
+        targetEmail: target.email,
+        previousPlan: target.storagePlan,
+        previousStatus: target.subscriptionStatus,
+        newPlan: updated.storagePlan,
+        newStatus: updated.subscriptionStatus,
+        reason: input.reason,
+      },
+      ipAddress: actor.ipAddress,
+      userAgent: actor.userAgent,
+    });
+
+    adminEventsBus.emitDomainEvent("SUBSCRIPTION_CHANGED");
+    return updated;
   }
 
   public static async getPayments(params: {
@@ -1110,7 +1347,14 @@ export class AdminService {
     const updated = await prisma.user.update({
       where: { id: actor.id },
       data: { email: normalizedEmail },
-      select: { id: true, email: true, fullName: true, role: true },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        role: true,
+        useCustomPermissions: true,
+        customPermissions: true,
+      },
     });
 
     await AdminAuditService.log({
@@ -1127,8 +1371,19 @@ export class AdminService {
     });
 
     return {
-      user: updated,
-      adminPermissions: [...getPermissionsForRole(updated.role)],
+      user: {
+        id: updated.id,
+        email: updated.email,
+        fullName: updated.fullName,
+        role: updated.role,
+      },
+      adminPermissions: [
+        ...resolveEffectivePermissions(
+          updated.role,
+          updated.useCustomPermissions,
+          updated.customPermissions
+        ),
+      ],
     };
   }
 

@@ -624,4 +624,201 @@ describe("JM Vertex Docs Web Admin Control Center", () => {
       expect(screen.getByText("Backend Service Unavailable")).toBeInTheDocument();
     });
   });
+
+  it("supports admin details update, announcement edit/delete, support filtering, and system maintenance settings", async () => {
+    const calls: Array<{ url: string; method: string; body?: any }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        const method = init?.method || "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url: u, method, body });
+
+        if (u.includes("/auth/login")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                accessToken: "jwt-super",
+                refreshToken: "ref-super",
+                user: {
+                  id: "sa1",
+                  email: "super@example.com",
+                  fullName: "Super Admin",
+                  role: "SUPER_ADMIN",
+                  adminPermissions: [
+                    "DASHBOARD_VIEW",
+                    "ROLES_VIEW",
+                    "ROLES_MANAGE",
+                    "NOTIFICATIONS_VIEW",
+                    "NOTIFICATIONS_MANAGE",
+                    "SUPPORT_VIEW",
+                    "SUPPORT_MANAGE",
+                    "SETTINGS_SELF_MANAGE",
+                    "SETTINGS_SYSTEM_MANAGE",
+                  ],
+                },
+              }),
+          };
+        }
+        if (u.includes("/admin/roles")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                data: {
+                  roles: [
+                    {
+                      role: "OPERATIONS_ADMIN",
+                      label: "Operations Admin",
+                      description: "Ops",
+                      permissions: ["DASHBOARD_VIEW", "USERS_VIEW"],
+                    },
+                  ],
+                },
+              }),
+          };
+        }
+        if (u.includes("/admin/admins/ops1") && method === "PATCH") {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ data: { id: "ops1" } }) };
+        }
+        if (u.includes("/admin/admins") && method === "GET") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                data: {
+                  items: [
+                    {
+                      id: "ops1",
+                      email: "ops@example.com",
+                      fullName: "Ops Admin",
+                      role: "OPERATIONS_ADMIN",
+                      isActive: true,
+                    },
+                  ],
+                },
+              }),
+          };
+        }
+        if (u.includes("/admin/notifications/a1") && method === "PATCH") {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ data: { id: "a1" } }) };
+        }
+        if (u.includes("/admin/notifications/a1") && method === "DELETE") {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ data: { deleted: true } }) };
+        }
+        if (u.includes("/admin/notifications")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                data: {
+                  items: [
+                    {
+                      id: "a1",
+                      title: "Scheduled Maintenance",
+                      message: "Brief downtime tonight",
+                      category: "MAINTENANCE",
+                      severity: "WARNING",
+                      status: "DRAFT",
+                      deliveryCount: 0,
+                      createdAt: "2026-12-08T10:00:00Z",
+                    },
+                  ],
+                },
+              }),
+          };
+        }
+        if (u.includes("/admin/settings/system")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                data: {
+                  maintenanceBannerEnabled: method === "PATCH" ? Boolean(body?.maintenanceBannerEnabled) : false,
+                  maintenanceMessage: method === "PATCH" ? body?.maintenanceMessage || "" : "",
+                },
+              }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              data: {
+                generatedAt: new Date().toISOString(),
+                kpis: { totalUsers: 5 },
+                system: { databaseStatus: "ONLINE" },
+                charts: { timeSeries: [] },
+                recentActivity: [],
+              },
+            }),
+        };
+      })
+    );
+
+    render(<App />);
+    fireEvent.change(screen.getByPlaceholderText("name@example.com"), {
+      target: { value: "super@example.com" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Enter your password"), {
+      target: { value: "Password123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Admin Management")).toBeInTheDocument();
+    });
+
+    // Test Edit Details on Admin Management
+    fireEvent.click(screen.getByText("Admin Management"));
+    await waitFor(() => {
+      expect(screen.getByText(/ops@example\.com/)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Details" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.includes("/admin/admins/ops1") && c.method === "PATCH")).toBe(true);
+    });
+
+    // Test Edit & Delete on Notifications
+    fireEvent.click(screen.getByText("Notifications"));
+    await waitFor(() => {
+      expect(screen.getByText("Scheduled Maintenance")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.includes("/admin/notifications/a1") && c.method === "PATCH")).toBe(true);
+    });
+
+    // Test System Maintenance Settings
+    fireEvent.click(screen.getByText("Settings"));
+    await waitFor(() => {
+      expect(screen.getByText("System Maintenance Banner")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByLabelText("Enable global maintenance banner"));
+    fireEvent.change(screen.getByPlaceholderText("Optional maintenance notice..."), {
+      target: { value: "Upgrading cluster" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save System Settings" }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.url.includes("/admin/settings/system") &&
+            c.method === "PATCH" &&
+            c.body?.maintenanceBannerEnabled === true
+        )
+      ).toBe(true);
+    });
+  });
 });

@@ -31,16 +31,44 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const existing = await prisma.user.findUnique({
+  const exact = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, email: true, role: true, isActive: true },
+    select: { id: true, email: true, role: true, isActive: true, passwordHash: true },
   });
+  const existing =
+    exact ||
+    (await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+      select: { id: true, email: true, role: true, isActive: true, passwordHash: true },
+    }));
 
   if (existing) {
     const previousRole = existing.role;
+    const bootstrapPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD || "";
+    const updateData: { role: string; isActive: boolean; passwordHash?: string; email?: string } = {
+      role: "SUPER_ADMIN",
+      isActive: true,
+    };
+
+    if (!existing.passwordHash) {
+      if (bootstrapPassword.length < 8) {
+        console.error(
+          `[Bootstrap] Account '${existing.email}' has no password hash (e.g. Google-only registration).\n` +
+            "Set BOOTSTRAP_ADMIN_PASSWORD (>= 8 characters) in the shell environment when promoting it so password login can succeed."
+        );
+        await prisma.$disconnect();
+        process.exit(1);
+      }
+      updateData.passwordHash = await hashPassword(bootstrapPassword);
+    }
+
+    if (existing.email !== email && !exact) {
+      updateData.email = email;
+    }
+
     await prisma.user.update({
       where: { id: existing.id },
-      data: { role: "SUPER_ADMIN", isActive: true },
+      data: updateData,
     });
 
     await AdminAuditService.log({

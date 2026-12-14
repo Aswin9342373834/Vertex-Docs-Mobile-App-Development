@@ -129,7 +129,13 @@ export async function runRealAiSmokeTests(): Promise<{ results: SmokeCheckItem[]
     const regRes = await fetch(`${baseUrl}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: userEmail, password, fullName: "AI Smoke Tester" }),
+      body: JSON.stringify({
+        email: userEmail,
+        password,
+        fullName: "AI Smoke Tester",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
+      }),
     });
     const regJson: any = await regRes.json();
     token = regJson.accessToken;
@@ -148,7 +154,13 @@ export async function runRealAiSmokeTests(): Promise<{ results: SmokeCheckItem[]
     const regBRes = await fetch(`${baseUrl}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: userBEmail, password, fullName: "User B Isolation" }),
+      body: JSON.stringify({
+        email: userBEmail,
+        password,
+        fullName: "User B Isolation",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
+      }),
     });
     const regBJson: any = await regBRes.json();
     userBToken = regBJson.accessToken;

@@ -8,10 +8,9 @@ import '../../auth/models/user_model.dart';
 class AdminDashboardHeader extends StatelessWidget {
   final UserModel user;
   final String moduleTitle;
-  final bool isDark;
   final VoidCallback onMenuTap;
   final VoidCallback? onNotificationsTap;
-  final VoidCallback onToggleTheme;
+  final VoidCallback? onSwitchToUserDashboard;
   final VoidCallback onRefresh;
   final VoidCallback onLogout;
 
@@ -19,10 +18,9 @@ class AdminDashboardHeader extends StatelessWidget {
     super.key,
     required this.user,
     required this.moduleTitle,
-    required this.isDark,
     required this.onMenuTap,
     this.onNotificationsTap,
-    required this.onToggleTheme,
+    this.onSwitchToUserDashboard,
     required this.onRefresh,
     required this.onLogout,
   });
@@ -52,16 +50,20 @@ class AdminDashboardHeader extends StatelessWidget {
       child: SafeArea(
         bottom: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 10, 10, 12),
+          padding: const EdgeInsets.fromLTRB(6, 10, 8, 12),
           child: Row(
             children: [
               IconButton(
                 tooltip: 'Open navigation menu',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 icon: const Icon(Icons.menu_rounded, color: Colors.white),
                 onPressed: onMenuTap,
               ),
-              const VertexLogo(size: 36),
-              const SizedBox(width: 10),
+              const SizedBox(width: 2),
+              const VertexLogo(size: 34),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -73,7 +75,7 @@ class AdminDashboardHeader extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 16,
+                        fontSize: 15,
                         fontWeight: FontWeight.w800,
                         letterSpacing: -0.2,
                       ),
@@ -82,6 +84,7 @@ class AdminDashboardHeader extends StatelessWidget {
                     Row(
                       children: [
                         Flexible(
+                          fit: FlexFit.loose,
                           child: Text(
                             moduleTitle == 'Overview'
                                 ? 'Admin Dashboard'
@@ -90,35 +93,41 @@ class AdminDashboardHeader extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: Colors.white.withValues(alpha: 0.82),
-                              fontSize: 12,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w500,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.emeraldGreen.withValues(
-                              alpha: 0.28,
+                        const SizedBox(width: 5),
+                        Flexible(
+                          fit: FlexFit.loose,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
                             ),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
+                            decoration: BoxDecoration(
                               color: AppColors.emeraldGreen.withValues(
-                                alpha: 0.7,
+                                alpha: 0.28,
+                              ),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: AppColors.emeraldGreen.withValues(
+                                  alpha: 0.7,
+                                ),
                               ),
                             ),
-                          ),
-                          child: Text(
-                            roleLabel,
-                            style: const TextStyle(
-                              color: Color(0xFFB9F6CA),
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.4,
+                            child: Text(
+                              roleLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              softWrap: false,
+                              style: const TextStyle(
+                                color: Color(0xFFB9F6CA),
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.3,
+                              ),
                             ),
                           ),
                         ),
@@ -127,35 +136,47 @@ class AdminDashboardHeader extends StatelessWidget {
                   ],
                 ),
               ),
+              if (onSwitchToUserDashboard != null)
+                IconButton(
+                  key: const Key('admin_header_user_dashboard_btn'),
+                  tooltip: 'Switch to User Dashboard',
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(6),
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  icon: const Icon(Icons.home_rounded, size: 21, color: Colors.white),
+                  onPressed: onSwitchToUserDashboard,
+                ),
               if (onNotificationsTap != null)
                 IconButton(
                   tooltip: 'Notifications',
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(6),
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                   icon: const Icon(
                     Icons.notifications_none_rounded,
+                    size: 21,
                     color: Colors.white,
                   ),
                   onPressed: onNotificationsTap,
                 ),
               IconButton(
-                tooltip: isDark
-                    ? 'Switch to Light Mode'
-                    : 'Switch to Dark Mode',
-                icon: Icon(
-                  isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                  color: Colors.white,
-                ),
-                onPressed: onToggleTheme,
-              ),
-              IconButton(
                 tooltip: 'Refresh',
-                icon: const Icon(Icons.refresh_rounded, color: Colors.white),
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                icon: const Icon(Icons.refresh_rounded, size: 21, color: Colors.white),
                 onPressed: onRefresh,
               ),
+              const SizedBox(width: 2),
               PopupMenuButton<String>(
                 tooltip: 'Administrator Profile',
                 offset: const Offset(0, 44),
                 onSelected: (value) {
-                  if (value == 'logout') onLogout();
+                  if (value == 'user_dashboard') {
+                    onSwitchToUserDashboard?.call();
+                  } else if (value == 'logout') {
+                    onLogout();
+                  }
                 },
                 itemBuilder: (ctx) => [
                   PopupMenuItem<String>(
@@ -183,6 +204,21 @@ class AdminDashboardHeader extends StatelessWidget {
                     ),
                   ),
                   const PopupMenuDivider(),
+                  if (onSwitchToUserDashboard != null)
+                    PopupMenuItem<String>(
+                      value: 'user_dashboard',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.home_rounded,
+                            size: 18,
+                            color: AppColors.primaryColor(ctx),
+                          ),
+                          const SizedBox(width: 8),
+                          const Text('User Dashboard'),
+                        ],
+                      ),
+                    ),
                   PopupMenuItem<String>(
                     value: 'logout',
                     child: Row(
@@ -340,7 +376,7 @@ class AdminStatCard extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(11),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: AppColors.borderColor(context)),
@@ -383,15 +419,21 @@ class AdminStatCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textColor(context),
+              const SizedBox(height: 3),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textColor(context),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(height: 2),

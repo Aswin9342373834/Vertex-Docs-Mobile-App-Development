@@ -26,6 +26,8 @@ async function runE2EVerification() {
         email: testEmail,
         password: testPassword,
         fullName: "E2E Assistant Test User",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
       }),
     });
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   Bot,
@@ -40,6 +40,8 @@ export const OverviewPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [liveConnected, setLiveConnected] = useState(false);
+  const daysRef = useRef<number>(days);
+  daysRef.current = days;
 
   const load = async (selectedDays = days) => {
     setLoading(true);
@@ -68,11 +70,19 @@ export const OverviewPage: React.FC = () => {
 
   // Real-time SSE updates using single-use short-lived ticket (no JWT in URL)
   useEffect(() => {
-    if (days !== 30 || typeof EventSource === "undefined") return;
+    if (typeof EventSource === "undefined") return;
 
     let disposed = false;
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        void connect();
+      }, 5000);
+    };
 
     const connect = async () => {
       if (disposed) return;
@@ -88,8 +98,16 @@ export const OverviewPage: React.FC = () => {
           try {
             const parsed = JSON.parse(ev.data);
             if (parsed?.overview) {
-              setData(parsed.overview);
               setLiveConnected(true);
+              if (daysRef.current === 30) {
+                setData(parsed.overview);
+              } else {
+                void apiRequest(`/admin/dashboard?days=${daysRef.current}`)
+                  .then((r) => {
+                    if (!disposed && r?.data) setData(r.data);
+                  })
+                  .catch(() => {});
+              }
             }
             if (parsed?.presence) {
               setPresence(parsed.presence);
@@ -102,14 +120,11 @@ export const OverviewPage: React.FC = () => {
           setLiveConnected(false);
           es?.close();
           es = null;
-          if (!disposed) {
-            reconnectTimer = setTimeout(() => {
-              void connect();
-            }, 5000);
-          }
+          scheduleReconnect();
         };
       } catch {
         setLiveConnected(false);
+        scheduleReconnect();
       }
     };
 
@@ -121,7 +136,7 @@ export const OverviewPage: React.FC = () => {
       es?.close();
       setLiveConnected(false);
     };
-  }, [days]);
+  }, []);
 
   if (loading && !data) return <LoadingSkeleton rows={6} />;
   if (error && !data) return <ErrorBanner message={error} onRetry={() => void load()} />;

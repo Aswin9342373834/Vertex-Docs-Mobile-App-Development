@@ -151,24 +151,29 @@ export class PresenceService {
 
     const onlineCutoff = new Date(now.getTime() - PRESENCE_ONLINE_WINDOW_MS);
 
-    const [users, activeSessionGroups, recentLogs] = await Promise.all([
-      prisma.user.findMany({
+    const [totalUsersCount, activePresences, activeSessionGroups, recentLogs] = await Promise.all([
+      prisma.user.count(),
+      prisma.userPresence.findMany({
+        where: {
+          status: "ONLINE",
+          lastSeenAt: { gte: onlineCutoff },
+          user: { isActive: true },
+        },
         select: {
-          id: true,
-          fullName: true,
-          email: true,
-          role: true,
-          isActive: true,
-          lastLoginAt: true,
-          userPresence: {
+          status: true,
+          lastSeenAt: true,
+          user: {
             select: {
-              status: true,
-              lastSeenAt: true,
+              id: true,
+              fullName: true,
+              email: true,
+              role: true,
+              isActive: true,
+              lastLoginAt: true,
             },
           },
         },
-        orderBy: [{ lastLoginAt: "desc" }, { createdAt: "desc" }],
-        take: Math.max(limit, 100),
+        orderBy: { lastSeenAt: "desc" },
       }),
       prisma.refreshToken.groupBy({
         by: ["userId"],
@@ -200,45 +205,66 @@ export class PresenceService {
     }
 
     const onlineUsers: PresenceUserEntry[] = [];
-    const offlineUsers: PresenceUserEntry[] = [];
+    const onlineIds = new Set<string>();
 
-    for (const u of users) {
+    for (const row of activePresences) {
+      const u = row.user;
       const sessionCount = sessionCountMap.get(u.id) || 0;
-      const hasRecentHeartbeat = Boolean(
-        u.isActive &&
-          u.userPresence &&
-          u.userPresence.status === "ONLINE" &&
-          u.userPresence.lastSeenAt >= onlineCutoff &&
-          sessionCount > 0
-      );
+      if (sessionCount <= 0) continue;
 
-      const entry: PresenceUserEntry = {
+      onlineIds.add(u.id);
+      onlineUsers.push({
         id: u.id,
         fullName: u.fullName,
         email: u.email,
         role: u.role,
         isActive: u.isActive,
-        status: hasRecentHeartbeat ? "ONLINE" : "OFFLINE",
-        lastActiveAt: u.userPresence?.lastSeenAt ?? u.lastLoginAt ?? null,
+        status: "ONLINE",
+        lastActiveAt: row.lastSeenAt,
         lastLoginAt: u.lastLoginAt,
         activeSessionCount: sessionCount,
-      };
-
-      if (hasRecentHeartbeat) {
-        onlineUsers.push(entry);
-      } else {
-        offlineUsers.push(entry);
-      }
+      });
     }
+
+    const offlineRawUsers = await prisma.user.findMany({
+      where: onlineIds.size > 0 ? { id: { notIn: Array.from(onlineIds) } } : undefined,
+      select: {
+        id: true,
+        fullName: true,
+        email: true,
+        role: true,
+        isActive: true,
+        lastLoginAt: true,
+        userPresence: {
+          select: {
+            lastSeenAt: true,
+          },
+        },
+      },
+      orderBy: [{ lastLoginAt: "desc" }, { createdAt: "desc" }],
+      take: limit,
+    });
+
+    const offlineUsers: PresenceUserEntry[] = offlineRawUsers.map((u) => ({
+      id: u.id,
+      fullName: u.fullName,
+      email: u.email,
+      role: u.role,
+      isActive: u.isActive,
+      status: "OFFLINE",
+      lastActiveAt: u.userPresence?.lastSeenAt ?? u.lastLoginAt ?? null,
+      lastLoginAt: u.lastLoginAt,
+      activeSessionCount: sessionCountMap.get(u.id) || 0,
+    }));
 
     return {
       serverTime: now.toISOString(),
       onlineWindowSeconds: Math.floor(PRESENCE_ONLINE_WINDOW_MS / 1000),
       onlineCount: onlineUsers.length,
-      offlineCount: offlineUsers.length,
+      offlineCount: Math.max(0, totalUsersCount - onlineUsers.length),
       activeSessionsCount,
       onlineUsers: onlineUsers.slice(0, limit),
-      offlineUsers: offlineUsers.slice(0, limit),
+      offlineUsers,
       recentAuthEvents: recentLogs.map((log) => ({
         id: log.id,
         email: log.email,

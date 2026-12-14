@@ -1300,7 +1300,7 @@ class PdfToolRegistry {
       name: 'PDF Reader',
       categoryName: 'Organize PDF',
       category: PdfToolCategory.organize,
-      description: 'Smooth vertical page scrolling, continuous viewing, full-text search, outline navigation, reading progress, and dark mode.',
+      description: 'Smooth vertical page scrolling, continuous viewing, full-text search, outline navigation, and reading progress.',
       inputExtensions: ['pdf'],
       outputExtensions: ['pdf'],
       processingEngine: 'PdfReaderService / LocalPdfService',

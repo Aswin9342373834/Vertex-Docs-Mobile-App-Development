@@ -86,7 +86,7 @@ class ApiConfig {
   static const String wifiDefaultUrl = 'http://192.168.1.6:5000/api';
   static const String emulatorDefaultUrl = 'http://10.0.2.2:5000/api';
   static const String productionDefaultUrl =
-      'https://vertex-docs-mobile-app-development.onrender.com/api';
+    'https://vertex-backend-wpyc.onrender.com/api';
 
   static const String defaultDevelopmentUrl = usbDefaultUrl;
   static const String defaultProductionUrl = productionDefaultUrl;

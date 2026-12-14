@@ -46,6 +46,8 @@ async function runTestSuite() {
         email: seedEmail,
         password: seedPassword,
         fullName: seedFullName,
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
       }),
     });
     const regData = (await regRes.json()) as any;
@@ -340,6 +342,8 @@ async function runTestSuite() {
             email: `reg-test-${Date.now()}-${i}@example.com`,
             password: "SecurePassword123!",
             fullName: `User ${i}`,
+            termsAccepted: true,
+            privacyNoticeAcknowledged: true,
           }),
         });
         assert(res.status === 201, `Expected 201 on registration ${i}, got ${res.status}`);
@@ -357,6 +361,8 @@ async function runTestSuite() {
           email: `reg-test-${Date.now()}-11@example.com`,
           password: "SecurePassword123!",
           fullName: "User 11",
+          termsAccepted: true,
+          privacyNoticeAcknowledged: true,
         }),
       });
       assert(reg11.status === 429, `Expected 429 for registration limit, got ${reg11.status}`);

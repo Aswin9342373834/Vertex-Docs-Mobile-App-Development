@@ -4,11 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../../core/theme/theme_provider.dart';
 import '../../auth/models/user_model.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../services/admin_api_service.dart';
 import '../widgets/admin_dashboard_cards.dart';
+import '../widgets/tool_usage_analytics_view.dart';
 
 class _AdminModule {
   final String id;
@@ -38,6 +38,12 @@ const List<_AdminModule> _allAdminModules = [
     'documents',
     'Document Analytics',
     Icons.analytics_rounded,
+    'DOCUMENTS_VIEW',
+  ),
+  _AdminModule(
+    'tool_analytics',
+    'Tool Usage & Time Tracking',
+    Icons.query_stats_rounded,
     'DOCUMENTS_VIEW',
   ),
   _AdminModule('storage', 'Storage', Icons.cloud_done_rounded, 'STORAGE_VIEW'),
@@ -130,6 +136,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final TextEditingController _settingsEmailPassCtrl = TextEditingController();
   final TextEditingController _settingsCurPassCtrl = TextEditingController();
   final TextEditingController _settingsNewPassCtrl = TextEditingController();
+  final TextEditingController _maintenanceMsgCtrl = TextEditingController();
+
+  int _usersPage = 1;
+  String _usersRoleFilter = 'ALL';
+  String _usersStatusFilter = 'ALL';
+  String _paymentsStatusFilter = 'ALL';
+  String _supportStatusFilter = 'ALL';
+  bool _maintenanceEnabled = false;
 
   String _analyticsSubTab = 'documents';
   bool _loginHistoryOnly = false;
@@ -164,7 +178,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     _settingsEmailPassCtrl.dispose();
     _settingsCurPassCtrl.dispose();
     _settingsNewPassCtrl.dispose();
+    _maintenanceMsgCtrl.dispose();
     super.dispose();
+  }
+
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   void _selectModule(String moduleId, {String? analyticsTab}) {
@@ -187,6 +209,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     if (_activeModule == 'analytics') {
       if (user == null) return _analyticsSubTab;
       final allowedTabs = <String>[
+        if (user.hasAdminPermission('DOCUMENTS_VIEW')) 'tool_analytics',
         if (user.hasAdminPermission('DOCUMENTS_VIEW')) 'documents',
         if (user.hasAdminPermission('AI_VIEW')) 'ai',
         if (user.hasAdminPermission('STORAGE_VIEW')) 'storage',
@@ -223,7 +246,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           }
           break;
         case 'users':
-          _users = await _service.listUsers(search: _userSearchController.text);
+          _users = await _service.listUsers(
+            page: _usersPage,
+            search: _userSearchController.text,
+            role: _usersRoleFilter,
+            status: _usersStatusFilter,
+          );
           try {
             _presence = await _service.getPresence();
           } catch (_) {}
@@ -232,13 +260,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           _subscriptions = await _service.getSubscriptions();
           break;
         case 'payments':
-          _payments = await _service.getPayments();
+          _payments = await _service.getPayments(status: _paymentsStatusFilter);
           break;
         case 'ai':
           _aiData = await _service.getAiManagement();
           break;
         case 'documents':
           _docAnalytics = await _service.getDocumentAnalytics();
+          break;
+        case 'tool_analytics':
+          // Managed directly by ToolUsageAnalyticsView
           break;
         case 'storage':
           _storageData = await _service.getStorageOverview();
@@ -247,20 +278,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           _notifications = await _service.getNotifications();
           break;
         case 'support':
-          _tickets = await _service.getSupportTickets();
+          _tickets = await _service.getSupportTickets(
+            status: _supportStatusFilter,
+          );
           break;
         case 'health':
           _healthData = await _service.getSystemHealth();
           break;
         case 'roles':
-          final results = await Future.wait([
-            _service.getRolesMatrix(),
-            _service.listUsers(limit: 50),
-          ]);
-          _rolesData = results[0] as Map<String, dynamic>;
-          _adminUsers = (results[1] as List<AdminUserItem>)
-              .where((u) => u.role.toUpperCase() != 'USER')
-              .toList();
+          final rolesRes = await _service.getRolesMatrix();
+          _rolesData = rolesRes;
+          List<AdminUserItem>? loadedAdmins;
+          try {
+            final directAdmins = (await _service.listAdmins())
+                .where((u) => u.role.toUpperCase() != 'USER')
+                .toList();
+            if (directAdmins.isNotEmpty) {
+              loadedAdmins = directAdmins;
+            }
+          } catch (_) {
+            // Fall back to /admin/users for compatibility with legacy mocks
+          }
+          if (loadedAdmins == null) {
+            final usersRes = await _service.listUsers(limit: 50);
+            loadedAdmins = usersRes
+                .where((u) => u.role.toUpperCase() != 'USER')
+                .toList();
+          }
+          _adminUsers = loadedAdmins;
           break;
         case 'audit':
         case 'login_history':
@@ -271,6 +316,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           }
           break;
         case 'settings':
+          if (user != null &&
+              user.hasAdminPermission('SETTINGS_SYSTEM_MANAGE')) {
+            try {
+              final sys = await _service.getSystemSettings();
+              _maintenanceEnabled = sys['maintenanceBannerEnabled'] == true;
+              _maintenanceMsgCtrl.text =
+                  sys['maintenanceMessage']?.toString() ?? '';
+            } catch (_) {}
+          }
           break;
       }
       if (mounted) {
@@ -401,6 +455,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
     String navTargetId = effectiveModuleId;
     if (navTargetId == 'documents' ||
+        navTargetId == 'tool_analytics' ||
         navTargetId == 'ai' ||
         navTargetId == 'storage' ||
         navTargetId == 'health') {
@@ -410,9 +465,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
     final navIdx = bottomNavItems.indexWhere((m) => m.id == navTargetId);
     final selectedNavIndex = navIdx >= 0 ? navIdx : 0;
-
-    final themeProvider = context.watch<ThemeProvider>();
-    final isDark = AppColors.isDarkMode(context);
 
     return Scaffold(
       backgroundColor: AppColors.backgroundColor(context),
@@ -495,6 +547,29 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   },
                 ),
               ),
+              const Divider(height: 1),
+              ListTile(
+                key: const Key('admin_drawer_user_dashboard_item'),
+                leading: Icon(
+                  Icons.home_rounded,
+                  color: AppColors.primaryColor(context),
+                ),
+                title: Text(
+                  'User Dashboard',
+                  style: TextStyle(color: AppColors.textColor(context)),
+                ),
+                subtitle: Text(
+                  'Return to normal workspace',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondaryColor(context),
+                  ),
+                ),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _switchToUserDashboard();
+                },
+              ),
               ListTile(
                 leading: Icon(Icons.logout_rounded, color: AppColors.error),
                 title: Text('Logout', style: TextStyle(color: AppColors.error)),
@@ -510,14 +585,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             AdminDashboardHeader(
               user: user,
               moduleTitle: currentTitle,
-              isDark: isDark,
               onMenuTap: () => Scaffold.of(scaffoldCtx).openDrawer(),
+              onSwitchToUserDashboard: _switchToUserDashboard,
               onNotificationsTap: user.hasAdminPermission('NOTIFICATIONS_VIEW')
                   ? () => _selectModule('notifications')
                   : null,
-              onToggleTheme: () => themeProvider.setThemeMode(
-                isDark ? ThemeMode.light : ThemeMode.dark,
-              ),
               onRefresh: () => _loadActiveModule(),
               onLogout: () => _handleLogout(auth),
             ),
@@ -564,6 +636,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
+  void _switchToUserDashboard() {
+    if (!mounted) return;
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    } else {
+      Navigator.of(context).pushReplacementNamed('/dashboard');
+    }
+  }
+
   Future<void> _handleLogout(AuthProvider auth) async {
     final nav = Navigator.of(context);
     await auth.logout();
@@ -606,13 +687,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case 'analytics':
         return _buildAnalyticsHub(context, user);
       case 'subscriptions':
-        return _buildSubscriptions(context);
+        return _buildSubscriptions(context, user);
       case 'payments':
         return _buildPayments(context, user);
       case 'ai':
         return _buildAiUsage(context);
       case 'documents':
         return _buildDocuments(context);
+      case 'tool_analytics':
+        return ToolUsageAnalyticsView(api: _service);
       case 'storage':
         return _buildStorage(context);
       case 'notifications':
@@ -635,6 +718,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   Widget _buildAnalyticsHub(BuildContext context, UserModel user) {
     final tabs = <_AdminModule>[
+      if (user.hasAdminPermission('DOCUMENTS_VIEW'))
+        const _AdminModule(
+          'tool_analytics',
+          'Tool Usage & Time Tracking',
+          Icons.query_stats_rounded,
+          'DOCUMENTS_VIEW',
+        ),
       if (user.hasAdminPermission('DOCUMENTS_VIEW'))
         const _AdminModule(
           'documents',
@@ -681,6 +771,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         break;
       case 'health':
         content = _buildSystemHealth(context);
+        break;
+      case 'tool_analytics':
+        content = ToolUsageAnalyticsView(api: _service);
         break;
       case 'documents':
       default:
@@ -800,10 +893,29 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               label: 'Total Users',
               value: '${s.totalUsers}',
               subtitle:
-                  '${s.activeUsers} active • ${s.suspendedUsers} suspended',
+                  '${s.activeUsers} active • ${s.suspendedUsers} inactive',
               icon: Icons.people_rounded,
               accentColor: AppColors.emeraldGreen,
               onTap: canUsers ? () => _selectModule('users') : null,
+            ),
+            AdminStatCard(
+              label: 'Total Admins',
+              value: '${s.totalAdmins}',
+              subtitle: 'Admin & Super Admin accounts',
+              icon: Icons.admin_panel_settings_rounded,
+              accentColor: AppColors.forestGreen,
+              onTap: user.hasAdminPermission('ROLES_VIEW')
+                  ? () => _selectModule('roles')
+                  : null,
+            ),
+            AdminStatCard(
+              label: 'PDF Tools & AI',
+              value: '${s.completedDocumentOps}',
+              subtitle:
+                  'Conv: ${s.pdfConversions} • Comp: ${s.pdfCompressions} • Merge: ${s.pdfMerges} • AI: ${s.aiRequests}',
+              icon: Icons.picture_as_pdf_rounded,
+              accentColor: const Color(0xFF0284C7),
+              onTap: canDocs ? () => _selectModule('documents') : null,
             ),
             AdminStatCard(
               label: 'Verified Revenue',
@@ -1193,7 +1305,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ),
           ),
         Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
           child: Row(
             children: [
               Expanded(
@@ -1202,13 +1314,83 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   decoration: const InputDecoration(
                     hintText: 'Search name, email, or ID...',
                   ),
-                  onSubmitted: (_) => _loadActiveModule(),
+                  onSubmitted: (_) {
+                    setState(() => _usersPage = 1);
+                    _loadActiveModule();
+                  },
                 ),
               ),
               const SizedBox(width: 8),
               ElevatedButton(
-                onPressed: () => _loadActiveModule(),
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(88, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                ),
+                onPressed: () {
+                  setState(() => _usersPage = 1);
+                  _loadActiveModule();
+                },
                 child: const Text('Search'),
+              ),
+            ],
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              DropdownButton<String>(
+                value: _usersRoleFilter,
+                items: const [
+                  DropdownMenuItem(value: 'ALL', child: Text('Role: All')),
+                  DropdownMenuItem(value: 'USER', child: Text('USER')),
+                  DropdownMenuItem(value: 'ADMIN', child: Text('ADMIN')),
+                  DropdownMenuItem(
+                    value: 'OPERATIONS_ADMIN',
+                    child: Text('OPERATIONS_ADMIN'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'FINANCE_ADMIN',
+                    child: Text('FINANCE_ADMIN'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'SUPPORT_ADMIN',
+                    child: Text('SUPPORT_ADMIN'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'SUPER_ADMIN',
+                    child: Text('SUPER_ADMIN'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _usersRoleFilter = v;
+                    _usersPage = 1;
+                  });
+                  _loadActiveModule();
+                },
+              ),
+              const SizedBox(width: 12),
+              DropdownButton<String>(
+                value: _usersStatusFilter,
+                items: const [
+                  DropdownMenuItem(value: 'ALL', child: Text('Status: All')),
+                  DropdownMenuItem(value: 'ACTIVE', child: Text('ACTIVE')),
+                  DropdownMenuItem(
+                    value: 'SUSPENDED',
+                    child: Text('SUSPENDED'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() {
+                    _usersStatusFilter = v;
+                    _usersPage = 1;
+                  });
+                  _loadActiveModule();
+                },
               ),
             ],
           ),
@@ -1227,6 +1409,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         vertical: 6,
                       ),
                       child: ListTile(
+                        onTap: () => _showUserDetailSheet(
+                          context,
+                          u.id,
+                          canManage,
+                        ),
                         title: Text(
                           u.fullName ?? u.email,
                           style: TextStyle(color: AppColors.textColor(context)),
@@ -1260,11 +1447,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                     '${u.isActive ? "Suspend" : "Reactivate"} ${u.email}?',
                                   );
                                   if (ok) {
-                                    await _service.updateUserStatus(
-                                      u.id,
-                                      !u.isActive,
-                                    );
-                                    _loadActiveModule();
+                                    try {
+                                      await _service.updateUserStatus(
+                                        u.id,
+                                        !u.isActive,
+                                      );
+                                      _showSnack(
+                                        'Updated account status for ${u.email}',
+                                      );
+                                      _loadActiveModule();
+                                    } catch (e) {
+                                      _showSnack(e.toString());
+                                    }
                                   }
                                 },
                               ),
@@ -1277,14 +1471,28 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                     'Assign $role to ${u.email}?',
                                   );
                                   if (ok) {
-                                    await _service.updateUserRole(u.id, role);
-                                    _loadActiveModule();
+                                    try {
+                                      await _service.updateUserRole(
+                                        u.id,
+                                        role,
+                                      );
+                                      _showSnack(
+                                        'Updated role for ${u.email} to $role',
+                                      );
+                                      _loadActiveModule();
+                                    } catch (e) {
+                                      _showSnack(e.toString());
+                                    }
                                   }
                                 },
                                 itemBuilder: (_) => const [
                                   PopupMenuItem(
                                     value: 'USER',
                                     child: Text('USER'),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'ADMIN',
+                                    child: Text('ADMIN'),
                                   ),
                                   PopupMenuItem(
                                     value: 'SUPPORT_ADMIN',
@@ -1311,13 +1519,142 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   },
                 ),
         ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              TextButton(
+                onPressed: _usersPage > 1
+                    ? () {
+                        setState(() => _usersPage--);
+                        _loadActiveModule();
+                      }
+                    : null,
+                child: const Text('Previous'),
+              ),
+              Text('Page $_usersPage'),
+              TextButton(
+                onPressed: _users.length >= 20
+                    ? () {
+                        setState(() => _usersPage++);
+                        _loadActiveModule();
+                      }
+                    : null,
+                child: const Text('Next'),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
 
-  Widget _buildSubscriptions(BuildContext context) {
+  Future<void> _showUserDetailSheet(
+    BuildContext context,
+    String userId,
+    bool canManage,
+  ) async {
+    Map<String, dynamic>? detail;
+    try {
+      detail = await _service.getUserDetail(userId);
+    } catch (e) {
+      _showSnack(e.toString());
+      return;
+    }
+    if (!context.mounted) return;
+    final opStats = detail['operationStats'] as Map<String, dynamic>? ?? {};
+    final deletionRequested = detail['deletionRequested'] == true;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              detail?['fullName']?.toString() ??
+                  detail?['email']?.toString() ??
+                  'User Details',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text('${detail?['email']} • ${detail?['role']}'),
+            const SizedBox(height: 12),
+            Text(
+              'Plan: ${detail?['storagePlan']} (${detail?['subscriptionStatus']}) • Documents: ${detail?['documentCount'] ?? 0}',
+            ),
+            Text(
+              'AI Used Today: ${detail?['aiRequestsToday'] ?? 0} • Completed Ops: ${opStats['completed'] ?? 0} • Failed Ops: ${opStats['failed'] ?? 0}',
+            ),
+            if (deletionRequested && canManage) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Deletion Request: ${detail?['deletionReason'] ?? 'Requested by user'}',
+                style: TextStyle(color: AppColors.error),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(110, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    ),
+                    onPressed: () async {
+                      try {
+                        await _service.handleUserDeletionRequest(
+                          userId,
+                          'CLEAR_REQUEST',
+                        );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        _showSnack('Deletion request cleared.');
+                        _loadActiveModule();
+                      } catch (e) {
+                        _showSnack(e.toString());
+                      }
+                    },
+                    child: const Text('Clear Request'),
+                  ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(140, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    ),
+                    onPressed: () async {
+                      try {
+                        await _service.handleUserDeletionRequest(
+                          userId,
+                          'APPROVE_DEACTIVATE',
+                        );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        _showSnack('User deactivated per deletion request.');
+                        _loadActiveModule();
+                      } catch (e) {
+                        _showSnack(e.toString());
+                      }
+                    },
+                    child: const Text('Approve & Deactivate'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSubscriptions(BuildContext context, UserModel user) {
     final s = _subscriptions?['summary'] as Map<String, dynamic>? ?? {};
     final txs = _subscriptions?['transactions'] as List<dynamic>? ?? [];
+    final subscribedUsers =
+        _subscriptions?['subscribedUsers'] as List<dynamic>? ?? [];
+    final canManage = user.hasAdminPermission('SUBSCRIPTIONS_MANAGE');
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -1327,6 +1664,35 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           '${s['activeCount'] ?? 0} / ${s['freeCount'] ?? 0}',
           'Expired: ${s['expiredCount'] ?? 0} • Cancelled: ${s['cancelledCount'] ?? 0}',
         ),
+        if (subscribedUsers.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Text(
+            'Subscribed Accounts',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: AppColors.textColor(context),
+            ),
+          ),
+          const SizedBox(height: 8),
+          ...subscribedUsers.map(
+            (u) => Card(
+              color: AppColors.surfaceCardColor(context),
+              child: ListTile(
+                title: Text(u['email']?.toString() ?? ''),
+                subtitle: Text(
+                  '${u['storagePlan']} • ${u['subscriptionStatus']}',
+                ),
+                trailing: canManage
+                    ? TextButton(
+                        onPressed: () =>
+                            _showManageSubscriptionDialog(context, u),
+                        child: const Text('Adjust'),
+                      )
+                    : null,
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         ...txs.map(
           (t) => Card(
@@ -1347,6 +1713,95 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
+  Future<void> _showManageSubscriptionDialog(
+    BuildContext context,
+    dynamic u,
+  ) async {
+    String plan = u['storagePlan']?.toString() == 'SUBSCRIPTION'
+        ? 'SUBSCRIPTION'
+        : 'FREE';
+    String status = u['subscriptionStatus']?.toString() ?? 'FREE';
+    String reason = '';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Text('Subscription: ${u['email']}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: plan,
+                items: const [
+                  DropdownMenuItem(value: 'FREE', child: Text('FREE')),
+                  DropdownMenuItem(
+                    value: 'SUBSCRIPTION',
+                    child: Text('SUBSCRIPTION'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setDialog(() => plan = v);
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: status,
+                items: const [
+                  DropdownMenuItem(value: 'FREE', child: Text('FREE')),
+                  DropdownMenuItem(value: 'ACTIVE', child: Text('ACTIVE')),
+                  DropdownMenuItem(
+                    value: 'CANCELLED',
+                    child: Text('CANCELLED'),
+                  ),
+                  DropdownMenuItem(value: 'EXPIRED', child: Text('EXPIRED')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setDialog(() => status = v);
+                },
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                onChanged: (v) => reason = v,
+                decoration: const InputDecoration(
+                  hintText: 'Audit reason (min 3 chars)',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (reason.trim().length < 3) {
+                  _showSnack('Provide an audit reason (min 3 characters).');
+                  return;
+                }
+                try {
+                  await _service.updateUserSubscription(
+                    u['id'].toString(),
+                    storagePlan: plan,
+                    subscriptionStatus: status,
+                    durationDays: plan == 'SUBSCRIPTION' ? 30 : null,
+                    reason: reason.trim(),
+                  );
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  _showSnack('Subscription updated.');
+                  _loadActiveModule();
+                } catch (e) {
+                  _showSnack(e.toString());
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildPayments(BuildContext context, UserModel user) {
     final s = _payments?['summary'] as Map<String, dynamic>? ?? {};
     final items = _payments?['items'] as List<dynamic>? ?? [];
@@ -1359,6 +1814,27 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           'Verified Revenue',
           '₹${((s['totalCapturedPaise'] as num? ?? 0) / 100).toStringAsFixed(2)}',
           'Captured: ${s['capturedCount'] ?? 0} • Failed: ${s['failedCount'] ?? 0} • Refunded: ${s['refundedCount'] ?? 0}',
+        ),
+        const SizedBox(height: 12),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: ['ALL', 'CAPTURED', 'FAILED', 'REFUNDED'].map((st) {
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: Text(st),
+                  selected: _paymentsStatusFilter == st,
+                  onSelected: (_) {
+                    if (_paymentsStatusFilter != st) {
+                      setState(() => _paymentsStatusFilter = st);
+                      _loadActiveModule();
+                    }
+                  },
+                ),
+              );
+            }).toList(),
+          ),
         ),
         const SizedBox(height: 12),
         if (items.isEmpty)
@@ -1398,11 +1874,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             'Refund ${p['orderId']} via Razorpay?',
                           );
                           if (ok) {
-                            await _service.refundPayment(
-                              p['id'].toString(),
-                              'Admin refund',
-                            );
-                            _loadActiveModule();
+                            try {
+                              await _service.refundPayment(
+                                p['id'].toString(),
+                                'Admin refund',
+                              );
+                              _showSnack('Refund processed.');
+                              _loadActiveModule();
+                            } catch (e) {
+                              _showSnack(e.toString());
+                            }
                           }
                         },
                         child: const Text(
@@ -1502,6 +1983,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (canManage)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: ElevatedButton.icon(
+              icon: const Icon(Icons.campaign_rounded),
+              label: const Text('Create Announcement'),
+              onPressed: () => _showCreateAnnouncementDialog(context),
+            ),
+          ),
         if (_notifications.isEmpty)
           const Center(child: Text('No announcements yet'))
         else
@@ -1519,22 +2009,57 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     color: AppColors.textSecondaryColor(context),
                   ),
                 ),
-                trailing: canManage && n['status'] != 'PUBLISHED'
-                    ? TextButton(
-                        onPressed: () async {
-                          final ok = await _confirm(
-                            context,
-                            'Publish',
-                            'Publish announcement to all active users?',
-                          );
-                          if (ok) {
-                            await _service.publishAnnouncement(
-                              n['id'].toString(),
-                            );
-                            _loadActiveModule();
-                          }
-                        },
-                        child: const Text('Publish'),
+                trailing: canManage
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (n['status'] != 'PUBLISHED')
+                            TextButton(
+                              onPressed: () async {
+                                final ok = await _confirm(
+                                  context,
+                                  'Publish',
+                                  'Publish announcement to all active users?',
+                                );
+                                if (ok) {
+                                  try {
+                                    await _service.publishAnnouncement(
+                                      n['id'].toString(),
+                                    );
+                                    _showSnack('Announcement published.');
+                                    _loadActiveModule();
+                                  } catch (e) {
+                                    _showSnack(e.toString());
+                                  }
+                                }
+                              },
+                              child: const Text('Publish'),
+                            ),
+                          IconButton(
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              color: AppColors.error,
+                            ),
+                            onPressed: () async {
+                              final ok = await _confirm(
+                                context,
+                                'Delete Announcement',
+                                'Permanently delete this announcement?',
+                              );
+                              if (ok) {
+                                try {
+                                  await _service.deleteAnnouncement(
+                                    n['id'].toString(),
+                                  );
+                                  _showSnack('Announcement deleted.');
+                                  _loadActiveModule();
+                                } catch (e) {
+                                  _showSnack(e.toString());
+                                }
+                              }
+                            },
+                          ),
+                        ],
                       )
                     : null,
               ),
@@ -1544,28 +2069,334 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
-  Widget _buildSupport(BuildContext context, UserModel user) {
-    if (_tickets.isEmpty)
-      return const Center(child: Text('No support tickets found'));
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: _tickets.length,
-      itemBuilder: (ctx, i) {
-        final t = _tickets[i];
-        return Card(
-          color: AppColors.surfaceCardColor(context),
-          child: ListTile(
-            title: Text(
-              t['subject']?.toString() ?? '',
-              style: TextStyle(color: AppColors.textColor(context)),
-            ),
-            subtitle: Text(
-              '${t['userEmail']} • ${t['status']} • ${t['priority']}',
-              style: TextStyle(color: AppColors.textSecondaryColor(context)),
+  Future<void> _showCreateAnnouncementDialog(BuildContext context) async {
+    String title = '';
+    String message = '';
+    String category = 'GENERAL';
+    String severity = 'INFO';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('Create Announcement'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  onChanged: (v) => title = v,
+                  decoration: const InputDecoration(hintText: 'Title'),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: category,
+                  items: const [
+                    DropdownMenuItem(value: 'GENERAL', child: Text('GENERAL')),
+                    DropdownMenuItem(
+                      value: 'MAINTENANCE',
+                      child: Text('MAINTENANCE'),
+                    ),
+                    DropdownMenuItem(value: 'FEATURE', child: Text('FEATURE')),
+                    DropdownMenuItem(
+                      value: 'SECURITY',
+                      child: Text('SECURITY'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialog(() => category = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: severity,
+                  items: const [
+                    DropdownMenuItem(value: 'INFO', child: Text('INFO')),
+                    DropdownMenuItem(value: 'WARNING', child: Text('WARNING')),
+                    DropdownMenuItem(
+                      value: 'CRITICAL',
+                      child: Text('CRITICAL'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialog(() => severity = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  onChanged: (v) => message = v,
+                  maxLines: 3,
+                  decoration: const InputDecoration(hintText: 'Message'),
+                ),
+              ],
             ),
           ),
-        );
-      },
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (title.trim().length < 2 || message.trim().length < 2) {
+                  _showSnack('Title and message must be at least 2 characters.');
+                  return;
+                }
+                try {
+                  await _service.createAnnouncement(
+                    title: title.trim(),
+                    message: message.trim(),
+                    category: category,
+                    severity: severity,
+                  );
+                  if (ctx.mounted) Navigator.of(ctx).pop();
+                  _showSnack('Announcement draft created.');
+                  _loadActiveModule();
+                } catch (e) {
+                  _showSnack(e.toString());
+                }
+              },
+              child: const Text('Save Draft'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSupport(BuildContext context, UserModel user) {
+    final canManage = user.hasAdminPermission('SUPPORT_MANAGE');
+    return Column(
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Row(
+            children: ['ALL', 'OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED']
+                .map((st) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(st),
+                      selected: _supportStatusFilter == st,
+                      onSelected: (_) {
+                        if (_supportStatusFilter != st) {
+                          setState(() => _supportStatusFilter = st);
+                          _loadActiveModule();
+                        }
+                      },
+                    ),
+                  );
+                })
+                .toList(),
+          ),
+        ),
+        Expanded(
+          child: _tickets.isEmpty
+              ? const Center(child: Text('No support tickets found'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: _tickets.length,
+                  itemBuilder: (ctx, i) {
+                    final t = _tickets[i];
+                    return Card(
+                      color: AppColors.surfaceCardColor(context),
+                      child: ListTile(
+                        onTap: () => _openSupportTicketSheet(
+                          context,
+                          t['id'].toString(),
+                          canManage,
+                        ),
+                        title: Text(
+                          t['subject']?.toString() ?? '',
+                          style: TextStyle(color: AppColors.textColor(context)),
+                        ),
+                        subtitle: Text(
+                          '${t['userEmail']} • ${t['status']} • ${t['priority']}',
+                          style: TextStyle(
+                            color: AppColors.textSecondaryColor(context),
+                          ),
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openSupportTicketSheet(
+    BuildContext context,
+    String ticketId,
+    bool canManage,
+  ) async {
+    Map<String, dynamic> ticket;
+    try {
+      ticket = await _service.getSupportTicketDetail(ticketId);
+    } catch (e) {
+      _showSnack(e.toString());
+      return;
+    }
+    if (!context.mounted) return;
+    String replyText = '';
+    int replyResetKey = 0;
+    bool isInternal = false;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final messages = (ticket['messages'] as List<dynamic>? ?? []);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              MediaQuery.of(ctx).viewInsets.bottom + 16,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        ticket['subject']?.toString() ?? 'Support Ticket',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    if (canManage)
+                      DropdownButton<String>(
+                        value: ticket['status']?.toString() ?? 'OPEN',
+                        items: const [
+                          DropdownMenuItem(value: 'OPEN', child: Text('OPEN')),
+                          DropdownMenuItem(
+                            value: 'IN_PROGRESS',
+                            child: Text('IN_PROGRESS'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'RESOLVED',
+                            child: Text('RESOLVED'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'CLOSED',
+                            child: Text('CLOSED'),
+                          ),
+                        ],
+                        onChanged: (nextStatus) async {
+                          if (nextStatus == null) return;
+                          try {
+                            await _service.updateSupportTicket(
+                              ticketId,
+                              status: nextStatus,
+                            );
+                            final refreshed = await _service
+                                .getSupportTicketDetail(ticketId);
+                            setSheet(() => ticket = refreshed);
+                            _loadActiveModule();
+                          } catch (e) {
+                            _showSnack(e.toString());
+                          }
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: messages
+                        .map(
+                          (m) => Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Card(
+                              child: Padding(
+                                padding: const EdgeInsets.all(10),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${m['senderRole']}${m['isInternalNote'] == true ? ' (Internal)' : ''}',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(m['message']?.toString() ?? ''),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
+                if (canManage) ...[
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: ValueKey('ticket_reply_$replyResetKey'),
+                    initialValue: '',
+                    onChanged: (v) => replyText = v,
+                    decoration: const InputDecoration(
+                      hintText: 'Write a reply...',
+                    ),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Checkbox(
+                            value: isInternal,
+                            onChanged: (v) =>
+                                setSheet(() => isInternal = v == true),
+                          ),
+                          const Text('Internal note'),
+                        ],
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(96, 44),
+                        ),
+                        onPressed: () async {
+                          if (replyText.trim().isEmpty) return;
+                          try {
+                            await _service.replySupportTicket(
+                              ticketId,
+                              replyText.trim(),
+                              isInternalNote: isInternal,
+                            );
+                            replyText = '';
+                            final refreshed = await _service
+                                .getSupportTicketDetail(ticketId);
+                            setSheet(() {
+                              ticket = refreshed;
+                              replyResetKey += 1;
+                            });
+                            _loadActiveModule();
+                          } catch (e) {
+                            _showSnack(e.toString());
+                          }
+                        },
+                        child: const Text('Reply'),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -1613,6 +2444,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       }
     }
     switch (role.toUpperCase()) {
+      case 'ADMIN':
       case 'OPERATIONS_ADMIN':
         return const [
           'DASHBOARD_VIEW',
@@ -1664,14 +2496,26 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         if (canManageRoles)
           Padding(
             padding: const EdgeInsets.only(bottom: 14),
-            child: ElevatedButton.icon(
-              icon: const Icon(Icons.person_add_alt_1_rounded),
-              label: const Text('Create Administrator'),
-              onPressed: () => _showCreateAdminDialog(context),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                ElevatedButton.icon(
+                  key: const Key('promote_user_to_admin_button'),
+                  icon: const Icon(Icons.upgrade_rounded),
+                  label: const Text('Promote Existing User'),
+                  onPressed: () => _showPromoteUserDialog(context),
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.person_add_alt_1_rounded),
+                  label: const Text('Create Administrator'),
+                  onPressed: () => _showCreateAdminDialog(context),
+                ),
+              ],
             ),
           ),
         Text(
-          'Administrators',
+          'Administrators (${_adminUsers.length})',
           style: TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.bold,
@@ -1705,17 +2549,54 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   ),
                 ),
                 subtitle: Text(
-                  '${admin.email} • ${admin.role}${admin.useCustomPermissions ? " (Restricted)" : ""}',
+                  '${admin.email} • ${admin.role}${admin.useCustomPermissions ? " (Restricted)" : ""}${admin.isActive ? "" : " • INACTIVE"}',
                   style: TextStyle(
                     fontSize: 12,
                     color: AppColors.textSecondaryColor(context),
                   ),
                 ),
                 trailing: (canManageRoles && !isSuper)
-                    ? TextButton(
-                        onPressed: () =>
-                            _showEditPermissionsDialog(context, admin),
-                        child: const Text('Permissions'),
+                    ? Wrap(
+                        spacing: 2,
+                        children: [
+                          TextButton(
+                            onPressed: () =>
+                                _showEditAdminDetailsDialog(context, admin),
+                            child: const Text('Edit'),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                _showEditPermissionsDialog(context, admin),
+                            child: const Text('Permissions'),
+                          ),
+                          TextButton(
+                            key: Key('revoke_admin_${admin.id}'),
+                            onPressed: () async {
+                              final ok = await _confirm(
+                                context,
+                                'Revoke Admin Access',
+                                'Revoke ${admin.role} privileges for ${admin.email} and revert to USER?',
+                              );
+                              if (!ok) return;
+                              try {
+                                await _service.updateUserRole(
+                                  admin.id,
+                                  'USER',
+                                );
+                                _showSnack(
+                                  'Revoked admin privileges for ${admin.email}.',
+                                );
+                                _loadActiveModule();
+                              } catch (e) {
+                                _showSnack(e.toString());
+                              }
+                            },
+                            child: Text(
+                              'Revoke',
+                              style: TextStyle(color: AppColors.error),
+                            ),
+                          ),
+                        ],
                       )
                     : null,
               ),
@@ -1792,6 +2673,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
+  Future<void> _showPromoteUserDialog(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _PromoteUserDialog(
+        service: _service,
+        confirmDialog: _confirm,
+        showSnack: _showSnack,
+        onPromoted: _loadActiveModule,
+      ),
+    );
+  }
+
   Future<void> _showCreateAdminDialog(BuildContext context) async {
     final nameCtrl = TextEditingController();
     final emailCtrl = TextEditingController();
@@ -1840,6 +2733,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     initialValue: selectedRole,
                     decoration: const InputDecoration(labelText: 'Admin Role'),
                     items: const [
+                      DropdownMenuItem(
+                        value: 'ADMIN',
+                        child: Text('ADMIN'),
+                      ),
                       DropdownMenuItem(
                         value: 'OPERATIONS_ADMIN',
                         child: Text('OPERATIONS_ADMIN'),
@@ -2014,6 +2911,35 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           ),
           actions: [
             TextButton(
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      setDialogState(() {
+                        submitting = true;
+                        formError = null;
+                      });
+                      try {
+                        await _service.updateAdminPermissions(
+                          admin.id,
+                          permissions: baseline,
+                          useCustomPermissions: false,
+                        );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        _showSnack(
+                          'Reset ${admin.email} to ${admin.role} baseline permissions.',
+                        );
+                        _loadActiveModule();
+                      } catch (e) {
+                        if (!ctx.mounted) return;
+                        setDialogState(() {
+                          submitting = false;
+                          formError = e.toString();
+                        });
+                      }
+                    },
+              child: const Text('Reset Baseline'),
+            ),
+            TextButton(
               onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
               child: const Text('Cancel'),
             ),
@@ -2050,6 +2976,70 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       }
                     },
               child: Text(submitting ? 'Saving...' : 'Save Permissions'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showEditAdminDetailsDialog(
+    BuildContext context,
+    AdminUserItem admin,
+  ) async {
+    String name = admin.fullName ?? '';
+    bool active = admin.isActive;
+    bool submitting = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Text('Edit Admin: ${admin.email}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                initialValue: name,
+                onChanged: (v) => name = v,
+                decoration: const InputDecoration(hintText: 'Full Name'),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Account Active'),
+                value: active,
+                onChanged: (v) => setDialog(() => active = v == true),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      if (name.trim().length < 2) {
+                        _showSnack('Full name must be at least 2 characters.');
+                        return;
+                      }
+                      setDialog(() => submitting = true);
+                      try {
+                        await _service.updateAdminDetails(
+                          admin.id,
+                          fullName: name.trim(),
+                          isActive: active,
+                        );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        _showSnack('Updated administrator ${admin.email}.');
+                        _loadActiveModule();
+                      } catch (e) {
+                        if (ctx.mounted) setDialog(() => submitting = false);
+                        _showSnack(e.toString());
+                      }
+                    },
+              child: Text(submitting ? 'Saving...' : 'Save Details'),
             ),
           ],
         ),
@@ -2147,6 +3137,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Widget _buildSettings(BuildContext context, UserModel user) {
+    final canManageSystem = user.hasAdminPermission('SETTINGS_SYSTEM_MANAGE');
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -2156,6 +3147,52 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           user.email,
           'Role: ${user.role}',
         ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.sync_rounded),
+          label: const Text('Refresh Profile'),
+          onPressed: () async {
+            await context.read<AuthProvider>().refreshProfile();
+            _showSnack('Profile refreshed.');
+          },
+        ),
+        if (canManageSystem) ...[
+          const SizedBox(height: 16),
+          Text(
+            'System Maintenance Banner',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: AppColors.textColor(context),
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Enable maintenance banner'),
+            value: _maintenanceEnabled,
+            onChanged: (v) => setState(() => _maintenanceEnabled = v),
+          ),
+          TextField(
+            controller: _maintenanceMsgCtrl,
+            decoration: const InputDecoration(
+              hintText: 'Optional maintenance notice...',
+            ),
+          ),
+          const SizedBox(height: 8),
+          ElevatedButton(
+            onPressed: () async {
+              try {
+                await _service.updateSystemSettings(
+                  maintenanceBannerEnabled: _maintenanceEnabled,
+                  maintenanceMessage: _maintenanceMsgCtrl.text,
+                );
+                _showSnack('System maintenance settings updated.');
+              } catch (e) {
+                _showSnack(e.toString());
+              }
+            },
+            child: const Text('Save System Settings'),
+          ),
+        ],
         const SizedBox(height: 16),
         Text(
           'Change Login Email',
@@ -2268,5 +3305,217 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       ),
     );
     return result == true;
+  }
+}
+
+class _PromoteUserDialog extends StatefulWidget {
+  final AdminApiService service;
+  final Future<bool> Function(BuildContext, String, String) confirmDialog;
+  final void Function(String) showSnack;
+  final VoidCallback onPromoted;
+
+  const _PromoteUserDialog({
+    required this.service,
+    required this.confirmDialog,
+    required this.showSnack,
+    required this.onPromoted,
+  });
+
+  @override
+  State<_PromoteUserDialog> createState() => _PromoteUserDialogState();
+}
+
+class _PromoteUserDialogState extends State<_PromoteUserDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  List<AdminUserItem> _candidates = [];
+  bool _loadingUsers = true;
+  String? _loadError;
+  AdminUserItem? _selectedUser;
+  String _targetRole = 'ADMIN';
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchCandidates();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _fetchCandidates() async {
+    setState(() {
+      _loadingUsers = true;
+      _loadError = null;
+    });
+    try {
+      final users = await widget.service.listUsers(
+        page: 1,
+        limit: 25,
+        search: _searchCtrl.text.trim(),
+        role: 'USER',
+      );
+      if (!mounted) return;
+      setState(() {
+        _candidates = users
+            .where((u) => u.role.toUpperCase() == 'USER')
+            .toList();
+        if (_selectedUser != null &&
+            !_candidates.any((u) => u.id == _selectedUser!.id)) {
+          _selectedUser = null;
+        }
+        _loadingUsers = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingUsers = false;
+        _loadError = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Promote Existing User'),
+      content: SizedBox(
+        width: 380,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('promote_user_search_field'),
+                      controller: _searchCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Search registered users by name/email',
+                      ),
+                      onSubmitted: (_) => _fetchCandidates(),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Search Users',
+                    icon: const Icon(Icons.search_rounded),
+                    onPressed: _fetchCandidates,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: _targetRole,
+                decoration: const InputDecoration(
+                  labelText: 'Assign Admin Role',
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'ADMIN', child: Text('ADMIN')),
+                  DropdownMenuItem(
+                    value: 'OPERATIONS_ADMIN',
+                    child: Text('OPERATIONS_ADMIN'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'FINANCE_ADMIN',
+                    child: Text('FINANCE_ADMIN'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'SUPPORT_ADMIN',
+                    child: Text('SUPPORT_ADMIN'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) {
+                    setState(() => _targetRole = v);
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+              if (_loadingUsers)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(16),
+                    child: CircularProgressIndicator(),
+                  ),
+                )
+              else if (_loadError != null)
+                Text(
+                  _loadError!,
+                  style: TextStyle(color: AppColors.error, fontSize: 12),
+                )
+              else if (_candidates.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text('No matching normal USER accounts found.'),
+                )
+              else
+                ..._candidates.map((u) {
+                  final isSelected = _selectedUser?.id == u.id;
+                  return Card(
+                    color: isSelected
+                        ? AppColors.emeraldGreen.withValues(alpha: 0.14)
+                        : AppColors.surfaceCardColor(context),
+                    child: ListTile(
+                      dense: true,
+                      title: Text(
+                        u.fullName?.isNotEmpty == true ? u.fullName! : u.email,
+                      ),
+                      subtitle: Text('${u.email} • ${u.role}'),
+                      trailing: isSelected
+                          ? Icon(
+                              Icons.check_circle_rounded,
+                              color: AppColors.primaryColor(context),
+                            )
+                          : null,
+                      onTap: () => setState(() => _selectedUser = u),
+                    ),
+                  );
+                }),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          key: const Key('confirm_promote_user_button'),
+          onPressed: (_submitting || _selectedUser == null)
+              ? null
+              : () async {
+                  final target = _selectedUser!;
+                  final ok = await widget.confirmDialog(
+                    context,
+                    'Confirm Promotion',
+                    'Promote ${target.email} from USER to $_targetRole?',
+                  );
+                  if (!ok || !mounted) return;
+                  setState(() => _submitting = true);
+                  try {
+                    await widget.service.updateUserRole(target.id, _targetRole);
+                    if (mounted) Navigator.of(context).pop();
+                    widget.showSnack(
+                      'Promoted ${target.email} to $_targetRole.',
+                    );
+                    widget.onPromoted();
+                  } catch (e) {
+                    if (!mounted) return;
+                    setState(() {
+                      _submitting = false;
+                      _loadError = e.toString();
+                    });
+                  }
+                },
+          child: Text(_submitting ? 'Promoting...' : 'Promote to Admin'),
+        ),
+      ],
+    );
   }
 }

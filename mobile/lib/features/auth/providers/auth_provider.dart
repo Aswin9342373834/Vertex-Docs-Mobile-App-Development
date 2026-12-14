@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../../core/config/api_config.dart';
@@ -48,6 +49,21 @@ class AuthProvider extends ChangeNotifier {
   void _stopHeartbeat() {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+  }
+
+  /// Pause presence heartbeats when the app moves to the background and
+  /// immediately resume + ping when returning to the foreground.
+  void handleAppLifecycleState(AppLifecycleState state) {
+    if (_currentUser == null) {
+      _stopHeartbeat();
+      return;
+    }
+    if (state == AppLifecycleState.resumed) {
+      _startHeartbeat();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _stopHeartbeat();
+    }
   }
 
   @override

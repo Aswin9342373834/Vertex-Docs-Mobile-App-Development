@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import '../../../core/services/tool_activity_tracker.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/page_range_parser.dart';
 import '../../documents/models/document_model.dart';
@@ -416,7 +417,12 @@ class SplitPdfEngine {
     String? outputPrefix,
     void Function(double progress, String step)? onProgress,
     bool Function()? isCancelled,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'split-pdf',
+      toolName: 'PDF Split',
+      metadata: {'chunkCount': plans.length},
+      action: () async {
     final startTime = DateTime.now();
 
     if (plans.isEmpty) {
@@ -560,6 +566,8 @@ class SplitPdfEngine {
       documents: generatedDocs,
       outputFiles: outputFiles,
       telemetry: telemetry,
+    );
+      },
     );
   }
 

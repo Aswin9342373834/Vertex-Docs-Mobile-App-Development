@@ -6,6 +6,7 @@ import '../../../core/localization/app_localizations.dart';
 import '../../../core/theme/app_radius.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../notifications/widgets/notifications_sheet.dart';
+import '../../profile/screens/profile_screen.dart';
 import '../../profile/widgets/profile_dropdown_sheet.dart';
 
 class DashboardHeader extends StatelessWidget {
@@ -133,6 +134,55 @@ class DashboardHeader extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+        const SizedBox(width: 8),
+
+        // Profile & Settings Navigation Button (Available to all logged-in users)
+        Tooltip(
+          message: context.l10n.profileSettings,
+          child: InkWell(
+            key: const Key('header_profile_settings_button'),
+            onTap: () {
+              if (onProfileTap != null) {
+                onProfileTap!();
+              } else {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const ProfileScreen()),
+                );
+              }
+            },
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceCardColor(context),
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                border: Border.all(color: AppColors.borderColor(context)),
+                boxShadow: AppColors.subtleShadow,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.manage_accounts_rounded,
+                    size: 16,
+                    color: AppColors.primaryColor(context),
+                  ),
+                  if (MediaQuery.sizeOf(context).width >= 420) ...[
+                    const SizedBox(width: 5),
+                    Text(
+                      context.l10n.profileSettings,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textColor(context),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
         const SizedBox(width: 8),

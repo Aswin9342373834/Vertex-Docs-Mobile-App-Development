@@ -6,6 +6,7 @@ import '../../auth/providers/auth_provider.dart';
 import '../../subscription/screens/compare_plans_screen.dart';
 import '../../subscription/screens/upgrade_to_pro_screen.dart';
 import '../screens/account_settings_screen.dart';
+import '../screens/profile_screen.dart';
 import '../screens/signatures_management_sheet.dart';
 import '../screens/team_management_sheet.dart';
 import '../screens/workflows_management_sheet.dart';
@@ -299,6 +300,31 @@ class ProfileDropdownSheet extends StatelessWidget {
               // Action Items List
               _buildMenuItem(
                 context,
+                key: const Key('profile_sheet_profile_settings_item'),
+                icon: Icons.person_outline_rounded,
+                title: 'Profile & Settings',
+                subtitle: 'Profile details, theme, language & preferences',
+                onTap: () {
+                  Navigator.of(context).pop();
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const ProfileScreen()),
+                  );
+                },
+              ),
+              if (user?.isAdmin == true)
+                _buildMenuItem(
+                  context,
+                  key: const Key('profile_sheet_admin_dashboard_item'),
+                  icon: Icons.admin_panel_settings_rounded,
+                  title: 'Admin Dashboard',
+                  subtitle: 'Switch to Admin Dashboard (${user!.role})',
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    Navigator.of(context).pushNamed('/admin');
+                  },
+                ),
+              _buildMenuItem(
+                context,
                 icon: Icons.manage_accounts_rounded,
                 title: 'Account Settings',
                 subtitle: 'Personal details, password & security',
@@ -379,6 +405,7 @@ class ProfileDropdownSheet extends StatelessWidget {
 
   Widget _buildMenuItem(
     BuildContext context, {
+    Key? key,
     required IconData icon,
     required String title,
     required String subtitle,
@@ -389,6 +416,7 @@ class ProfileDropdownSheet extends StatelessWidget {
     final iconColor = isDestructive ? AppColors.error : AppColors.primary;
 
     return InkWell(
+      key: key,
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
       child: Padding(

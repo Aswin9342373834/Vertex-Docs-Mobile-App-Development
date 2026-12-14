@@ -9,6 +9,7 @@ import 'package:image/image.dart' as img;
 import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import '../../../core/services/tool_activity_tracker.dart';
 import '../../documents/models/document_model.dart';
 import 'local_pdf_service.dart';
 
@@ -182,7 +183,11 @@ class ExtractionFormatEngine {
     List<int>? pageNumbers,
     bool createZip = true,
     Function(double progress, String step)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'extract-images',
+      toolName: 'Extract Images',
+      action: () async {
     if (!file.existsSync()) {
       throw ArgumentError('Input PDF file not found: ${file.path}');
     }
@@ -270,6 +275,8 @@ class ExtractionFormatEngine {
       totalFound: extracted.length,
       totalSizeBytes: totalBytes,
       hasImages: extracted.isNotEmpty,
+    );
+      },
     );
   }
 
@@ -461,7 +468,12 @@ class ExtractionFormatEngine {
     List<int>? pageNumbers, // 1-based, null means all
     String? outputTitle,
     Function(double progress, String step)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'flip-pdf',
+      toolName: 'Flip PDF',
+      metadata: {'direction': direction.name},
+      action: () async {
     if (!file.existsSync()) {
       throw ArgumentError('Input PDF file not found: ${file.path}');
     }
@@ -577,6 +589,8 @@ class ExtractionFormatEngine {
       pageCount: totalPages,
       sizeBytes: outBytes.length,
     );
+      },
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -609,7 +623,12 @@ class ExtractionFormatEngine {
     String? outputTitle,
     bool Function()? isCancelled,
     Function(double progress, String step)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'grayscale-pdf',
+      toolName: 'Grayscale PDF',
+      metadata: {'dpi': dpi},
+      action: () async {
     if (!file.existsSync()) {
       throw ArgumentError('Input PDF file not found: ${file.path}');
     }
@@ -828,6 +847,8 @@ class ExtractionFormatEngine {
       outputDoc.dispose();
       sourceDoc.dispose();
     }
+      },
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -840,7 +861,11 @@ class ExtractionFormatEngine {
     List<int>? pageNumbers, // 1-based, null means all
     String? outputTitle,
     Function(double progress, String step)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'pdf-to-text',
+      toolName: 'PDF to Text',
+      action: () async {
     if (!file.existsSync()) {
       throw ArgumentError('Input PDF file not found: ${file.path}');
     }
@@ -947,6 +972,8 @@ class ExtractionFormatEngine {
       txtFile: txtFile,
       document: docModel,
     );
+      },
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -961,7 +988,12 @@ class ExtractionFormatEngine {
     bool asZip = true,
     String? outputTitle,
     Function(double progress, String step)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'pdf-to-png',
+      toolName: 'PDF to PNG',
+      metadata: {'dpi': dpi},
+      action: () async {
     if (!file.existsSync()) {
       throw ArgumentError('Input PDF file not found: ${file.path}');
     }
@@ -1161,6 +1193,8 @@ class ExtractionFormatEngine {
       zipFile: zipFile,
       totalPages: imageFiles.length,
       dpi: dpi,
+    );
+      },
     );
   }
 }

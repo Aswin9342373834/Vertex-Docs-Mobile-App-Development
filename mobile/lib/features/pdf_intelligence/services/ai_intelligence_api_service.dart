@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/services/tool_activity_tracker.dart';
 import '../models/ai_document_history_model.dart';
 import '../models/ai_summary_model.dart';
 import '../models/markdown_conversion_model.dart';
@@ -27,7 +28,12 @@ class AiIntelligenceApiService {
     String? documentId,
     required SummaryMode mode,
     String? customInstruction,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'ai-summarize',
+      toolName: 'AI PDF Summary',
+      metadata: {'mode': mode.apiValue},
+      action: () async {
     final fields = <String, String>{
       'mode': mode.apiValue,
     };
@@ -58,6 +64,8 @@ class AiIntelligenceApiService {
 
     final data = response['data'] as Map<String, dynamic>;
     return AiSummaryResult.fromJson(data);
+      },
+    );
   }
 
   /// Calls the backend PDF Translator endpoint (/api/pdf/ai/translate) with authentication.
@@ -71,7 +79,12 @@ class AiIntelligenceApiService {
     required TranslationMode mode,
     List<int>? selectedPages,
     String? selectedText,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'ai-translate',
+      toolName: 'Translate PDF',
+      metadata: {'targetLanguage': targetLanguage, 'mode': mode.apiValue},
+      action: () async {
     if (!isSupportedLanguage(targetLanguage)) {
       throw Exception(
         'Target language "$targetLanguage" is not supported. '
@@ -139,6 +152,8 @@ class AiIntelligenceApiService {
       throw Exception('Translation server returned empty translated text.');
     }
     return result;
+      },
+    );
   }
 
   /// Detects the language of given text or document.
@@ -175,7 +190,11 @@ class AiIntelligenceApiService {
     String? documentId,
     bool includePageBreaks = true,
     bool detectTables = true,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'pdf-to-markdown',
+      toolName: 'PDF to Markdown',
+      action: () async {
     final fields = <String, String>{
       'includePageBreaks': includePageBreaks.toString(),
       'detectTables': detectTables.toString(),
@@ -204,6 +223,8 @@ class AiIntelligenceApiService {
 
     final data = response['data'] as Map<String, dynamic>;
     return MarkdownConversionResult.fromJson(data);
+      },
+    );
   }
 
   /// Retrieves user AI document history.

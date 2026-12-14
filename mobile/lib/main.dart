@@ -20,29 +20,25 @@ void main() async {
     await NotificationService.initialize();
   } catch (_) {}
 
-  // Load persisted theme mode and language to avoid startup flicker
-  ThemeMode initialThemeMode = ThemeMode.system;
-  Locale initialLocale = const Locale('en');
+  // Enforce permanent Light Mode styling across the application
+  const Locale defaultFallbackLocale = Locale('en');
+  Locale initialLocale = defaultFallbackLocale;
   try {
-    initialThemeMode = await PreferenceStorage.getThemeMode();
     final langCode = await PreferenceStorage.getLanguageCode();
     initialLocale = Locale(langCode);
   } catch (_) {}
 
-  // Set system UI styling matching initial theme mode
-  final isDarkInitial = initialThemeMode == ThemeMode.dark;
   SystemChrome.setSystemUIOverlayStyle(
-    SystemUiOverlayStyle(
+    const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
-      statusBarIconBrightness: isDarkInitial ? Brightness.light : Brightness.dark,
-      systemNavigationBarColor: isDarkInitial ? AppColors.darkSurface : AppColors.surfaceWhite,
-      systemNavigationBarIconBrightness: isDarkInitial ? Brightness.light : Brightness.dark,
+      statusBarIconBrightness: Brightness.dark,
+      systemNavigationBarColor: AppColors.surfaceWhite,
+      systemNavigationBarIconBrightness: Brightness.dark,
     ),
   );
 
   runApp(
     VertexDocsApp(
-      initialThemeMode: initialThemeMode,
       initialLocale: initialLocale,
     ),
   );
