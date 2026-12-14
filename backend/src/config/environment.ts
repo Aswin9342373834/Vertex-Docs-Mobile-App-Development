@@ -11,6 +11,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().default(5000),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
+  DIRECT_URL: z.string().optional().default(""),
   JWT_ACCESS_SECRET: z
     .string()
     .min(32, "JWT_ACCESS_SECRET is required and must be at least 32 characters long"),
@@ -86,6 +87,9 @@ const envSchema = z.object({
     .default(false),
   // Google OAuth 2.0 / OpenID Connect
   GOOGLE_WEB_CLIENT_ID: z.string().optional().default(""),
+  // Collabora CODE & WOPI Office Integration
+  COLLABORA_CODE_URL: z.string().optional().default(""),
+  WOPI_BACKEND_URL: z.string().optional().default(""),
 }).superRefine((data, ctx) => {
   if (data.NODE_ENV === "production") {
     const otpSecret = (data.OTP_HMAC_SECRET || "").trim();
