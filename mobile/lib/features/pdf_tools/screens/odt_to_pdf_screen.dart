@@ -62,8 +62,14 @@ class _OdtToPdfScreenState extends State<OdtToPdfScreen> {
       final res = await FilePicker.pickFiles(
         type: FileType.any,
       );
-      if (res.isNotEmpty && res.first.path != null) {
-        if (!res.first.name.toLowerCase().endsWith('.odt')) {
+      if (res.isNotEmpty) {
+        final pf = res.first;
+        final path = pf.path;
+        if (path == null || path.isEmpty) return;
+        final isOdt = pf.name.toLowerCase().endsWith('.odt') ||
+            path.toLowerCase().endsWith('.odt') ||
+            pf.extension?.toLowerCase() == 'odt';
+        if (!isOdt) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(content: Text('Please select a valid .odt document file.')),
@@ -71,8 +77,9 @@ class _OdtToPdfScreenState extends State<OdtToPdfScreen> {
           }
           return;
         }
-        final f = File(res.first.path!);
-        _loadFile(f, res.first.name);
+        final f = File(path);
+        final displayName = pf.name.toLowerCase().endsWith('.odt') ? pf.name : '${pf.name}.odt';
+        _loadFile(f, displayName);
       }
     } catch (e) {
       if (mounted) {

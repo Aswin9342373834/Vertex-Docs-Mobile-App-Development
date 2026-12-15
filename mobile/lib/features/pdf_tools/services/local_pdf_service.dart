@@ -2310,7 +2310,6 @@ class LocalPdfService {
         : List.generate(count, (i) => i + 1);
 
     final effOpacity = config.opacity.clamp(0.0, 1.0);
-    final alpha = (effOpacity * 255).round().clamp(0, 255);
 
     // Pre-load image bitmap if image watermark mode is selected
     sf.PdfBitmap? bitmap;
@@ -2389,10 +2388,12 @@ class LocalPdfService {
               elemY = margin;
               break;
             case 'centerleft':
+            case 'middleleft':
               elemX = margin;
               elemY = (pageH - elemH) / 2;
               break;
             case 'centerright':
+            case 'middleright':
               elemX = pageW - elemW - margin;
               elemY = (pageH - elemH) / 2;
               break;
@@ -2446,7 +2447,7 @@ class LocalPdfService {
             (config.color.r * 255).round(),
             (config.color.g * 255).round(),
             (config.color.b * 255).round(),
-            alpha,
+            255,
           ));
           g.drawString(
             config.text,

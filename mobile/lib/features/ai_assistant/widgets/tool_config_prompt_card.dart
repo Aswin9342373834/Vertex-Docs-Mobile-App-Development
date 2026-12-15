@@ -290,6 +290,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   String _bmMode = 'auto'; // 'auto', 'toc', 'manual'
   bool _bmScanning = false;
   String? _bmScanNotice;
+  String? _bmValidationError;
+  int? _bmEditingIndex;
 
   // AI Question Generator
   int _qCount = 5;
@@ -321,6 +323,14 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         : [widget.filePath];
     _applyPrefills();
     _inspectDocument();
+  }
+
+  @override
+  void didUpdateWidget(covariant ToolConfigPromptCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isProcessing && !widget.isProcessing && _isSubmitting) {
+      setState(() => _isSubmitting = false);
+    }
   }
 
   void _applyPrefills() {
@@ -370,6 +380,13 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     }
     if (widget.toolId == 'pdf_nup' && p['layout'] is String) {
       _nupLayout = p['layout'].toString();
+    }
+    if (widget.toolId == 'pdf_create_bookmarks' && p['prefillPage'] is num) {
+      final page = (p['prefillPage'] as num).toInt();
+      if (page > 0) {
+        _bmPageCtrl.text = page.toString();
+        _bmMode = 'manual';
+      }
     }
     if (widget.toolId == 'pdf_rename') {
       final pre = p['newName']?.toString().trim();
@@ -501,6 +518,21 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         for (final b in _bookmarks) {
           if (b.level == 1) _selectedBookmarkTitles.add(b.title);
         }
+      } else if (widget.toolId == 'pdf_create_bookmarks') {
+        try {
+          final existing = await SplitByBookmarkEngine.extractBookmarks(File(widget.filePath));
+          if (existing.isNotEmpty && _customBookmarks.isEmpty) {
+            for (final b in existing) {
+              if (b.level > 1 && _customBookmarks.isNotEmpty) {
+                final children = (_customBookmarks.last['children'] as List<Map<String, dynamic>>?) ?? <Map<String, dynamic>>[];
+                children.add({'title': b.title, 'pageNumber': b.pageNumber});
+                _customBookmarks.last['children'] = children;
+              } else {
+                _customBookmarks.add({'title': b.title, 'pageNumber': b.pageNumber, 'children': <Map<String, dynamic>>[]});
+              }
+            }
+          }
+        } catch (_) {}
       } else if (widget.toolId == 'pdf_remove_annotations') {
         _annotationCounts = await RemoveAnnotationsEngine.inspectAnnotationTypes(File(widget.filePath));
         _selectedAnnotationTypes.addAll(_annotationCounts.keys);
@@ -668,8 +700,15 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         }
         return true;
       case 'pdf_watermark':
-        if (_wmIsImage) return _wmImagePath != null && File(_wmImagePath!).existsSync();
-        return _wmTextCtrl.text.trim().isNotEmpty;
+        final hasTarget = _wmIsImage
+            ? (_wmImagePath != null && File(_wmImagePath!).existsSync())
+            : _wmTextCtrl.text.trim().isNotEmpty;
+        if (!hasTarget) return false;
+        if (_wmRangeMode == 'Selected Pages' || _wmRangeMode == 'Custom Range') {
+          final maxP = _pageCount > 0 ? _pageCount : 9999;
+          return PageRangeParser.parse(_wmRangeCtrl.text.trim(), maxP).isNotEmpty;
+        }
+        return true;
       case 'pdf_forms':
         return _existingFormFields.isNotEmpty || _customFormFields.isNotEmpty;
       case 'pdf_edit':
@@ -902,6 +941,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         params['flatten'] = _flattenForm;
         break;
       case 'pdf_watermark':
+        params['confirmed'] = true;
         params['isImage'] = _wmIsImage;
         params['imagePath'] = _wmImagePath;
         params['text'] = _wmTextCtrl.text.trim();
@@ -960,6 +1000,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         params['position'] = _batesPosition;
         break;
       case 'pdf_create_bookmarks':
+        params['confirmed'] = true;
         params['bookmarks'] = _customBookmarks;
         break;
     }
@@ -1086,7 +1127,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_page_numbers':
         return 'Apply Page Numbers';
       case 'pdf_watermark':
-        return 'Apply Watermark';
+        return 'Confirm & Add Watermark';
       case 'pdf_crop':
         return 'Apply Crop';
       case 'pdf_protect':
@@ -1100,7 +1141,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_bates_numbering':
         return 'Apply Bates Numbers';
       case 'pdf_create_bookmarks':
-        return 'Embed Bookmarks (${_customBookmarks.length})';
+        return 'Create Bookmarks (${_customBookmarks.length})';
       default:
         return 'Confirm ${widget.toolName}';
     }
@@ -2974,6 +3015,17 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(
+              '${widget.fileName} • ${FileUtils.formatBytes(widget.originalSizeBytes)}${_pageCount > 0 ? ' • $_pageCount page${_pageCount == 1 ? '' : 's'}' : ''}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: isDark ? Colors.white70 : const Color(0xFF475569),
+              ),
+            ),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 6,
               runSpacing: 6,
@@ -3018,7 +3070,11 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                             } else {
                               _customBookmarks
                                 ..clear()
-                                ..addAll(found.map((b) => {'title': b.title, 'pageNumber': b.pageNumber}));
+                                ..addAll(found.map((b) => {
+                                      'title': b.title,
+                                      'pageNumber': b.pageNumber,
+                                      'children': <Map<String, dynamic>>[],
+                                    }));
                             }
                           });
                         },
@@ -3038,46 +3094,139 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 ),
             ],
             const SizedBox(height: 6),
-            for (int i = 0; i < _customBookmarks.length; i++)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                onTap: () {
-                  final p = (_customBookmarks[i]['pageNumber'] as int? ?? 1).clamp(1, _pageCount > 0 ? _pageCount : 1);
-                  setState(() => _currentPreviewPage = p);
-                },
-                title: Text(
-                  '${_customBookmarks[i]['title']} (Page ${_customBookmarks[i]['pageNumber']})',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12),
+            for (int i = 0; i < _customBookmarks.length; i++) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF14231A) : Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: _bmEditingIndex == i
+                        ? AiAgentTheme.primaryGreen
+                        : Colors.grey.withValues(alpha: 0.25),
+                  ),
                 ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (i > 0)
-                      IconButton(
-                        icon: const Icon(Icons.arrow_upward, size: 15),
-                        onPressed: () => setState(() {
-                          final item = _customBookmarks.removeAt(i);
-                          _customBookmarks.insert(i - 1, item);
-                        }),
-                      ),
-                    if (i < _customBookmarks.length - 1)
-                      IconButton(
-                        icon: const Icon(Icons.arrow_downward, size: 15),
-                        onPressed: () => setState(() {
-                          final item = _customBookmarks.removeAt(i);
-                          _customBookmarks.insert(i + 1, item);
-                        }),
-                      ),
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 16),
-                      onPressed: () => setState(() => _customBookmarks.removeAt(i)),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            onTap: () {
+                              final p = (_customBookmarks[i]['pageNumber'] as int? ?? 1)
+                                  .clamp(1, _pageCount > 0 ? _pageCount : 1);
+                              setState(() => _currentPreviewPage = p);
+                            },
+                            child: Text(
+                              '${_customBookmarks[i]['title']} (p.${_customBookmarks[i]['pageNumber']})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                          padding: EdgeInsets.zero,
+                          tooltip: 'Edit',
+                          icon: const Icon(Icons.edit_outlined, size: 14),
+                          onPressed: () {
+                            setState(() {
+                              _bmEditingIndex = i;
+                              _bmTitleCtrl.text = _customBookmarks[i]['title']?.toString() ?? '';
+                              _bmPageCtrl.text = (_customBookmarks[i]['pageNumber'] ?? 1).toString();
+                              _bmValidationError = null;
+                            });
+                          },
+                        ),
+                        if (i > 0)
+                          IconButton(
+                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Nest under previous',
+                            icon: const Icon(Icons.subdirectory_arrow_right, size: 14),
+                            onPressed: () => setState(() {
+                              final item = _customBookmarks.removeAt(i);
+                              final children = (_customBookmarks[i - 1]['children'] as List<Map<String, dynamic>>?) ??
+                                  <Map<String, dynamic>>[];
+                              children.add({
+                                'title': item['title'],
+                                'pageNumber': item['pageNumber'],
+                              });
+                              _customBookmarks[i - 1]['children'] = children;
+                              _bmEditingIndex = null;
+                            }),
+                          ),
+                        if (i > 0)
+                          IconButton(
+                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Move up',
+                            icon: const Icon(Icons.arrow_upward, size: 14),
+                            onPressed: () => setState(() {
+                              final item = _customBookmarks.removeAt(i);
+                              _customBookmarks.insert(i - 1, item);
+                              _bmEditingIndex = null;
+                            }),
+                          ),
+                        if (i < _customBookmarks.length - 1)
+                          IconButton(
+                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Move down',
+                            icon: const Icon(Icons.arrow_downward, size: 14),
+                            onPressed: () => setState(() {
+                              final item = _customBookmarks.removeAt(i);
+                              _customBookmarks.insert(i + 1, item);
+                              _bmEditingIndex = null;
+                            }),
+                          ),
+                        IconButton(
+                          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                          padding: EdgeInsets.zero,
+                          tooltip: 'Delete',
+                          icon: const Icon(Icons.close, size: 15),
+                          onPressed: () => setState(() {
+                            _customBookmarks.removeAt(i);
+                            if (_bmEditingIndex == i) _bmEditingIndex = null;
+                          }),
+                        ),
+                      ],
                     ),
+                    if ((_customBookmarks[i]['children'] as List?)?.isNotEmpty == true)
+                      for (int c = 0; c < (_customBookmarks[i]['children'] as List).length; c++)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 14, top: 2),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.subdirectory_arrow_right, size: 12, color: Colors.grey),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  '${(_customBookmarks[i]['children'] as List)[c]['title']} (p.${(_customBookmarks[i]['children'] as List)[c]['pageNumber']})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                              IconButton(
+                                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                                padding: EdgeInsets.zero,
+                                icon: const Icon(Icons.close, size: 13),
+                                onPressed: () => setState(() {
+                                  (_customBookmarks[i]['children'] as List).removeAt(c);
+                                }),
+                              ),
+                            ],
+                          ),
+                        ),
                   ],
                 ),
               ),
+            ],
+            const SizedBox(height: 4),
             Row(
               children: [
                 Expanded(
@@ -3100,41 +3249,77 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 ElevatedButton(
                   onPressed: () {
                     final t = _bmTitleCtrl.text.trim();
-                    final p = int.tryParse(_bmPageCtrl.text.trim()) ?? 1;
-                    if (t.isNotEmpty && p >= 1) {
-                      setState(() {
-                        _customBookmarks.add({'title': t, 'pageNumber': p});
-                        _bmTitleCtrl.clear();
-                      });
+                    final p = int.tryParse(_bmPageCtrl.text.trim());
+                    if (t.isEmpty) {
+                      setState(() => _bmValidationError = 'Enter a bookmark title.');
+                      return;
                     }
+                    if (p == null || p < 1 || (_pageCount > 0 && p > _pageCount)) {
+                      setState(() => _bmValidationError =
+                          _pageCount > 0 ? 'Page must be 1–$_pageCount.' : 'Enter a valid page >= 1.');
+                      return;
+                    }
+                    setState(() {
+                      _bmValidationError = null;
+                      if (_bmEditingIndex != null && _bmEditingIndex! < _customBookmarks.length) {
+                        _customBookmarks[_bmEditingIndex!]['title'] = t;
+                        _customBookmarks[_bmEditingIndex!]['pageNumber'] = p;
+                        _bmEditingIndex = null;
+                      } else {
+                        _customBookmarks.add({
+                          'title': t,
+                          'pageNumber': p,
+                          'children': <Map<String, dynamic>>[],
+                        });
+                      }
+                      _currentPreviewPage = p.clamp(1, _pageCount > 0 ? _pageCount : 1);
+                      _bmTitleCtrl.clear();
+                    });
                   },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AiAgentTheme.primaryGreen,
                     foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    minimumSize: const Size(52, 36),
                   ),
-                  child: const Text('Add'),
+                  child: Text(_bmEditingIndex != null ? 'Save' : 'Add'),
                 ),
               ],
             ),
+            if (_bmValidationError != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _bmValidationError!,
+                style: const TextStyle(fontSize: 11, color: Colors.redAccent, fontWeight: FontWeight.w600),
+              ),
+            ],
             if (_pdfBytes != null && _pageCount > 0) ...[
               const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Preview Page ${_currentPreviewPage.clamp(1, _pageCount)} / $_pageCount',
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                  Expanded(
+                    child: Text(
+                      'Preview Page ${_currentPreviewPage.clamp(1, _pageCount)} / $_pageCount',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                    ),
                   ),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
+                        constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                        padding: EdgeInsets.zero,
                         icon: const Icon(Icons.chevron_left_rounded, size: 18),
                         onPressed: _currentPreviewPage > 1
                             ? () => setState(() => _currentPreviewPage--)
                             : null,
                       ),
                       IconButton(
+                        constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                        padding: EdgeInsets.zero,
                         icon: const Icon(Icons.chevron_right_rounded, size: 18),
                         onPressed: _currentPreviewPage < _pageCount
                             ? () => setState(() => _currentPreviewPage++)
@@ -5298,40 +5483,49 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                       future: _getPreviewFuture(_wmPreviewPage - 1),
                       builder: (_, snap) {
                         if (snap.hasData && snap.data != null) {
-                          return Stack(
-                            alignment: _wmPreviewAlignment(),
-                            children: [
-                              Image.memory(snap.data!, fit: BoxFit.contain),
-                              Padding(
-                                padding: const EdgeInsets.all(10),
-                                child: Opacity(
-                                  opacity: _wmOpacity.clamp(0.05, 1.0),
-                                  child: Transform.rotate(
-                                    angle: _wmRotation * 3.14159 / 180.0,
-                                    child: _wmIsImage && _wmImagePath != null
-                                        ? Image.file(
-                                            File(_wmImagePath!),
-                                            width: 56 * _wmImageScale,
-                                            height: 56 * _wmImageScale,
-                                            fit: BoxFit.contain,
-                                          )
-                                        : Text(
-                                            _wmTextCtrl.text.trim().isEmpty
-                                                ? 'WATERMARK'
-                                                : _wmTextCtrl.text.trim(),
-                                            style: TextStyle(
-                                              fontSize: (_wmFontSize * 0.36).clamp(9, 26),
-                                              fontWeight: FontWeight.w800,
-                                              fontFamily: _wmFontFamily == 'courier'
-                                                  ? 'monospace'
-                                                  : (_wmFontFamily == 'timesRoman' ? 'serif' : null),
-                                              color: Color(_wmColorValue),
-                                            ),
-                                          ),
+                          return ClipRect(
+                            child: Stack(
+                              children: [
+                                Image.memory(snap.data!, fit: BoxFit.contain),
+                                Positioned.fill(
+                                  child: Align(
+                                    alignment: _wmPreviewAlignment(),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(10),
+                                      child: Opacity(
+                                        opacity: _wmOpacity.clamp(0.05, 1.0),
+                                        child: Transform.rotate(
+                                          angle: _wmRotation * 3.14159 / 180.0,
+                                          child: _wmIsImage && _wmImagePath != null
+                                              ? Image.file(
+                                                  File(_wmImagePath!),
+                                                  width: 56 * _wmImageScale,
+                                                  height: 56 * _wmImageScale,
+                                                  fit: BoxFit.contain,
+                                                )
+                                              : Text(
+                                                  _wmTextCtrl.text.trim().isEmpty
+                                                      ? 'WATERMARK'
+                                                      : _wmTextCtrl.text.trim(),
+                                                  maxLines: 2,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(
+                                                    fontSize: (_wmFontSize * 0.36).clamp(9, 26),
+                                                    fontWeight: FontWeight.w800,
+                                                    fontFamily: _wmFontFamily == 'courier'
+                                                        ? 'monospace'
+                                                        : (_wmFontFamily == 'timesRoman' ? 'serif' : null),
+                                                    color: Color(_wmColorValue),
+                                                  ),
+                                                ),
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           );
                         }
                         return const Icon(Icons.picture_as_pdf_rounded, size: 40, color: AiAgentTheme.primaryGreen);
@@ -5452,17 +5646,34 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             ],
           ),
         ] else ...[
-          OutlinedButton.icon(
-            onPressed: () async {
-              final img = await ImagePicker().pickImage(source: ImageSource.gallery);
-              if (img != null && mounted) setState(() => _wmImagePath = img.path);
-            },
-            icon: const Icon(Icons.image_outlined, size: 16),
-            label: Text(_wmImagePath != null ? _wmImagePath!.split(RegExp(r'[/\\]')).last : 'Select Watermark Image'),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                final img = await ImagePicker().pickImage(source: ImageSource.gallery);
+                if (img != null && mounted) setState(() => _wmImagePath = img.path);
+              },
+              icon: const Icon(Icons.image_outlined, size: 16),
+              label: Text(
+                _wmImagePath != null
+                    ? _wmImagePath!.split(RegExp(r'[/\\]')).last
+                    : 'Select Watermark Image',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ),
           Row(
             children: [
-              Text('Scale ${(_wmImageScale * 100).round()}%', style: const TextStyle(fontSize: 11)),
+              SizedBox(
+                width: 76,
+                child: Text(
+                  'Scale ${(_wmImageScale * 100).round()}%',
+                  style: const TextStyle(fontSize: 11),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
               Expanded(
                 child: Slider(
                   value: _wmImageScale,
@@ -5479,7 +5690,15 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         const SizedBox(height: 4),
         Row(
           children: [
-            Text('Opacity ${(_wmOpacity * 100).round()}%', style: const TextStyle(fontSize: 11)),
+            SizedBox(
+              width: 76,
+              child: Text(
+                'Opacity ${(_wmOpacity * 100).round()}%',
+                style: const TextStyle(fontSize: 11),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
             Expanded(
               child: Slider(
                 value: _wmOpacity,
@@ -5494,7 +5713,15 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         ),
         Row(
           children: [
-            Text('Rotation ${_wmRotation.round()}°', style: const TextStyle(fontSize: 11)),
+            SizedBox(
+              width: 76,
+              child: Text(
+                'Rotate ${_wmRotation.round()}°',
+                style: const TextStyle(fontSize: 11),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
             Expanded(
               child: Slider(
                 value: _wmRotation,

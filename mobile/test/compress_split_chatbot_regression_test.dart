@@ -95,7 +95,17 @@ void main() {
       expect(unconfirmedSplit.errorMessage, contains('confirmation'));
     });
 
-    test('AiToolOrchestrator rejects invalid Compress target sizes and out-of-bounds Split ranges', () async {
+    test('AiToolOrchestrator handles invalid/oversized Compress target sizes and rejects out-of-bounds Split ranges', () async {
+      final invalidTarget = await AiToolOrchestrator.executeTool(
+        toolId: 'pdf_compress',
+        inputFile: pdfA,
+        params: const {
+          'confirmed': true,
+          'targetSizeBytes': -100,
+        },
+      );
+      expect(invalidTarget.success, isFalse);
+
       final oversizedTarget = await AiToolOrchestrator.executeTool(
         toolId: 'pdf_compress',
         inputFile: pdfA,
@@ -104,8 +114,9 @@ void main() {
           'targetSizeBytes': pdfA.lengthSync() + 1024,
         },
       );
-      expect(oversizedTarget.success, isFalse);
-      expect(oversizedTarget.errorMessage, contains('smaller than the original'));
+      expect(oversizedTarget.success, isTrue);
+      expect(oversizedTarget.targetMet, isTrue);
+      expect(oversizedTarget.completionMessage.toLowerCase(), contains('unnecessary'));
 
       final outOfBoundsSplit = await AiToolOrchestrator.executeTool(
         toolId: 'pdf_split',

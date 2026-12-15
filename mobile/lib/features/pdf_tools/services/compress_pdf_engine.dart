@@ -510,12 +510,26 @@ class CompressPdfEngine {
       passes.add((dpi: 110, quality: 50, grayscale: config.advanced.convertToGrayscale));
       passes.add((dpi: 85, quality: 35, grayscale: config.advanced.convertToGrayscale));
       passes.add((dpi: 72, quality: 24, grayscale: config.advanced.convertToGrayscale));
-      if (config.preset == CompressionPreset.high || config.targetSizeBytes! < originalSize * 0.35) {
-        passes.add((dpi: 65, quality: 20, grayscale: true));
-      }
+      passes.add((dpi: 56, quality: 20, grayscale: config.advanced.convertToGrayscale));
+      passes.add((dpi: 42, quality: 16, grayscale: true));
+      passes.add((dpi: 30, quality: 12, grayscale: true));
+      passes.add((dpi: 22, quality: 10, grayscale: true));
     }
 
     doc.dispose();
+
+    // Helper: Validate candidate PDF bytes without re-inflating already compressed streams
+    Future<bool> isValidPdfBytes(List<int> candidateBytes) async {
+      sf.PdfDocument? vDoc;
+      try {
+        vDoc = sf.PdfDocument(inputBytes: candidateBytes);
+        return vDoc.pages.count == pageCount;
+      } catch (_) {
+        return false;
+      } finally {
+        vDoc?.dispose();
+      }
+    }
 
     // Helper: Structural Re-encoding & Stream Compaction via Syncfusion (with safe fallback)
     Future<List<int>?> trySyncfusionCompress(Uint8List sourceBytes) async {
@@ -599,7 +613,7 @@ class CompressPdfEngine {
                 processed = img.grayscale(processed);
               }
               if (config.advanced.enableDownsampling) {
-                final maxDim = ((11.69) * pass.dpi).round();
+                final maxDim = ((11.69) * pass.dpi).round().clamp(120, 4096);
                 if (processed.width > maxDim || processed.height > maxDim) {
                   if (processed.width >= processed.height) {
                     processed = img.copyResize(processed, width: maxDim, interpolation: img.Interpolation.linear);
@@ -614,15 +628,30 @@ class CompressPdfEngine {
                 var newDict = item.dictText
                     .replaceAll(RegExp(r'/Filter\s*(\[[^\]]*\]|/[A-Za-z0-9]+)'), '/Filter /DCTDecode')
                     .replaceAll(RegExp(r'/DecodeParms\s*<<[^>]*>>'), '')
+                    .replaceAll(RegExp(r'/Decode\s*\[[^\]]*\]'), '')
+                    .replaceAll(RegExp(r'/SMask\s+\d+\s+\d+\s+R'), '')
+                    .replaceAll(RegExp(r'/Mask\s+\d+\s+\d+\s+R'), '')
                     .replaceAll(RegExp(r'/Width\s+\d+'), '/Width ${processed.width}')
                     .replaceAll(RegExp(r'/Height\s+\d+'), '/Height ${processed.height}')
                     .replaceAll(RegExp(r'/Length\s+\d+(?:\s+\d+\s+R)?'), '/Length ${encodedJpg.length}');
 
+                if (newDict.contains('/BitsPerComponent')) {
+                  newDict = newDict.replaceAll(RegExp(r'/BitsPerComponent\s+\d+'), '/BitsPerComponent 8');
+                } else {
+                  newDict = newDict.replaceFirst('<<', '<< /BitsPerComponent 8 ');
+                }
+
                 if (pass.grayscale) {
                   if (newDict.contains('/ColorSpace')) {
-                    newDict = newDict.replaceAll(RegExp(r'/ColorSpace\s*/[A-Za-z0-9]+'), '/ColorSpace /DeviceGray');
+                    newDict = newDict.replaceAll(RegExp(r'/ColorSpace\s*(?:\[[^\]]*\]|/[A-Za-z0-9]+(?:\s+\d+\s+\d+\s+R)?)'), '/ColorSpace /DeviceGray');
                   } else {
                     newDict = newDict.replaceFirst('<<', '<< /ColorSpace /DeviceGray ');
+                  }
+                } else if (!item.isJpg) {
+                  if (newDict.contains('/ColorSpace')) {
+                    newDict = newDict.replaceAll(RegExp(r'/ColorSpace\s*(?:\[[^\]]*\]|/[A-Za-z0-9]+(?:\s+\d+\s+\d+\s+R)?)'), '/ColorSpace /DeviceRGB');
+                  } else {
+                    newDict = newDict.replaceFirst('<<', '<< /ColorSpace /DeviceRGB ');
                   }
                 }
 
@@ -651,7 +680,19 @@ class CompressPdfEngine {
         }
       }
 
-      List<int>? candidate = await trySyncfusionCompress(workingBytes);
+      List<int>? candidate;
+      final sfCandidate = await trySyncfusionCompress(workingBytes);
+      if (passImagesOptimized > 0 && await isValidPdfBytes(workingBytes)) {
+        // Keep whichever valid output is smaller: direct rebuilt streams or Syncfusion re-saved
+        if (sfCandidate != null && sfCandidate.length < workingBytes.length) {
+          candidate = sfCandidate;
+        } else {
+          candidate = workingBytes;
+        }
+      } else {
+        candidate = sfCandidate;
+      }
+
       if (candidate == null && workingBytes != baseStreamSource) {
         passImagesOptimized = 0;
         candidate = await trySyncfusionCompress(baseStreamSource);

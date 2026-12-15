@@ -77,8 +77,14 @@ class _OdsToPdfScreenState extends State<OdsToPdfScreen> {
       final res = await FilePicker.pickFiles(
         type: FileType.any,
       );
-      if (res.isNotEmpty && res.first.path != null) {
-        if (!res.first.name.toLowerCase().endsWith('.ods')) {
+      if (res.isNotEmpty) {
+        final pf = res.first;
+        final path = pf.path;
+        if (path == null || path.isEmpty) return;
+        final isOds = pf.name.toLowerCase().endsWith('.ods') ||
+            path.toLowerCase().endsWith('.ods') ||
+            pf.extension?.toLowerCase() == 'ods';
+        if (!isOds) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(content: Text('Please select a valid .ods spreadsheet file.')),
@@ -86,8 +92,9 @@ class _OdsToPdfScreenState extends State<OdsToPdfScreen> {
           }
           return;
         }
-        final f = File(res.first.path!);
-        await _loadFile(f, res.first.name);
+        final f = File(path);
+        final displayName = pf.name.toLowerCase().endsWith('.ods') ? pf.name : '${pf.name}.ods';
+        await _loadFile(f, displayName);
       }
     } catch (e) {
       if (mounted) {

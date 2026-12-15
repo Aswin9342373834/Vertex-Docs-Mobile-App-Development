@@ -250,6 +250,7 @@ class BookmarksEditorEngine {
   static Future<LocalPdfResult> addBookmarks({
     required File file,
     required List<CustomBookmarkItem> bookmarks,
+    bool replaceExisting = true,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
@@ -258,8 +259,10 @@ class BookmarksEditorEngine {
     final doc = sf.PdfDocument(inputBytes: bytes);
     final count = doc.pages.count;
 
-    onProgress?.call(0.35, 'Clearing existing bookmarks...');
-    doc.bookmarks.clear();
+    if (replaceExisting) {
+      onProgress?.call(0.35, 'Updating document bookmarks...');
+      doc.bookmarks.clear();
+    }
 
     onProgress?.call(0.55, 'Embedding ${bookmarks.length} chapter outlines...');
     void addBookmarkRecursive(sf.PdfBookmark parent, CustomBookmarkItem item) {

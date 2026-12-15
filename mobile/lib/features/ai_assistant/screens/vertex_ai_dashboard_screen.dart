@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/constants/file_type_registry.dart';
 import '../../../core/theme/ai_agent_theme.dart';
 import '../../documents/models/document_model.dart';
 import '../../pdf_intelligence/screens/ai_pdf_summarizer_screen.dart';
@@ -108,23 +109,26 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
   Future<void> _pickFromDevice() async {
     try {
       final pickedFiles = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['pdf'],
+        type: FileType.any,
       );
       if (pickedFiles.isNotEmpty) {
         final platformFile = pickedFiles.first;
-        if (platformFile.path == null) return;
+        final path = platformFile.path;
+        if (path == null || path.isEmpty) return;
 
-        final path = platformFile.path!;
         final name = platformFile.name;
         final file = File(path);
         final size = await file.length();
+        final ext = (platformFile.extension?.trim().isNotEmpty == true)
+            ? platformFile.extension!.trim().toLowerCase()
+            : FileTypeRegistry.extractExtension(name.contains('.') ? name : path);
+        final effectiveName = name.contains('.') ? name : '$name.$ext';
 
         final doc = DocumentModel(
           id: 'temp_${DateTime.now().millisecondsSinceEpoch}',
-          title: name.replaceAll('.pdf', ''),
-          fileName: name,
-          mimeType: 'application/pdf',
+          title: effectiveName.replaceAll(RegExp(r'\.[^.]+$'), ''),
+          fileName: effectiveName,
+          mimeType: FileTypeRegistry.getMimeType(effectiveName),
           fileSizeBytes: size,
           storagePath: path,
           createdAt: DateTime.now(),

@@ -248,7 +248,7 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                               : const Color(0xFF5E7366),
                         ),
                       ),
-                      if (requestedSize != null && requestedSize > 0)
+                      if (requestedSize != null && requestedSize > 0) ...[
                         Text(
                           'Requested: ${_formatBytes(requestedSize)}${reduction != null && reduction > 0 ? ' · Saved: ${reduction.toStringAsFixed(1)}%' : ''}',
                           style: const TextStyle(
@@ -256,8 +256,21 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
                             fontWeight: FontWeight.w700,
                             color: AiAgentTheme.primaryGreen,
                           ),
-                        )
-                      else if (reduction != null && reduction > 0)
+                        ),
+                        if (widget.message.toolCall?['targetMet'] is bool)
+                          Text(
+                            widget.message.toolCall!['targetMet'] == true
+                                ? 'Target achieved'
+                                : 'Target not achieved (smallest achievable size)',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: widget.message.toolCall!['targetMet'] == true
+                                  ? AiAgentTheme.primaryGreen
+                                  : Colors.orange.shade700,
+                            ),
+                          ),
+                      ] else if (reduction != null && reduction > 0)
                         Text(
                           'Saved: ${reduction.toStringAsFixed(1)}%',
                           style: const TextStyle(

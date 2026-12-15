@@ -705,6 +705,7 @@ class ChatBubble extends StatelessWidget {
                       prefillParams: message.toolCall!['prefillParams'] is Map
                           ? Map<String, dynamic>.from(message.toolCall!['prefillParams'] as Map)
                           : const {},
+                      isProcessing: message.status == 'PROCESSING',
                       onConfirm: (params, orderedPaths) {
                         final path = orderedPaths.isNotEmpty
                             ? orderedPaths.first

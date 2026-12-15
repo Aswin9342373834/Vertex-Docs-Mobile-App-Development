@@ -1055,23 +1055,30 @@ class _AiChatScreenState extends State<AiChatScreen>
       final picked = <Map<String, dynamic>>[];
       final rejected = <String>[];
       for (final f in files) {
-        if (f.path != null) {
-          final file = File(f.path!);
+        final resolvedPath = f.path;
+        if (resolvedPath != null && resolvedPath.isNotEmpty) {
+          final file = File(resolvedPath);
           if (file.existsSync()) {
             final len = await file.length();
             if (len > 0) {
-              final ext = f.name.contains('.')
-                  ? f.name.split('.').last.toLowerCase()
-                  : '';
+              String ext = '';
+              if (f.extension != null && f.extension!.trim().isNotEmpty) {
+                ext = f.extension!.trim().toLowerCase();
+              } else if (f.name.contains('.')) {
+                ext = f.name.split('.').last.toLowerCase();
+              } else if (resolvedPath.contains('.')) {
+                ext = resolvedPath.split('.').last.toLowerCase();
+              }
               if (!allowedExts.contains(ext)) {
                 rejected.add(f.name);
                 continue;
               }
-              final mime = FileTypeRegistry.getMimeType(f.name);
+              final effectiveName = f.name.contains('.') ? f.name : '${f.name}.$ext';
+              final mime = FileTypeRegistry.getMimeType(effectiveName);
               picked.add({
-                'title': f.name,
+                'title': effectiveName,
                 'isLocal': true,
-                'localPath': f.path!,
+                'localPath': resolvedPath,
                 'sizeBytes': len,
                 'mimeType': mime,
               });

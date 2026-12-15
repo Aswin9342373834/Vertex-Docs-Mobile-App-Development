@@ -1114,17 +1114,31 @@ class AiToolOrchestrator {
     // 75. CREATE BOOKMARKS
     if (lower.contains('create bookmark') ||
         lower.contains('add bookmark') ||
+        lower.contains('add a bookmark') ||
         lower.contains('create bookmarks') ||
         lower.contains('add bookmarks') ||
+        lower.contains('chapter bookmark') ||
+        lower.contains('bookmarks in this pdf') ||
+        lower.contains('bookmarks to selected pages') ||
+        lower.contains('bookmark to page') ||
         lower.contains('table of contents') ||
         lower.contains('புக்மார்க்') ||
         lower.contains('bookmark podu') ||
         lower.contains('bookmark add pannu')) {
-      return const DiscoveredToolIntent(
+      final bmParams = <String, dynamic>{};
+      final pageMatch = RegExp(r'\bpage\s*(\d+)\b').firstMatch(lower);
+      if (pageMatch != null) {
+        final p = int.tryParse(pageMatch.group(1) ?? '');
+        if (p != null && p > 0) {
+          bmParams['prefillPage'] = p;
+        }
+      }
+      return DiscoveredToolIntent(
         toolId: 'pdf_create_bookmarks',
         toolName: 'Create Bookmarks',
         label: 'Add PDF Bookmarks',
         category: 'organize',
+        params: bmParams,
         targetFormat: 'pdf',
         acknowledgment: 'Auto-generate from headings, TOC, or add custom PDF bookmarks.',
       );
@@ -2804,11 +2818,22 @@ class AiToolOrchestrator {
           }
           final origFileSize = inputFile.lengthSync();
           if (targetSizeBytes >= origFileSize) {
-            return ToolExecutionResult.failure(
+            return ToolExecutionResult(
+              success: true,
               toolId: toolId,
               toolName: 'Compress PDF',
-              errorMessage:
-                  'Target size (${FileUtils.formatBytes(targetSizeBytes)}) must be smaller than the original file (${FileUtils.formatBytes(origFileSize)}).',
+              outputFilePath: inputFile.path,
+              outputFileName: originalName,
+              outputFileSize: origFileSize,
+              originalFileSize: origFileSize,
+              reductionPercentage: 0.0,
+              outputMimeType: 'application/pdf',
+              targetMet: true,
+              requestedTargetSizeBytes: targetSizeBytes,
+              targetExplanation:
+                  'Compression is unnecessary: "$originalName" (${FileUtils.formatBytes(origFileSize)}) is already smaller than or equal to the requested target (${FileUtils.formatBytes(targetSizeBytes)}).',
+              completionMessage:
+                  'Compression is unnecessary: "$originalName" (${FileUtils.formatBytes(origFileSize)}) is already smaller than ${FileUtils.formatBytes(targetSizeBytes)}.',
             );
           }
           onStageChange?.call('Compressing document streams & fonts');

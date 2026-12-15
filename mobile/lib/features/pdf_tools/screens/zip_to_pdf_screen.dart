@@ -95,8 +95,14 @@ class _ZipToPdfScreenState extends State<ZipToPdfScreen> {
       final res = await FilePicker.pickFiles(
         type: FileType.any,
       );
-      if (res.isNotEmpty && res.first.path != null) {
-        if (!res.first.name.toLowerCase().endsWith('.zip')) {
+      if (res.isNotEmpty) {
+        final pf = res.first;
+        final path = pf.path;
+        if (path == null || path.isEmpty) return;
+        final isZip = pf.name.toLowerCase().endsWith('.zip') ||
+            path.toLowerCase().endsWith('.zip') ||
+            pf.extension?.toLowerCase() == 'zip';
+        if (!isZip) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(content: Text('Please select a valid .zip archive file.')),
@@ -104,8 +110,9 @@ class _ZipToPdfScreenState extends State<ZipToPdfScreen> {
           }
           return;
         }
-        final f = File(res.first.path!);
-        await _loadFile(f, res.first.name);
+        final f = File(path);
+        final displayName = pf.name.toLowerCase().endsWith('.zip') ? pf.name : '${pf.name}.zip';
+        await _loadFile(f, displayName);
       }
     } catch (e) {
       if (mounted) {
