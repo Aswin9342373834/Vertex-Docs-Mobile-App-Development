@@ -31,6 +31,7 @@ class ToolConfigPromptCard extends StatefulWidget {
   final bool isProcessing;
   final void Function(Map<String, dynamic> params, List<String> orderedPaths) onConfirm;
   final VoidCallback onCancel;
+  final void Function(String targetToolId)? onSwitchTool;
 
   const ToolConfigPromptCard({
     super.key,
@@ -44,6 +45,7 @@ class ToolConfigPromptCard extends StatefulWidget {
     this.isProcessing = false,
     required this.onConfirm,
     required this.onCancel,
+    this.onSwitchTool,
   });
 
   @override
@@ -178,6 +180,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   String _wmPosition = 'center';
   int _wmColorValue = 0xFF10B981;
   int _wmPreviewPage = 1;
+
+  // Split by Bookmarks + Inline Create Bookmarks integration
+  late String _activeBookmarkFilePath = widget.filePath;
+  late String _activeBookmarkFileName = widget.fileName;
+  bool _inlineCreateBookmarksMode = false;
+  bool _embeddingBookmarksInline = false;
 
   // Crop PDF
   double _cropLeft = 20.0;
@@ -768,6 +776,10 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_split_by_bookmarks':
         params['targetLevel'] = _bookmarkLevel;
         params['selectedTitles'] = _selectedBookmarkTitles.toList();
+        if (_activeBookmarkFilePath != widget.filePath &&
+            _activeBookmarkFilePath.isNotEmpty) {
+          params['overrideInputFilePath'] = _activeBookmarkFilePath;
+        }
         break;
       case 'pdf_grayscale':
         params['dpi'] = _grayscaleDpi;
@@ -1380,10 +1392,204 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         );
 
       case 'pdf_split_by_bookmarks':
+        if (_inlineCreateBookmarksMode) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Create Bookmarks for Split',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _embeddingBookmarksInline
+                        ? null
+                        : () => setState(() => _inlineCreateBookmarksMode = false),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 28),
+                    ),
+                    child: const Text('Back', style: TextStyle(fontSize: 11.5)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              _buildCreateBookmarksEditor(isDark),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: (_customBookmarks.isEmpty || _embeddingBookmarksInline)
+                      ? null
+                      : () async {
+                          setState(() => _embeddingBookmarksInline = true);
+                          try {
+                            final items = _customBookmarks.map((m) {
+                              final rawChildren = (m['children'] as List?) ?? const [];
+                              final children = rawChildren
+                                  .whereType<Map>()
+                                  .map((c) => CustomBookmarkItem(
+                                        title: c['title']?.toString() ?? 'Section',
+                                        pageNumber: (c['pageNumber'] as num?)?.toInt() ?? 1,
+                                      ))
+                                  .toList();
+                              return CustomBookmarkItem(
+                                title: m['title']?.toString() ?? 'Chapter',
+                                pageNumber: (m['pageNumber'] as num?)?.toInt() ?? 1,
+                                children: children,
+                              );
+                            }).toList();
+                            final srcPath = _activeBookmarkFilePath.isNotEmpty
+                                ? _activeBookmarkFilePath
+                                : widget.filePath;
+                            final bmRes = await BookmarksEditorEngine.addBookmarks(
+                              file: File(srcPath),
+                              bookmarks: items,
+                            );
+                            final newPath = bmRes.document.storagePath ?? '';
+                            if (newPath.isNotEmpty && File(newPath).existsSync()) {
+                              final extracted =
+                                  await SplitByBookmarkEngine.extractBookmarks(File(newPath));
+                              if (!mounted) return;
+                              setState(() {
+                                _activeBookmarkFilePath = newPath;
+                                _activeBookmarkFileName = bmRes.document.fileName;
+                                _bookmarks = extracted;
+                                _selectedBookmarkTitles
+                                  ..clear()
+                                  ..addAll(extracted
+                                      .where((b) => b.level == 1)
+                                      .map((b) => b.title));
+                                _inlineCreateBookmarksMode = false;
+                                _embeddingBookmarksInline = false;
+                              });
+                            } else {
+                              if (mounted) {
+                                setState(() {
+                                  _embeddingBookmarksInline = false;
+                                  _bmValidationError = 'Failed to save bookmarked PDF.';
+                                });
+                              }
+                            }
+                          } catch (e) {
+                            if (mounted) {
+                              setState(() {
+                                _embeddingBookmarksInline = false;
+                                _bmValidationError = 'Bookmark error: $e';
+                              });
+                            }
+                          }
+                        },
+                  icon: _embeddingBookmarksInline
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.bookmark_added_rounded, size: 16),
+                  label: Text(
+                    _embeddingBookmarksInline
+                        ? 'Embedding Bookmarks...'
+                        : 'Embed Bookmarks & Return (${_customBookmarks.length})',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AiAgentTheme.primaryGreen,
+                    foregroundColor: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
         if (_bookmarks.isEmpty) {
-          return const Text(
-            'This PDF contains no embedded bookmarks or outline entries.',
-            style: TextStyle(fontSize: 12.5, color: Colors.redAccent, fontWeight: FontWeight.w600),
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'This PDF contains no embedded bookmarks or outline entries.',
+                style: TextStyle(fontSize: 12.5, color: Colors.redAccent, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ElevatedButton.icon(
+                    onPressed: () => setState(() {
+                      _bmMode = 'manual';
+                      _bmScanNotice = null;
+                      _inlineCreateBookmarksMode = true;
+                    }),
+                    icon: const Icon(Icons.bookmark_add_rounded, size: 15),
+                    label: const Text('Create Bookmarks', style: TextStyle(fontSize: 11.5)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AiAgentTheme.primaryGreen,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _bmScanning
+                        ? null
+                        : () async {
+                            setState(() {
+                              _bmScanning = true;
+                              _bmScanNotice = null;
+                              _bmMode = 'auto';
+                            });
+                            final srcPath = _activeBookmarkFilePath.isNotEmpty
+                                ? _activeBookmarkFilePath
+                                : widget.filePath;
+                            final found = await BookmarksEditorEngine.extractHeadingsAndToc(
+                              File(srcPath),
+                              fromToc: false,
+                            );
+                            if (!mounted) return;
+                            setState(() {
+                              _bmScanning = false;
+                              if (found.isEmpty) {
+                                _bmScanNotice =
+                                    'No clear headings detected. Add bookmarks manually or use Split by Pages.';
+                              } else {
+                                _customBookmarks
+                                  ..clear()
+                                  ..addAll(found.map((b) => {
+                                        'title': b.title,
+                                        'pageNumber': b.pageNumber,
+                                        'children': <Map<String, dynamic>>[],
+                                      }));
+                              }
+                              _inlineCreateBookmarksMode = true;
+                            });
+                          },
+                    icon: _bmScanning
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.auto_awesome_rounded, size: 15),
+                    label: const Text('Detect Headings', style: TextStyle(fontSize: 11.5)),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    ),
+                  ),
+                  if (widget.onSwitchTool != null)
+                    OutlinedButton.icon(
+                      onPressed: () => widget.onSwitchTool!('pdf_split'),
+                      icon: const Icon(Icons.call_split_rounded, size: 15),
+                      label: const Text('Split by Pages', style: TextStyle(fontSize: 11.5)),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           );
         }
         return Column(
@@ -1395,7 +1601,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             Wrap(
               spacing: 6,
               runSpacing: 6,
-              children: _bookmarks.take(12).map((b) {
+              children: _bookmarks.take(24).map((b) {
                 final sel = _selectedBookmarkTitles.contains(b.title);
                 return FilterChip(
                   label: Text('${b.title} (p.${b.pageNumber})', style: const TextStyle(fontSize: 11)),
@@ -3012,11 +3218,21 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         );
 
       case 'pdf_create_bookmarks':
-        return Column(
+        return _buildCreateBookmarksEditor(isDark);
+
+      default:
+        return Text('Ready to run ${widget.toolName} on "${widget.fileName}".');
+    }
+  }
+
+  Widget _buildCreateBookmarksEditor(bool isDark) {
+    final activeName = _activeBookmarkFileName.isNotEmpty ? _activeBookmarkFileName : widget.fileName;
+    final activePath = _activeBookmarkFilePath.isNotEmpty ? _activeBookmarkFilePath : widget.filePath;
+    return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${widget.fileName} • ${FileUtils.formatBytes(widget.originalSizeBytes)}${_pageCount > 0 ? ' • $_pageCount page${_pageCount == 1 ? '' : 's'}' : ''}',
+              '$activeName • ${FileUtils.formatBytes(widget.originalSizeBytes)}${_pageCount > 0 ? ' • $_pageCount page${_pageCount == 1 ? '' : 's'}' : ''}',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -3057,7 +3273,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                             _bmScanNotice = null;
                           });
                           final found = await BookmarksEditorEngine.extractHeadingsAndToc(
-                            File(widget.filePath),
+                            File(activePath),
                             fromToc: _bmMode == 'toc',
                           );
                           if (!mounted) return;
@@ -3352,10 +3568,6 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             ],
           ],
         );
-
-      default:
-        return Text('Ready to run ${widget.toolName} on "${widget.fileName}".');
-    }
   }
 
   Widget _buildRemovePagesBody(bool isDark) {

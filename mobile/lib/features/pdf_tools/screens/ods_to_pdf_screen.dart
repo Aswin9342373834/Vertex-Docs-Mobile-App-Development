@@ -6,6 +6,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/constants/file_type_registry.dart';
 import '../../../core/widgets/universal_operation_success_screen.dart';
 import '../services/document_conversion_engine.dart';
 import '../services/local_pdf_service.dart';
@@ -83,7 +84,8 @@ class _OdsToPdfScreenState extends State<OdsToPdfScreen> {
         if (path == null || path.isEmpty) return;
         final isOds = pf.name.toLowerCase().endsWith('.ods') ||
             path.toLowerCase().endsWith('.ods') ||
-            pf.extension?.toLowerCase() == 'ods';
+            pf.extension?.toLowerCase() == 'ods' ||
+            (await FileTypeRegistry.detectExtensionFromFile(File(path))) == 'ods';
         if (!isOds) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(

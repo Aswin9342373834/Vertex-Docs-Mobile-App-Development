@@ -6,6 +6,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/constants/file_type_registry.dart';
 import '../../../core/widgets/universal_operation_success_screen.dart';
 import '../services/document_conversion_engine.dart';
 import '../services/local_pdf_service.dart';
@@ -101,7 +102,8 @@ class _ZipToPdfScreenState extends State<ZipToPdfScreen> {
         if (path == null || path.isEmpty) return;
         final isZip = pf.name.toLowerCase().endsWith('.zip') ||
             path.toLowerCase().endsWith('.zip') ||
-            pf.extension?.toLowerCase() == 'zip';
+            pf.extension?.toLowerCase() == 'zip' ||
+            (await FileTypeRegistry.detectExtensionFromFile(File(path))) == 'zip';
         if (!isZip) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(

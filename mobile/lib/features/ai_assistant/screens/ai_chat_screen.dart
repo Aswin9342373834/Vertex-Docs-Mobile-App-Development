@@ -1059,31 +1059,39 @@ class _AiChatScreenState extends State<AiChatScreen>
         if (resolvedPath != null && resolvedPath.isNotEmpty) {
           final file = File(resolvedPath);
           if (file.existsSync()) {
-            final len = await file.length();
-            if (len > 0) {
-              String ext = '';
-              if (f.extension != null && f.extension!.trim().isNotEmpty) {
-                ext = f.extension!.trim().toLowerCase();
-              } else if (f.name.contains('.')) {
-                ext = f.name.split('.').last.toLowerCase();
-              } else if (resolvedPath.contains('.')) {
-                ext = resolvedPath.split('.').last.toLowerCase();
-              }
-              if (!allowedExts.contains(ext)) {
-                rejected.add(f.name);
-                continue;
-              }
-              final effectiveName = f.name.contains('.') ? f.name : '${f.name}.$ext';
-              final mime = FileTypeRegistry.getMimeType(effectiveName);
-              picked.add({
-                'title': effectiveName,
-                'isLocal': true,
-                'localPath': resolvedPath,
-                'sizeBytes': len,
-                'mimeType': mime,
-              });
+          final len = await file.length();
+          if (len > 0) {
+            String ext = '';
+            if (f.extension != null && f.extension!.trim().isNotEmpty) {
+              ext = f.extension!.trim().toLowerCase();
+            } else if (f.name.contains('.')) {
+              ext = f.name.split('.').last.toLowerCase();
+            } else if (resolvedPath.contains('.')) {
+              ext = resolvedPath.split('.').last.toLowerCase();
             }
+            if (!allowedExts.contains(ext)) {
+              final detectedExt = await FileTypeRegistry.detectExtensionFromFile(file);
+              if (detectedExt != null && allowedExts.contains(detectedExt)) {
+                ext = detectedExt;
+              }
+            }
+            if (!allowedExts.contains(ext)) {
+              rejected.add(f.name);
+              continue;
+            }
+            final effectiveName = f.name.toLowerCase().endsWith('.$ext')
+                ? f.name
+                : '${f.name}.$ext';
+            final mime = FileTypeRegistry.getMimeType(effectiveName);
+            picked.add({
+              'title': effectiveName,
+              'isLocal': true,
+              'localPath': resolvedPath,
+              'sizeBytes': len,
+              'mimeType': mime,
+            });
           }
+        }
         }
       }
 

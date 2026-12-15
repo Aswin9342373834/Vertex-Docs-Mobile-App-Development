@@ -383,7 +383,12 @@ class AiIntelligenceApiService {
       'sourceLanguage': sourceLanguage,
       'mode': mode.apiValue,
     };
-    if (documentId != null) {
+    final hasFileBytes = fileBytes != null && fileBytes.isNotEmpty;
+    if (!hasFileBytes &&
+        documentId != null &&
+        documentId.trim().isNotEmpty &&
+        !documentId.startsWith('doc_') &&
+        !documentId.startsWith('local_')) {
       fields['documentId'] = documentId;
     }
     if (selectedPages != null && selectedPages.isNotEmpty) {
@@ -394,7 +399,7 @@ class AiIntelligenceApiService {
     }
 
     final List<http.MultipartFile> files = [];
-    if (fileBytes != null && fileBytes.isNotEmpty) {
+    if (hasFileBytes) {
       files.add(
         http.MultipartFile.fromBytes(
           'file',

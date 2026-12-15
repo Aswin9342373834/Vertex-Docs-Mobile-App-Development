@@ -618,6 +618,14 @@ class ChatBubble extends StatelessWidget {
                       onCancel: () {
                         context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
                       },
+                      onSwitchTool: (targetToolId) {
+                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
+                        context.read<AiAssistantProvider>().switchPendingTool(
+                              message,
+                              targetToolId,
+                              path,
+                            );
+                      },
                     ),
                   ],
 
@@ -653,6 +661,14 @@ class ChatBubble extends StatelessWidget {
                       onCancel: () {
                         context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
                       },
+                      onSwitchTool: (targetToolId) {
+                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
+                        context.read<AiAssistantProvider>().switchPendingTool(
+                              message,
+                              targetToolId,
+                              path,
+                            );
+                      },
                     ),
                   ],
 
@@ -683,6 +699,14 @@ class ChatBubble extends StatelessWidget {
                       },
                       onCancel: () {
                         context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
+                      },
+                      onSwitchTool: (targetToolId) {
+                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
+                        context.read<AiAssistantProvider>().switchPendingTool(
+                              message,
+                              targetToolId,
+                              path,
+                            );
                       },
                     ),
                   ],
@@ -723,6 +747,14 @@ class ChatBubble extends StatelessWidget {
                       },
                       onCancel: () {
                         context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
+                      },
+                      onSwitchTool: (targetToolId) {
+                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
+                        context.read<AiAssistantProvider>().switchPendingTool(
+                              message,
+                              targetToolId,
+                              path,
+                            );
                       },
                     ),
                   ],

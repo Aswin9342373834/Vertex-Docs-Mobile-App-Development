@@ -4280,12 +4280,18 @@ class AiToolOrchestrator {
             );
           }
           onStageChange?.call('Reading PDF bookmarks & splitting');
-          final bookmarks = await SplitByBookmarkEngine.extractBookmarks(inputFile);
+          final overridePath = params['overrideInputFilePath']?.toString();
+          final effectiveBookmarkFile = (overridePath != null &&
+                  overridePath.isNotEmpty &&
+                  File(overridePath).existsSync())
+              ? File(overridePath)
+              : inputFile;
+          final bookmarks = await SplitByBookmarkEngine.extractBookmarks(effectiveBookmarkFile);
           if (bookmarks.isEmpty) {
             return ToolExecutionResult.failure(
               toolId: toolId,
               toolName: 'Split by Bookmarks',
-              errorMessage: 'This PDF contains no bookmarks or outline entries. Try "Split by Text" to split by chapter headings.',
+              errorMessage: 'This PDF contains no bookmarks or outline entries. Try "Create Bookmarks" or "Split by Pages".',
             );
           }
           final targetLevel = (params['targetLevel'] as num?)?.toInt() ?? 1;
@@ -4294,7 +4300,7 @@ class AiToolOrchestrator {
               ? rawSelected.map((e) => e.toString()).toSet()
               : null;
           final bmRes = await SplitByBookmarkEngine.splitByBookmarks(
-            file: inputFile,
+            file: effectiveBookmarkFile,
             targetLevel: targetLevel,
             selectedTitles: selectedTitles,
           );

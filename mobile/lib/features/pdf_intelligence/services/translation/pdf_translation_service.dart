@@ -1,5 +1,8 @@
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
+import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import '../../../documents/models/document_model.dart';
+import '../../../pdf_tools/services/unicode_pdf_font_helper.dart';
 import '../../models/pdf_translation_model.dart';
 import 'cloud_translation_provider.dart';
 import 'offline_translation_provider.dart';
@@ -257,6 +260,30 @@ class PdfTranslationService {
     );
   }
 
+  static const int _maxDirectUploadBytes = 15 * 1024 * 1024;
+
+  /// Builds a lightweight, valid single-page PDF containing [text] so chunked or
+  /// large Local Vault translation requests always include a valid multipart PDF
+  /// upload without hitting the backend's 25 MB Multer limit.
+  static Future<Uint8List> buildCompactChunkPdfBytes(String text) async {
+    final doc = sf.PdfDocument();
+    try {
+      final page = doc.pages.add();
+      final pageSize = page.getClientSize();
+      final safeText = text.trim().isEmpty ? 'Document' : text.trim();
+      await UnicodePdfFontHelper.ensureLoaded();
+      final font = UnicodePdfFontHelper.selectFont(text: safeText, size: 11);
+      final element = sf.PdfTextElement(text: safeText, font: font);
+      element.draw(
+        page: page,
+        bounds: Rect.fromLTWH(24, 24, pageSize.width - 48, pageSize.height - 48),
+      );
+      return Uint8List.fromList(doc.saveSync());
+    } finally {
+      doc.dispose();
+    }
+  }
+
   /// Splits large extracted text into <=3500-char page/paragraph chunks and translates sequentially,
   /// preserving document structure and page order.
   Future<PdfTranslationResult> _translateWithChunking({
@@ -277,9 +304,18 @@ class PdfTranslationService {
         ? selectedText.trim()
         : extractedText.trim();
 
+    final hasValidDocId = documentId != null && documentId.trim().isNotEmpty;
+
     if (textToTranslate.length <= 3500) {
+      Uint8List? uploadBytes = fileBytes;
+      if (!hasValidDocId &&
+          (uploadBytes == null ||
+              uploadBytes.isEmpty ||
+              uploadBytes.length > _maxDirectUploadBytes)) {
+        uploadBytes = await buildCompactChunkPdfBytes(textToTranslate);
+      }
       return provider.translate(
-        fileBytes: fileBytes,
+        fileBytes: uploadBytes,
         fileName: fileName,
         documentId: documentId,
         extractedText: extractedText,
@@ -298,8 +334,11 @@ class PdfTranslationService {
 
     for (int i = 0; i < chunks.length; i++) {
       onChunkProgress?.call(i + 1, chunks.length);
+      final chunkUploadBytes = !hasValidDocId
+          ? await buildCompactChunkPdfBytes(chunks[i])
+          : null;
       final res = await provider.translate(
-        fileBytes: null,
+        fileBytes: chunkUploadBytes,
         fileName: fileName,
         documentId: documentId,
         extractedText: chunks[i],

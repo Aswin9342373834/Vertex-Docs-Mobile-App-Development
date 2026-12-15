@@ -2341,6 +2341,27 @@ class AiAssistantProvider extends ChangeNotifier {
   }
 
   /// Cancels an interactive tool prompt or unachievable compression confirmation.
+  void switchPendingTool(AiMessageModel msg, String targetToolId, String filePath) {
+    final opId = msg.toolCall?['operationId']?.toString();
+    if (opId != null) _activeOperations.remove(opId);
+    final idx = _messages.indexWhere((m) => m.id == msg.id);
+    if (idx != -1) {
+      _messages[idx] = _messages[idx].copyWith(
+        status: 'COMPLETED',
+        content: 'Switched to Split PDF.',
+      );
+    }
+    final file = File(filePath);
+    final toolName = targetToolId == 'pdf_split' ? 'Split PDF' : targetToolId;
+    _addInteractiveToolPrompt(
+      toolId: targetToolId,
+      toolName: toolName,
+      label: toolName,
+      files: file.existsSync() ? [file] : const [],
+    );
+    notifyListeners();
+  }
+
   void cancelPendingToolMessage(AiMessageModel msg) {
     final tc = msg.toolCall;
     final opId = tc?['operationId']?.toString();
