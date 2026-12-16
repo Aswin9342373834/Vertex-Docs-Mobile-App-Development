@@ -105,6 +105,8 @@ class AiAssistantProvider extends ChangeNotifier {
     'pdf_redact',
     'pdf_alternate_mix',
     'automated_workflows',
+    'add-shapes',
+    'pdf_add_shapes',
   };
 
   Map<String, dynamic>? _pendingWorkspaceLaunch;
@@ -1839,6 +1841,25 @@ class AiAssistantProvider extends ChangeNotifier {
       return;
     }
 
+    final paramsRaw = toolCall['params'];
+    final params = paramsRaw is Map<String, dynamic>
+        ? paramsRaw
+        : (paramsRaw is Map
+            ? Map<String, dynamic>.from(paramsRaw)
+            : const <String, dynamic>{});
+
+    if (toolId == 'add-shapes' || toolId == 'pdf_add_shapes') {
+      _addInteractiveToolPrompt(
+        toolId: 'add-shapes',
+        toolName: 'Add Shapes',
+        label: 'Add Vector Shapes to PDF',
+        files: [File(inputPath)],
+        prefillParams: params,
+      );
+      notifyListeners();
+      return;
+    }
+
     final files = <File>[File(inputPath)];
     final extraPaths = toolCall['additionalFilePaths'];
     if (extraPaths is List) {
@@ -1847,13 +1868,6 @@ class AiAssistantProvider extends ChangeNotifier {
         if (f.existsSync()) files.add(f);
       }
     }
-
-    final paramsRaw = toolCall['params'];
-    final params = paramsRaw is Map<String, dynamic>
-        ? paramsRaw
-        : (paramsRaw is Map
-            ? Map<String, dynamic>.from(paramsRaw)
-            : const <String, dynamic>{});
 
     final intent = DiscoveredToolIntent(
       toolId: toolId,

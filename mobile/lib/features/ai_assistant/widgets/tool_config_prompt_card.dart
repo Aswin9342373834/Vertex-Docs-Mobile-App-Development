@@ -437,6 +437,17 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     if (widget.toolId == 'request_signatures') {
       _sigTitleCtrl.text = 'Signature Request: ${widget.fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')}';
     }
+    if ((widget.toolId == 'add-shapes' || widget.toolId == 'pdf_add_shapes') &&
+        p['shapes'] is List) {
+      for (final raw in (p['shapes'] as List)) {
+        if (raw is Map) {
+          _shapeItems.add(Map<String, dynamic>.from(raw));
+        }
+      }
+      if (_shapeItems.isNotEmpty) {
+        _selectedShapeIdx = _shapeItems.length - 1;
+      }
+    }
   }
 
   void _applyWorkflowTemplate(String templateId) {
@@ -6811,6 +6822,49 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             ),
           ],
         ),
+        if (_shapeFillEnabled) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              const Text('Fill Color:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  children: const [
+                    0xFFDCF4E3,
+                    0xFFDBEAFE,
+                    0xFFFEE2E2,
+                    0xFFFEF3C7,
+                    0xFFEDE9FE,
+                    0xFFE5E7EB,
+                  ].map((fc) {
+                    return GestureDetector(
+                      onTap: () => setState(() {
+                        _shapeFillColorVal = fc;
+                        if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length) {
+                          _shapeItems[_selectedShapeIdx]['fillColor'] = fc;
+                        }
+                      }),
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          color: Color(fc),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _shapeFillColorVal == fc ? Colors.black : Colors.grey.shade400,
+                            width: _shapeFillColorVal == fc ? 2 : 1,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
+          ),
+        ],
         Row(
           children: [
             const Text('Border', style: TextStyle(fontSize: 11)),
@@ -6843,6 +6897,40 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                   if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length) {
                     _shapeItems[_selectedShapeIdx]['width'] = _shapeWidth;
                     _shapeItems[_selectedShapeIdx]['height'] = _shapeHeight;
+                  }
+                }),
+              ),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            const Text('Opacity', style: TextStyle(fontSize: 11)),
+            Expanded(
+              child: Slider(
+                value: _shapeOpacity,
+                min: 0.1,
+                max: 1.0,
+                activeColor: AiAgentTheme.primaryActionGreen(context),
+                onChanged: (v) => setState(() {
+                  _shapeOpacity = v;
+                  if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length) {
+                    _shapeItems[_selectedShapeIdx]['opacity'] = v;
+                  }
+                }),
+              ),
+            ),
+            const Text('Rotate', style: TextStyle(fontSize: 11)),
+            Expanded(
+              child: Slider(
+                value: _shapeRotation,
+                min: -180,
+                max: 180,
+                activeColor: AiAgentTheme.primaryActionGreen(context),
+                onChanged: (v) => setState(() {
+                  _shapeRotation = v;
+                  if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length) {
+                    _shapeItems[_selectedShapeIdx]['rotation'] = v;
                   }
                 }),
               ),
@@ -6968,16 +7056,24 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                                 _shapeItems[i]['normY'] = ny;
                               });
                             },
-                            child: CustomPaint(
-                              size: Size(
-                                (((_shapeItems[i]['width'] as double?) ?? 120.0) / 595.0 * boxW)
-                                    .clamp(24.0, boxW * 0.75),
-                                (((_shapeItems[i]['height'] as double?) ?? 80.0) / 842.0 * boxH)
-                                    .clamp(20.0, boxH * 0.75),
-                              ),
-                              painter: _ShapePreviewPainter(
-                                shape: _shapeItems[i],
-                                isSelected: i == _selectedShapeIdx,
+                            child: Opacity(
+                              opacity: ((_shapeItems[i]['opacity'] as double?) ?? 1.0).clamp(0.1, 1.0),
+                              child: Transform.rotate(
+                                angle: (((_shapeItems[i]['rotation'] as double?) ?? 0.0) *
+                                    math.pi /
+                                    180.0),
+                                child: CustomPaint(
+                                  size: Size(
+                                    (((_shapeItems[i]['width'] as double?) ?? 120.0) / 595.0 * boxW)
+                                        .clamp(24.0, boxW * 0.75),
+                                    (((_shapeItems[i]['height'] as double?) ?? 80.0) / 842.0 * boxH)
+                                        .clamp(20.0, boxH * 0.75),
+                                  ),
+                                  painter: _ShapePreviewPainter(
+                                    shape: _shapeItems[i],
+                                    isSelected: i == _selectedShapeIdx,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -6989,6 +7085,38 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             );
           },
         ),
+        if (_pageCount > 1) ...[
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                onPressed: _shapePreviewPage > 1
+                    ? () {
+                        final next = _shapePreviewPage - 1;
+                        setState(() => _shapePreviewPage = next);
+                        _loadShapePreviewPage(next);
+                      }
+                    : null,
+              ),
+              Text(
+                'Page $_shapePreviewPage of $_pageCount',
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+              ),
+              IconButton(
+                icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                onPressed: _shapePreviewPage < _pageCount
+                    ? () {
+                        final next = _shapePreviewPage + 1;
+                        setState(() => _shapePreviewPage = next);
+                        _loadShapePreviewPage(next);
+                      }
+                    : null,
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: 8),
         Wrap(
           spacing: 6,
