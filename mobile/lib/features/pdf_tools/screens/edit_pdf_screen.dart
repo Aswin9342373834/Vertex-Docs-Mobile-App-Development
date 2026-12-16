@@ -107,6 +107,7 @@ class EditPdfScreen extends StatefulWidget {
   final String? initialFileName;
   final ExternalPdfFile? externalPdfFile;
   final bool autoSaveExternal;
+  final bool returnResultToChat;
 
   const EditPdfScreen({
     super.key,
@@ -114,6 +115,7 @@ class EditPdfScreen extends StatefulWidget {
     this.initialFileName,
     this.externalPdfFile,
     this.autoSaveExternal = false,
+    this.returnResultToChat = false,
   });
 
   @override
@@ -1649,6 +1651,11 @@ class _EditPdfScreenState extends State<EditPdfScreen> {
 
       if (!mounted) return;
       context.read<DocumentProvider>().addDocument(result.document);
+
+      if (widget.returnResultToChat && result.document.storagePath != null) {
+        Navigator.of(context).pop(result.document.storagePath);
+        return;
+      }
 
       await PdfSuccessResultSheet.show(
         context,

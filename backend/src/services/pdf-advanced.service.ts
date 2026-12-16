@@ -9,6 +9,48 @@ import { AppError } from "../errors/app-error";
 
 export class PdfAdvancedService {
   /**
+   * Normalizes and sanitizes text so pdf-lib StandardFonts (WinAnsi encoding)
+   * never throws "WinAnsi cannot encode ..." on Unicode punctuation or symbols.
+   */
+  public static sanitizeForWinAnsi(text: string): string {
+    if (!text) return "";
+    const normalized = text
+      .replace(/[\u2018\u2019\u201A\u2032]/g, "'")
+      .replace(/[\u201C\u201D\u201E\u2033]/g, '"')
+      .replace(/[\u2013\u2014\u2212]/g, "-")
+      .replace(/[\u2022\u25E6\u25AA\u25AB\u25CF\u2023]/g, "*")
+      .replace(/\u2026/g, "...")
+      .replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000\uFEFF]/g, " ")
+      .replace(/\u2192/g, "->")
+      .replace(/\u2190/g, "<-")
+      .replace(/\u21D2/g, "=>")
+      .replace(/[\u2713\u2714]/g, "[v]")
+      .replace(/[\u2717\u2718]/g, "[x]")
+      .replace(/\u20B9/g, "Rs.")
+      .replace(/\u20AC/g, "EUR")
+      .replace(/\u00A9/g, "(c)")
+      .replace(/\u00AE/g, "(R)")
+      .replace(/\u2122/g, "(TM)")
+      .replace(/\t/g, "    ")
+      .replace(/\r/g, "");
+
+    let out = "";
+    for (let i = 0; i < normalized.length; i++) {
+      const code = normalized.charCodeAt(i);
+      if (
+        code === 10 ||
+        (code >= 0x20 && code <= 0x7e) ||
+        (code >= 0xa0 && code <= 0xff)
+      ) {
+        out += normalized[i];
+      } else {
+        out += " ";
+      }
+    }
+    return out;
+  }
+
+  /**
    * Helper to reliably extract text and per-page content from a PDF buffer.
    */
   public static async extractPdfText(buffer: Buffer): Promise<{
@@ -299,7 +341,7 @@ export class PdfAdvancedService {
       if (pageInfo.requiresOcr) {
         const page = doc.getPage(i);
         // Draw searchable text in background (nearly transparent or tiny font)
-        page.drawText(`OCR: ${pageInfo.text.substring(0, 100)}`, {
+        page.drawText(PdfAdvancedService.sanitizeForWinAnsi(`OCR: ${pageInfo.text.substring(0, 100)}`), {
           x: 10,
           y: 10,
           size: 6,
@@ -469,7 +511,10 @@ export class PdfAdvancedService {
       extractedText = buffer.toString("utf8").replace(/[^\x20-\x7E\n]/g, " ");
     }
 
-    const lines = extractedText.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+    const lines = extractedText
+      .split("\n")
+      .map((l) => PdfAdvancedService.sanitizeForWinAnsi(l).trim())
+      .filter((l) => l.length > 0);
 
     const pdfDoc = await PDFDocument.create();
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -483,7 +528,9 @@ export class PdfAdvancedService {
     let currentPage = pdfDoc.addPage([pageWidth, pageHeight]);
     let currentY = pageHeight - margin;
 
-    const baseTitle = filename.replace(/\.(docx|doc)$/i, "");
+    const baseTitle = PdfAdvancedService.sanitizeForWinAnsi(
+      filename.replace(/\.(docx|doc)$/i, "")
+    );
 
     // Draw document title header
     currentPage.drawText(baseTitle, {
@@ -643,7 +690,7 @@ export class PdfAdvancedService {
       });
 
       const titleText = textMatches[0] || `Slide ${slideIndex}`;
-      slidePage.drawText(titleText.substring(0, 60), {
+      slidePage.drawText(PdfAdvancedService.sanitizeForWinAnsi(titleText).substring(0, 60), {
         x: 40,
         y: slideHeight - 45,
         size: 20,
@@ -667,7 +714,7 @@ export class PdfAdvancedService {
           color: rgb(0.47, 0.33, 1.0), // #7855FF
         });
 
-        slidePage.drawText(item.substring(0, 100), {
+        slidePage.drawText(PdfAdvancedService.sanitizeForWinAnsi(item).substring(0, 100), {
           x: 65,
           y: contentY,
           size: 14,
@@ -763,7 +810,7 @@ export class PdfAdvancedService {
       let currentY = pageHeight - margin;
 
       // Sheet title
-      currentPage.drawText(sheetName, {
+      currentPage.drawText(PdfAdvancedService.sanitizeForWinAnsi(sheetName), {
         x: margin,
         y: currentY,
         size: 16,
@@ -810,7 +857,9 @@ export class PdfAdvancedService {
 
         // Row cell text
         for (let c = 0; c < maxCols; c++) {
-          const cellVal = row[c] !== undefined && row[c] !== null ? String(row[c]) : "";
+          const cellVal = row[c] !== undefined && row[c] !== null
+            ? PdfAdvancedService.sanitizeForWinAnsi(String(row[c]))
+            : "";
           const truncated = cellVal.length > 22 ? `${cellVal.substring(0, 20)}...` : cellVal;
 
           currentPage.drawText(truncated, {
@@ -923,6 +972,7 @@ export class PdfAdvancedService {
         isH3 = true;
         text = line.replace("#H3#", "").trim();
       }
+      text = PdfAdvancedService.sanitizeForWinAnsi(text);
 
       const fontSize = isH1 ? 18 : isH2 ? 14 : isH3 ? 12 : 10;
       const font = isH1 || isH2 || isH3 ? fontBold : fontRegular;

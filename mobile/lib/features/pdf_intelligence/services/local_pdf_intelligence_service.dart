@@ -3,14 +3,17 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import '../../documents/models/document_model.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
+import '../../pdf_tools/services/unicode_pdf_font_helper.dart';
 import '../models/markdown_conversion_model.dart';
 import '../models/pdf_translation_model.dart';
 import 'ocr_service.dart';
+import 'translation/pdf_text_extraction_service.dart';
 
 class PdfTranslationException implements Exception {
   final String message;
@@ -248,6 +251,30 @@ class LocalPdfIntelligenceService {
   }) async {
     final startTime = DateTime.now();
     final pagesMap = await extractPagesText(pdfBytes);
+
+    // Fallback to OCR for scanned pages when embedded text is missing/minimal
+    final emptyPages = pagesMap.entries
+        .where((e) => e.value.trim().length < 15)
+        .map((e) => e.key)
+        .toList();
+    if (emptyPages.isNotEmpty) {
+      try {
+        final ocrInspection = await PdfTextExtractionService.extract(
+          pdfBytes: Uint8List.fromList(pdfBytes),
+          selectedPages: emptyPages,
+        );
+        for (final entry in ocrInspection.pagesText.entries) {
+          if (entry.value.trim().isNotEmpty) {
+            pagesMap[entry.key] = entry.value.trim();
+          }
+        }
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[LocalPdfIntelligenceService] OCR fallback skipped: $e');
+        }
+      }
+    }
+
     final buffer = StringBuffer();
 
     final cleanTitle = fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
@@ -384,6 +411,13 @@ class LocalPdfIntelligenceService {
   }) {
     final hasNonLatin = textSample.runes.any((r) => r > 255);
     if (!hasNonLatin) {
+      if (UnicodePdfFontHelper.hasUnicodeFonts) {
+        return UnicodePdfFontHelper.selectFont(
+          text: textSample,
+          size: size,
+          bold: isBold,
+        );
+      }
       return sf.PdfStandardFont(
         sf.PdfFontFamily.helvetica,
         size,
@@ -395,6 +429,16 @@ class LocalPdfIntelligenceService {
       );
     }
 
+    // Prefer bundled Unicode TrueType fonts (Tamil, Symbols, Latin) before system fonts
+    if (RegExp(r'[\u0B80-\u0BFF]').hasMatch(textSample) &&
+        UnicodePdfFontHelper.hasUnicodeFonts) {
+      return UnicodePdfFontHelper.selectFont(
+        text: textSample,
+        size: size,
+        bold: isBold,
+      );
+    }
+
     final candidatePaths = <String>[];
 
     // Script-specific Android & Windows TrueType font candidates
@@ -402,6 +446,9 @@ class LocalPdfIntelligenceService {
       candidatePaths.addAll([
         '/system/fonts/NotoSansTamil-Regular.ttf',
         '/system/fonts/NotoSansTamilUI-Regular.ttf',
+        '/system/fonts/NotoSansTamil-VF.ttf',
+        '/system/fonts/NotoSansTamilUI-VF.ttf',
+        '/product/fonts/NotoSansTamil-Regular.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
         'C:\\Windows\\Fonts\\latha.ttf',
       ]);
@@ -409,22 +456,33 @@ class LocalPdfIntelligenceService {
       candidatePaths.addAll([
         '/system/fonts/NotoSansDevanagari-Regular.ttf',
         '/system/fonts/NotoSansDevanagariUI-Regular.ttf',
+        '/system/fonts/NotoSansDevanagari-VF.ttf',
+        '/system/fonts/NotoSansDevanagariUI-VF.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
         'C:\\Windows\\Fonts\\mangal.ttf',
       ]);
     } else if (RegExp(r'[\u0C00-\u0C7F]').hasMatch(textSample)) {
       candidatePaths.addAll([
         '/system/fonts/NotoSansTelugu-Regular.ttf',
+        '/system/fonts/NotoSansTelugu-VF.ttf',
+        '/system/fonts/NotoSansTeluguUI-Regular.ttf',
+        '/system/fonts/NotoSansTeluguUI-VF.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
       ]);
     } else if (RegExp(r'[\u0D00-\u0D7F]').hasMatch(textSample)) {
       candidatePaths.addAll([
         '/system/fonts/NotoSansMalayalam-Regular.ttf',
+        '/system/fonts/NotoSansMalayalam-VF.ttf',
+        '/system/fonts/NotoSansMalayalamUI-Regular.ttf',
+        '/system/fonts/NotoSansMalayalamUI-VF.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
       ]);
     } else if (RegExp(r'[\u0C80-\u0CFF]').hasMatch(textSample)) {
       candidatePaths.addAll([
         '/system/fonts/NotoSansKannada-Regular.ttf',
+        '/system/fonts/NotoSansKannada-VF.ttf',
+        '/system/fonts/NotoSansKannadaUI-Regular.ttf',
+        '/system/fonts/NotoSansKannadaUI-VF.ttf',
         'C:\\Windows\\Fonts\\Nirmala.ttf',
       ]);
     } else if (RegExp(r'[\u0980-\u09FF]').hasMatch(textSample)) {
@@ -492,8 +550,10 @@ class LocalPdfIntelligenceService {
       throw const PdfTranslationException('Cannot export an empty translation to PDF.');
     }
 
+    await UnicodePdfFontHelper.ensureLoaded();
+
     final pdfDocument = sf.PdfDocument();
-    final page = pdfDocument.pages.add();
+    var page = pdfDocument.pages.add();
     final pageSize = page.getClientSize();
 
     final bool effectiveRtl = isRtl || RegExp(r'[\u0600-\u06FF]').hasMatch(textContent);
@@ -553,29 +613,58 @@ class LocalPdfIntelligenceService {
     );
     currentY += 14.0;
 
-    // Body content with automatic multi-page layout and RTL support for Arabic
-    final textElement = sf.PdfTextElement(
-      text: textContent,
-      font: bodyFont,
-      brush: sf.PdfSolidBrush(sf.PdfColor(2, 11, 7)),
-      format: effectiveRtl
-          ? sf.PdfStringFormat(
-              textDirection: sf.PdfTextDirection.rightToLeft,
-              alignment: sf.PdfTextAlignment.right,
-            )
-          : null,
-    );
-
+    // Body content with automatic multi-page layout, script-aware font selection,
+    // and RTL support for Arabic
+    final paragraphs = textContent.split(RegExp(r'\n{2,}'));
     final layoutFormat = sf.PdfLayoutFormat(
       layoutType: sf.PdfLayoutType.paginate,
       breakType: sf.PdfLayoutBreakType.fitPage,
     );
+    final strFormat = effectiveRtl
+        ? sf.PdfStringFormat(
+            textDirection: sf.PdfTextDirection.rightToLeft,
+            alignment: sf.PdfTextAlignment.right,
+          )
+        : null;
 
-    textElement.draw(
-      page: page,
-      bounds: Rect.fromLTWH(0, currentY, pageSize.width, pageSize.height - currentY),
-      format: layoutFormat,
-    );
+    if (paragraphs.length <= 1) {
+      final textElement = sf.PdfTextElement(
+        text: textContent,
+        font: bodyFont,
+        brush: sf.PdfSolidBrush(sf.PdfColor(2, 11, 7)),
+        format: strFormat,
+      );
+      textElement.draw(
+        page: page,
+        bounds: Rect.fromLTWH(0, currentY, pageSize.width, pageSize.height - currentY),
+        format: layoutFormat,
+      );
+    } else {
+      for (final para in paragraphs) {
+        final trimmed = para.trim();
+        if (trimmed.isEmpty) continue;
+        final paraFont = _resolvePdfFont(10, textSample: trimmed);
+        final textElement = sf.PdfTextElement(
+          text: trimmed,
+          font: paraFont,
+          brush: sf.PdfSolidBrush(sf.PdfColor(2, 11, 7)),
+          format: strFormat,
+        );
+        final res = textElement.draw(
+          page: page,
+          bounds: Rect.fromLTWH(0, currentY, pageSize.width, pageSize.height - currentY),
+          format: layoutFormat,
+        );
+        if (res != null) {
+          page = res.page;
+          currentY = res.bounds.bottom + 8.0;
+          if (currentY > pageSize.height - 30) {
+            page = pdfDocument.pages.add();
+            currentY = 16.0;
+          }
+        }
+      }
+    }
 
     final List<int> savedBytes = await pdfDocument.save();
     pdfDocument.dispose();
@@ -600,13 +689,13 @@ class LocalPdfIntelligenceService {
     );
   }
 
-  /// Saves a `.md` markdown string directly into Local Vault.
+  /// Saves a `.md` markdown string directly into Local Vault as UTF-8.
   static Future<File> saveMarkdownFile(String markdown, String fileName) async {
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
     final cleanName = fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final file = File('${vaultDir.path}/${cleanName}_$timestamp.md');
-    await file.writeAsString(markdown, flush: true);
+    await file.writeAsString(markdown, encoding: utf8, flush: true);
     return file;
   }
 }

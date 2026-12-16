@@ -19,6 +19,7 @@ import {
   verifyResetOtpSchema,
   resetPasswordSchema,
   changePasswordSchema,
+  updateCloudAiConsentSchema,
 } from "../schemas/auth.schema";
 
 export const authRouter = Router();
@@ -84,3 +85,9 @@ authRouter.post(
 authRouter.get("/sessions", authenticateToken, AuthController.getSessions);
 authRouter.delete("/sessions/:sessionId", authenticateToken, AuthController.revokeSession);
 authRouter.post("/logout-all", authenticateToken, AuthController.logoutAll);
+authRouter.patch(
+  "/consent/cloud-ai",
+  authenticateToken,
+  validateBody(updateCloudAiConsentSchema),
+  AuthController.updateCloudAiConsent
+);
