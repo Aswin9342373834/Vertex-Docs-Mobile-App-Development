@@ -13,6 +13,7 @@ import {
 import {
   registerSchema,
   loginSchema,
+  googleAuthSchema,
   refreshTokenSchema,
   forgotPasswordSchema,
   verifyResetOtpSchema,
@@ -36,6 +37,13 @@ authRouter.post(
   loginAccountLimiter,
   validateBody(loginSchema),
   AuthController.login
+);
+
+authRouter.post(
+  "/google",
+  loginIpLimiter,
+  validateBody(googleAuthSchema),
+  AuthController.googleAuth
 );
 
 // 2. High-frequency non-credential & session endpoints (exempt from login-attempt quotas)
