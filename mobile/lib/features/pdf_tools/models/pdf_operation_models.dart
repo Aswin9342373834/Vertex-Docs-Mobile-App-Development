@@ -6,7 +6,10 @@ enum ShapeType {
   rectangle,
   circle,
   line,
-  arrow;
+  arrow,
+  oval,
+  polygon,
+  triangle;
 
   String get label {
     switch (this) {
@@ -18,6 +21,12 @@ enum ShapeType {
         return 'Straight Line';
       case ShapeType.arrow:
         return 'Arrow';
+      case ShapeType.oval:
+        return 'Oval';
+      case ShapeType.polygon:
+        return 'Polygon';
+      case ShapeType.triangle:
+        return 'Triangle';
     }
   }
 
@@ -31,6 +40,12 @@ enum ShapeType {
         return Icons.horizontal_rule_rounded;
       case ShapeType.arrow:
         return Icons.arrow_right_alt_rounded;
+      case ShapeType.oval:
+        return Icons.panorama_fish_eye_rounded;
+      case ShapeType.polygon:
+        return Icons.hexagon_outlined;
+      case ShapeType.triangle:
+        return Icons.change_history_rounded;
     }
   }
 }
@@ -63,8 +78,11 @@ class PdfShapeOverlayModel {
   final double width; // PDF points
   final double height; // PDF points
   final Color strokeColor;
+  final Color? fillColor;
   final double strokeWidth;
   final ShapeFillMode fillMode;
+  final double opacity; // 0.1 to 1.0
+  final double rotation; // Degrees
   final bool applyToAllPages;
   final List<int>? targetPages;
 
@@ -76,9 +94,12 @@ class PdfShapeOverlayModel {
     required this.y,
     required this.width,
     required this.height,
-    this.strokeColor = const Color(0xFF2563EB), // Default Blue
+    this.strokeColor = const Color(0xFF0E8A44),
+    this.fillColor,
     this.strokeWidth = 2.0,
     this.fillMode = ShapeFillMode.transparent,
+    this.opacity = 1.0,
+    this.rotation = 0.0,
     this.applyToAllPages = false,
     this.targetPages,
   });
@@ -92,8 +113,11 @@ class PdfShapeOverlayModel {
     double? width,
     double? height,
     Color? strokeColor,
+    Color? fillColor,
     double? strokeWidth,
     ShapeFillMode? fillMode,
+    double? opacity,
+    double? rotation,
     bool? applyToAllPages,
     List<int>? targetPages,
   }) {
@@ -106,8 +130,11 @@ class PdfShapeOverlayModel {
       width: width ?? this.width,
       height: height ?? this.height,
       strokeColor: strokeColor ?? this.strokeColor,
+      fillColor: fillColor ?? this.fillColor,
       strokeWidth: strokeWidth ?? this.strokeWidth,
       fillMode: fillMode ?? this.fillMode,
+      opacity: opacity ?? this.opacity,
+      rotation: rotation ?? this.rotation,
       applyToAllPages: applyToAllPages ?? this.applyToAllPages,
       targetPages: targetPages ?? this.targetPages,
     );

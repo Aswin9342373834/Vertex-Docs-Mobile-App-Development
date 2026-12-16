@@ -284,7 +284,54 @@ class PdfTranslationService {
     }
   }
 
-  /// Splits large extracted text into <=3500-char page/paragraph chunks and translates sequentially,
+  static const int _cloudChunkMaxChars = 1800;
+
+  static bool _isTransientTranslationError(Object error) {
+    final lower = error.toString().toLowerCase();
+    return lower.contains('timed out') ||
+        lower.contains('timeout') ||
+        lower.contains('504') ||
+        lower.contains('503') ||
+        lower.contains('502') ||
+        lower.contains('socketexception') ||
+        lower.contains('connection reset');
+  }
+
+  Future<PdfTranslationResult> _executeWithRetry(
+    Future<PdfTranslationResult> Function() action, {
+    int maxAttempts = 3,
+  }) async {
+    Object? lastError;
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await action();
+      } catch (e) {
+        lastError = e;
+        if (attempt >= maxAttempts || !_isTransientTranslationError(e)) {
+          rethrow;
+        }
+        await Future<void>.delayed(Duration(seconds: attempt));
+      }
+    }
+    throw lastError!;
+  }
+
+  void _ensureNotUntranslatedSource({
+    required String source,
+    required String translated,
+    required SupportedLanguage sourceLanguage,
+    required SupportedLanguage targetLanguage,
+  }) {
+    if (sourceLanguage.code != targetLanguage.code &&
+        source.trim().length > 20 &&
+        translated.trim() == source.trim()) {
+      throw ProviderTranslationException(
+        'Translation provider returned untranslated ${sourceLanguage.name} text instead of ${targetLanguage.name}.',
+      );
+    }
+  }
+
+  /// Splits large extracted text into <=1800-char page/paragraph chunks and translates sequentially,
   /// preserving document structure and page order.
   Future<PdfTranslationResult> _translateWithChunking({
     required PdfTranslationProvider provider,
@@ -306,7 +353,7 @@ class PdfTranslationService {
 
     final hasValidDocId = documentId != null && documentId.trim().isNotEmpty;
 
-    if (textToTranslate.length <= 3500) {
+    if (textToTranslate.length <= _cloudChunkMaxChars) {
       Uint8List? uploadBytes = fileBytes;
       if (!hasValidDocId &&
           (uploadBytes == null ||
@@ -314,21 +361,33 @@ class PdfTranslationService {
               uploadBytes.length > _maxDirectUploadBytes)) {
         uploadBytes = await buildCompactChunkPdfBytes(textToTranslate);
       }
-      return provider.translate(
-        fileBytes: uploadBytes,
-        fileName: fileName,
-        documentId: documentId,
-        extractedText: extractedText,
-        pageReferences: pageReferences,
+      final res = await _executeWithRetry(
+        () => provider.translate(
+          fileBytes: uploadBytes,
+          fileName: fileName,
+          documentId: documentId,
+          extractedText: extractedText,
+          pageReferences: pageReferences,
+          sourceLanguage: sourceLanguage,
+          targetLanguage: targetLanguage,
+          mode: mode,
+          selectedPages: selectedPages,
+          selectedText: selectedText,
+        ),
+      );
+      _ensureNotUntranslatedSource(
+        source: textToTranslate,
+        translated: res.translatedText,
         sourceLanguage: sourceLanguage,
         targetLanguage: targetLanguage,
-        mode: mode,
-        selectedPages: selectedPages,
-        selectedText: selectedText,
       );
+      return res;
     }
 
-    final chunks = splitTextIntoChunks(textToTranslate, maxChunkLength: 3500);
+    final chunks = splitTextIntoChunks(
+      textToTranslate,
+      maxChunkLength: _cloudChunkMaxChars,
+    );
     final translatedParts = <String>[];
     PdfTranslationResult? firstResult;
 
@@ -337,16 +396,24 @@ class PdfTranslationService {
       final chunkUploadBytes = !hasValidDocId
           ? await buildCompactChunkPdfBytes(chunks[i])
           : null;
-      final res = await provider.translate(
-        fileBytes: chunkUploadBytes,
-        fileName: fileName,
-        documentId: documentId,
-        extractedText: chunks[i],
-        pageReferences: pageReferences,
+      final res = await _executeWithRetry(
+        () => provider.translate(
+          fileBytes: chunkUploadBytes,
+          fileName: fileName,
+          documentId: documentId,
+          extractedText: chunks[i],
+          pageReferences: pageReferences,
+          sourceLanguage: sourceLanguage,
+          targetLanguage: targetLanguage,
+          mode: TranslationMode.selectedText,
+          selectedText: chunks[i],
+        ),
+      );
+      _ensureNotUntranslatedSource(
+        source: chunks[i],
+        translated: res.translatedText,
         sourceLanguage: sourceLanguage,
         targetLanguage: targetLanguage,
-        mode: TranslationMode.selectedText,
-        selectedText: chunks[i],
       );
       firstResult ??= res;
       translatedParts.add(res.translatedText.trim());

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +15,7 @@ import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/page_range_parser.dart';
 import '../../pdf_intelligence/models/ai_summary_model.dart';
 import '../../pdf_intelligence/models/pdf_translation_model.dart';
+import '../../pdf_tools/models/pdf_operation_models.dart';
 import '../../pdf_tools/screens/edit_pdf_screen.dart';
 import '../../pdf_tools/screens/scan_to_pdf_screen.dart';
 import '../../pdf_tools/services/advanced_split_mix_engine.dart';
@@ -180,6 +183,33 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   String _wmPosition = 'center';
   int _wmColorValue = 0xFF10B981;
   int _wmPreviewPage = 1;
+
+  // Add Images & Stamps
+  final List<Map<String, dynamic>> _imageOverlays = [];
+  int _selectedImageIdx = -1;
+  String _imgPageMode = 'Current Page';
+  final TextEditingController _imgPageCtrl = TextEditingController(text: '1');
+  int _imgPreviewPage = 1;
+  Uint8List? _imgPreviewPng;
+
+  // Add Shapes
+  final List<Map<String, dynamic>> _shapeItems = [];
+  final List<List<Map<String, dynamic>>> _shapeUndoStack = [];
+  final List<List<Map<String, dynamic>>> _shapeRedoStack = [];
+  int _selectedShapeIdx = -1;
+  ShapeType _activeShapeType = ShapeType.rectangle;
+  int _shapeColorVal = 0xFF0E8A44;
+  int _shapeFillColorVal = 0xFFDCF4E3;
+  bool _shapeFillEnabled = true;
+  double _shapeStrokeWidth = 2.0;
+  double _shapeOpacity = 1.0;
+  double _shapeRotation = 0.0;
+  double _shapeWidth = 120.0;
+  double _shapeHeight = 80.0;
+  String _shapePageMode = 'Current Page';
+  final TextEditingController _shapePageCtrl = TextEditingController(text: '1');
+  int _shapePreviewPage = 1;
+  Uint8List? _shapePreviewPng;
 
   // Split by Bookmarks + Inline Create Bookmarks integration
   late String _activeBookmarkFilePath = widget.filePath;
@@ -477,6 +507,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     _pagesOutTitleCtrl.dispose();
     _pagesRangeCtrl.dispose();
     _qCustomCountCtrl.dispose();
+    _imgPageCtrl.dispose();
+    _shapePageCtrl.dispose();
     super.dispose();
   }
 
@@ -484,7 +516,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     try {
       final file = File(widget.filePath);
       if (file.existsSync()) {
-        final bytes = await file.readAsBytes();
+        final bytes = file.readAsBytesSync();
         if (widget.toolId == 'pdf_remove_pages' ||
             widget.toolId == 'pdf_extract_pages' ||
             widget.toolId == 'pdf_organize' ||
@@ -494,7 +526,11 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             widget.toolId == 'pdf_crop' ||
             widget.toolId == 'pdf_edit' ||
             widget.toolId == 'pdf_forms' ||
-            widget.toolId == 'pdf_create_bookmarks') {
+            widget.toolId == 'pdf_create_bookmarks' ||
+            widget.toolId == 'add-images' ||
+            widget.toolId == 'pdf_add_images' ||
+            widget.toolId == 'add-shapes' ||
+            widget.toolId == 'pdf_add_shapes') {
           _pdfBytes = bytes;
         }
         try {
@@ -754,6 +790,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return (int.tryParse(_batesStartCtrl.text.trim()) ?? 0) >= 0;
       case 'pdf_create_bookmarks':
         return _customBookmarks.isNotEmpty;
+      case 'add-images':
+      case 'pdf_add_images':
+        return _imageOverlays.isNotEmpty;
+      case 'add-shapes':
+      case 'pdf_add_shapes':
+        return _shapeItems.isNotEmpty;
       default:
         return true;
     }
@@ -1015,6 +1057,16 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         params['confirmed'] = true;
         params['bookmarks'] = _customBookmarks;
         break;
+      case 'add-images':
+      case 'pdf_add_images':
+        params['confirmed'] = true;
+        params['overlays'] = _imageOverlays.map((o) => Map<String, dynamic>.from(o)).toList();
+        break;
+      case 'add-shapes':
+      case 'pdf_add_shapes':
+        params['confirmed'] = true;
+        params['shapes'] = _shapeItems.map((s) => Map<String, dynamic>.from(s)).toList();
+        break;
     }
     widget.onConfirm(params, _orderedPaths);
   }
@@ -1154,6 +1206,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         return 'Apply Bates Numbers';
       case 'pdf_create_bookmarks':
         return 'Create Bookmarks (${_customBookmarks.length})';
+      case 'add-images':
+      case 'pdf_add_images':
+        return 'Apply to PDF';
+      case 'add-shapes':
+      case 'pdf_add_shapes':
+        return 'Apply to PDF';
       default:
         return 'Confirm ${widget.toolName}';
     }
@@ -3219,6 +3277,14 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
 
       case 'pdf_create_bookmarks':
         return _buildCreateBookmarksEditor(isDark);
+
+      case 'add-images':
+      case 'pdf_add_images':
+        return _buildAddImagesEditor(isDark);
+
+      case 'add-shapes':
+      case 'pdf_add_shapes':
+        return _buildAddShapesEditor(isDark);
 
       default:
         return Text('Ready to run ${widget.toolName} on "${widget.fileName}".');
@@ -6156,4 +6222,903 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       ],
     );
   }
+
+  Future<void> _loadImgPreviewPage(int page) async {
+    if (_pdfBytes == null || page < 1) return;
+    try {
+      await for (final r in Printing.raster(_pdfBytes!, pages: [page - 1], dpi: 72)) {
+        final png = await r.toPng();
+        if (!mounted) return;
+        setState(() {
+          _imgPreviewPage = page;
+          _imgPreviewPng = png;
+        });
+        break;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadShapePreviewPage(int page) async {
+    if (_pdfBytes == null || page < 1) return;
+    try {
+      await for (final r in Printing.raster(_pdfBytes!, pages: [page - 1], dpi: 72)) {
+        final png = await r.toPng();
+        if (!mounted) return;
+        setState(() {
+          _shapePreviewPage = page;
+          _shapePreviewPng = png;
+        });
+        break;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pickImageForOverlay({bool fromGallery = false}) async {
+    try {
+      String? pickedPath;
+      String? pickedName;
+      Uint8List? pickedBytes;
+      if (fromGallery) {
+        final xfile = await ImagePicker().pickImage(source: ImageSource.gallery);
+        if (xfile != null) {
+          pickedPath = xfile.path;
+          pickedName = xfile.name;
+          pickedBytes = await xfile.readAsBytes();
+        }
+      } else {
+        final result = await FilePicker.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['png', 'jpg', 'jpeg'],
+        );
+        if (result.isNotEmpty) {
+          final f = result.first;
+          pickedPath = f.path;
+          pickedName = f.name;
+          pickedBytes = (pickedPath != null && File(pickedPath).existsSync())
+              ? await File(pickedPath).readAsBytes()
+              : null;
+        }
+      }
+      if (pickedBytes == null || pickedBytes.isEmpty) return;
+      if (!mounted) return;
+      setState(() {
+        _imageOverlays.add({
+          'id': 'img_${DateTime.now().millisecondsSinceEpoch}',
+          'name': pickedName ?? 'image.png',
+          'path': pickedPath,
+          'bytes': pickedBytes,
+          'sizeBytes': pickedBytes!.length,
+          'position': 'Top Left',
+          'normX': 0.08,
+          'normY': 0.08,
+          'width': 110.0,
+          'height': 80.0,
+          'opacity': 1.0,
+          'rotation': 0.0,
+          'pageNumber': _imgPreviewPage,
+          'applyToAllPages': _imgPageMode == 'All Pages',
+          'pageRange': _imgPageMode == 'Custom Range' ? _imgPageCtrl.text.trim() : null,
+          'isStamp': false,
+        });
+        _selectedImageIdx = _imageOverlays.length - 1;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _addStampOverlay(String label, Color color) async {
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    const w = 260.0;
+    const h = 90.0;
+    final rrect = ui.RRect.fromRectAndRadius(
+      const ui.Rect.fromLTWH(4, 4, w - 8, h - 8),
+      const ui.Radius.circular(12),
+    );
+    final borderPaint = ui.Paint()
+      ..color = color
+      ..style = ui.PaintingStyle.stroke
+      ..strokeWidth = 5.0;
+    canvas.drawRRect(rrect, borderPaint);
+
+    final pb = ui.ParagraphBuilder(
+      ui.ParagraphStyle(textAlign: ui.TextAlign.center, fontWeight: ui.FontWeight.w800),
+    )
+      ..pushStyle(ui.TextStyle(color: color, fontSize: 28, fontWeight: ui.FontWeight.w800))
+      ..addText(label);
+    final paragraph = pb.build()..layout(const ui.ParagraphConstraints(width: w - 16));
+    canvas.drawParagraph(paragraph, ui.Offset(8, (h - paragraph.height) / 2));
+
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(w.toInt(), h.toInt());
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (byteData == null || !mounted) return;
+    final pngBytes = byteData.buffer.asUint8List();
+
+    setState(() {
+      _imageOverlays.add({
+        'id': 'stamp_${DateTime.now().millisecondsSinceEpoch}',
+        'name': '${label.toLowerCase()}_stamp.png',
+        'bytes': pngBytes,
+        'sizeBytes': pngBytes.length,
+        'position': 'Top Right',
+        'normX': 0.58,
+        'normY': 0.08,
+        'width': 130.0,
+        'height': 46.0,
+        'opacity': 0.9,
+        'rotation': -12.0,
+        'pageNumber': _imgPreviewPage,
+        'applyToAllPages': _imgPageMode == 'All Pages',
+        'pageRange': _imgPageMode == 'Custom Range' ? _imgPageCtrl.text.trim() : null,
+        'isStamp': true,
+      });
+      _selectedImageIdx = _imageOverlays.length - 1;
+    });
+  }
+
+  Widget _buildAddImagesEditor(bool isDark) {
+    final hasSelection =
+        _selectedImageIdx >= 0 && _selectedImageIdx < _imageOverlays.length;
+    final selected = hasSelection ? _imageOverlays[_selectedImageIdx] : null;
+    if (_imgPreviewPng == null && _pdfBytes != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _imgPreviewPng == null) _loadImgPreviewPage(_imgPreviewPage);
+      });
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => _pickImageForOverlay(fromGallery: false),
+              icon: Icon(Icons.add_photo_alternate_outlined,
+                  size: 16, color: AiAgentTheme.primaryActionGreen(context)),
+              label: const Text('Add Image', style: TextStyle(fontSize: 12)),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => _pickImageForOverlay(fromGallery: true),
+              icon: Icon(Icons.photo_library_outlined,
+                  size: 16, color: AiAgentTheme.primaryActionGreen(context)),
+              label: const Text('Gallery', style: TextStyle(fontSize: 12)),
+            ),
+            PopupMenuButton<String>(
+              onSelected: (stamp) {
+                final color = stamp == 'APPROVED'
+                    ? const Color(0xFF0E8A44)
+                    : (stamp == 'CONFIDENTIAL'
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xFFD97706));
+                _addStampOverlay(stamp, color);
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'APPROVED', child: Text('APPROVED Stamp')),
+                PopupMenuItem(value: 'CONFIDENTIAL', child: Text('CONFIDENTIAL Stamp')),
+                PopupMenuItem(value: 'DRAFT', child: Text('DRAFT Stamp')),
+                PopupMenuItem(value: 'VERIFIED', child: Text('VERIFIED Stamp')),
+              ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: isDark ? AiAgentTheme.chipBgDark : AiAgentTheme.chipBgLight,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: AiAgentTheme.primaryActionGreen(context)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.approval_outlined,
+                        size: 16, color: AiAgentTheme.primaryActionGreen(context)),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Add Stamp',
+                      style: AiAgentTheme.cleanText(
+                        context,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AiAgentTheme.primaryActionGreen(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_imageOverlays.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: List.generate(_imageOverlays.length, (i) {
+              final item = _imageOverlays[i];
+              final isSel = i == _selectedImageIdx;
+              final bytes = item['bytes'] as Uint8List?;
+              return InputChip(
+                selected: isSel,
+                selectedColor: AiAgentTheme.chipBgLight,
+                avatar: bytes != null
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: Image.memory(bytes, width: 20, height: 20, fit: BoxFit.cover),
+                      )
+                    : const Icon(Icons.image_outlined, size: 16),
+                label: Text(
+                  '${item['name']} (${FileUtils.formatBytes((item['sizeBytes'] as int?) ?? 0)})',
+                  style: const TextStyle(fontSize: 11),
+                ),
+                onPressed: () => setState(() => _selectedImageIdx = i),
+                onDeleted: () => setState(() {
+                  _imageOverlays.removeAt(i);
+                  if (_selectedImageIdx >= _imageOverlays.length) {
+                    _selectedImageIdx = _imageOverlays.length - 1;
+                  }
+                }),
+              );
+            }),
+          ),
+        ],
+        const SizedBox(height: 10),
+        // Interactive PDF Page Preview with Drag Placement
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final boxW = constraints.maxWidth.clamp(180.0, 320.0);
+            final boxH = boxW * 1.25;
+            return Center(
+              child: Container(
+                width: boxW,
+                height: boxH,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AiAgentTheme.border(context)),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Stack(
+                    children: [
+                      if (_imgPreviewPng != null)
+                        Positioned.fill(
+                          child: Image.memory(_imgPreviewPng!, fit: BoxFit.contain),
+                        )
+                      else
+                        Center(
+                          child: Text(
+                            'Page $_imgPreviewPage Preview\n(Drag overlays to position)',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                          ),
+                        ),
+                      for (int i = 0; i < _imageOverlays.length; i++)
+                        Positioned(
+                          left: ((_imageOverlays[i]['normX'] as double?) ?? 0.08) * boxW,
+                          top: ((_imageOverlays[i]['normY'] as double?) ?? 0.08) * boxH,
+                          child: GestureDetector(
+                            onTap: () => setState(() => _selectedImageIdx = i),
+                            onPanUpdate: (d) {
+                              setState(() {
+                                _selectedImageIdx = i;
+                                final nx = (((_imageOverlays[i]['normX'] as double?) ?? 0.08) +
+                                        d.delta.dx / boxW)
+                                    .clamp(0.0, 0.85);
+                                final ny = (((_imageOverlays[i]['normY'] as double?) ?? 0.08) +
+                                        d.delta.dy / boxH)
+                                    .clamp(0.0, 0.85);
+                                _imageOverlays[i]['normX'] = nx;
+                                _imageOverlays[i]['normY'] = ny;
+                                _imageOverlays[i]['position'] = 'Custom';
+                              });
+                            },
+                            child: Opacity(
+                              opacity: (_imageOverlays[i]['opacity'] as double?) ?? 1.0,
+                              child: Transform.rotate(
+                                angle: (((_imageOverlays[i]['rotation'] as double?) ?? 0.0) *
+                                        math.pi /
+                                        180.0),
+                                child: Container(
+                                  width: (((_imageOverlays[i]['width'] as double?) ?? 110.0) /
+                                          595.0 *
+                                          boxW)
+                                      .clamp(28.0, boxW * 0.7),
+                                  height: (((_imageOverlays[i]['height'] as double?) ?? 80.0) /
+                                          842.0 *
+                                          boxH)
+                                      .clamp(22.0, boxH * 0.7),
+                                  decoration: BoxDecoration(
+                                    border: Border.all(
+                                      color: i == _selectedImageIdx
+                                          ? AiAgentTheme.primaryActionGreen(context)
+                                          : Colors.transparent,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                  child: _imageOverlays[i]['bytes'] != null
+                                      ? Image.memory(
+                                          _imageOverlays[i]['bytes'] as Uint8List,
+                                          fit: BoxFit.contain,
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+        if (selected != null) ...[
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            initialValue: const [
+              'Top Left',
+              'Top Right',
+              'Center',
+              'Bottom Left',
+              'Bottom Right',
+              'Custom',
+            ].contains(selected['position'])
+                ? selected['position'] as String
+                : 'Top Left',
+            decoration: const InputDecoration(
+              labelText: 'Position',
+              isDense: true,
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              'Top Left',
+              'Top Right',
+              'Center',
+              'Bottom Left',
+              'Bottom Right',
+              'Custom',
+            ]
+                .map((p) => DropdownMenuItem(value: p, child: Text(p, style: const TextStyle(fontSize: 12))))
+                .toList(),
+            onChanged: (v) {
+              if (v == null) return;
+              setState(() {
+                selected['position'] = v;
+                switch (v) {
+                  case 'Top Right':
+                    selected['normX'] = 0.65;
+                    selected['normY'] = 0.06;
+                    break;
+                  case 'Center':
+                    selected['normX'] = 0.38;
+                    selected['normY'] = 0.42;
+                    break;
+                  case 'Bottom Left':
+                    selected['normX'] = 0.06;
+                    selected['normY'] = 0.78;
+                    break;
+                  case 'Bottom Right':
+                    selected['normX'] = 0.65;
+                    selected['normY'] = 0.78;
+                    break;
+                  case 'Top Left':
+                    selected['normX'] = 0.06;
+                    selected['normY'] = 0.06;
+                    break;
+                }
+              });
+            },
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Text('Width', style: TextStyle(fontSize: 11)),
+              Expanded(
+                child: Slider(
+                  value: ((selected['width'] as double?) ?? 110.0).clamp(40.0, 300.0),
+                  min: 40,
+                  max: 300,
+                  activeColor: AiAgentTheme.primaryActionGreen(context),
+                  onChanged: (v) => setState(() => selected['width'] = v),
+                ),
+              ),
+              const Text('Opacity', style: TextStyle(fontSize: 11)),
+              Expanded(
+                child: Slider(
+                  value: ((selected['opacity'] as double?) ?? 1.0).clamp(0.1, 1.0),
+                  min: 0.1,
+                  max: 1.0,
+                  activeColor: AiAgentTheme.primaryActionGreen(context),
+                  onChanged: (v) => setState(() => selected['opacity'] = v),
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              const Text('Height', style: TextStyle(fontSize: 11)),
+              Expanded(
+                child: Slider(
+                  value: ((selected['height'] as double?) ?? 80.0).clamp(30.0, 260.0),
+                  min: 30,
+                  max: 260,
+                  activeColor: AiAgentTheme.primaryActionGreen(context),
+                  onChanged: (v) => setState(() => selected['height'] = v),
+                ),
+              ),
+              const Text('Rotate', style: TextStyle(fontSize: 11)),
+              Expanded(
+                child: Slider(
+                  value: ((selected['rotation'] as double?) ?? 0.0).clamp(-180.0, 180.0),
+                  min: -180,
+                  max: 180,
+                  activeColor: AiAgentTheme.primaryActionGreen(context),
+                  onChanged: (v) => setState(() => selected['rotation'] = v),
+                ),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          children: ['Current Page', 'All Pages', 'Custom Range'].map((mode) {
+            return ChoiceChip(
+              label: Text(mode, style: const TextStyle(fontSize: 11)),
+              selected: _imgPageMode == mode,
+              selectedColor: AiAgentTheme.chipBgLight,
+              onSelected: (_) => setState(() {
+                _imgPageMode = mode;
+                for (final o in _imageOverlays) {
+                  o['applyToAllPages'] = mode == 'All Pages';
+                  o['pageRange'] = mode == 'Custom Range' ? _imgPageCtrl.text.trim() : null;
+                }
+              }),
+            );
+          }).toList(),
+        ),
+        if (_imgPageMode == 'Custom Range') ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _imgPageCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Pages (e.g. 1-3, 5)',
+              isDense: true,
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (v) {
+              for (final o in _imageOverlays) {
+                o['pageRange'] = v.trim();
+              }
+            },
+          ),
+        ],
+      ],
+    );
+  }
+
+  void _pushShapeUndo() {
+    _shapeUndoStack.add(_shapeItems.map((e) => Map<String, dynamic>.from(e)).toList());
+    _shapeRedoStack.clear();
+  }
+
+  void _addShapeToCanvas() {
+    _pushShapeUndo();
+    setState(() {
+      _shapeItems.add({
+        'id': 'shape_${DateTime.now().millisecondsSinceEpoch}',
+        'type': _activeShapeType.name,
+        'normX': 0.18 + (_shapeItems.length % 4) * 0.06,
+        'normY': 0.18 + (_shapeItems.length % 4) * 0.06,
+        'width': _shapeWidth,
+        'height': _shapeHeight,
+        'strokeColor': _shapeColorVal,
+        'fillColor': _shapeFillColorVal,
+        'fillMode': _shapeFillEnabled ? 'lightTint' : 'transparent',
+        'strokeWidth': _shapeStrokeWidth,
+        'opacity': _shapeOpacity,
+        'rotation': _shapeRotation,
+        'pageNumber': _shapePreviewPage,
+        'applyToAllPages': _shapePageMode == 'All Pages',
+        'pageRange': _shapePageMode == 'Custom Range' ? _shapePageCtrl.text.trim() : null,
+      });
+      _selectedShapeIdx = _shapeItems.length - 1;
+    });
+  }
+
+  Widget _buildAddShapesEditor(bool isDark) {
+    if (_shapePreviewPng == null && _pdfBytes != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _shapePreviewPng == null) _loadShapePreviewPage(_shapePreviewPage);
+      });
+    }
+
+    const palette = [
+      0xFF0E8A44,
+      0xFF2563EB,
+      0xFFDC2626,
+      0xFFD97706,
+      0xFF7C3AED,
+      0xFF111827,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Select Shape',
+          style: AiAgentTheme.cleanText(context, fontSize: 12.5, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: ShapeType.values.map((t) {
+            final isSel = _activeShapeType == t;
+            return ChoiceChip(
+              avatar: Icon(t.icon, size: 15, color: AiAgentTheme.primaryActionGreen(context)),
+              label: Text(t.label, style: const TextStyle(fontSize: 11)),
+              selected: isSel,
+              selectedColor: AiAgentTheme.chipBgLight,
+              onSelected: (_) => setState(() => _activeShapeType = t),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            const Text('Color:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Wrap(
+                spacing: 6,
+                children: palette.map((c) {
+                  return GestureDetector(
+                    onTap: () => setState(() {
+                      _shapeColorVal = c;
+                      if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length) {
+                        _shapeItems[_selectedShapeIdx]['strokeColor'] = c;
+                      }
+                    }),
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: Color(c),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _shapeColorVal == c ? Colors.black : Colors.white,
+                          width: _shapeColorVal == c ? 2.5 : 1,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const Text('Fill', style: TextStyle(fontSize: 11.5)),
+            Switch(
+              value: _shapeFillEnabled,
+              activeThumbColor: AiAgentTheme.primaryActionGreen(context),
+              onChanged: (v) => setState(() {
+                _shapeFillEnabled = v;
+                if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length) {
+                  _shapeItems[_selectedShapeIdx]['fillMode'] =
+                      v ? 'lightTint' : 'transparent';
+                }
+              }),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            const Text('Border', style: TextStyle(fontSize: 11)),
+            Expanded(
+              child: Slider(
+                value: _shapeStrokeWidth,
+                min: 1,
+                max: 8,
+                divisions: 7,
+                label: '${_shapeStrokeWidth.round()} px',
+                activeColor: AiAgentTheme.primaryActionGreen(context),
+                onChanged: (v) => setState(() {
+                  _shapeStrokeWidth = v;
+                  if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length) {
+                    _shapeItems[_selectedShapeIdx]['strokeWidth'] = v;
+                  }
+                }),
+              ),
+            ),
+            const Text('Size', style: TextStyle(fontSize: 11)),
+            Expanded(
+              child: Slider(
+                value: _shapeWidth,
+                min: 40,
+                max: 260,
+                activeColor: AiAgentTheme.primaryActionGreen(context),
+                onChanged: (v) => setState(() {
+                  _shapeWidth = v;
+                  _shapeHeight = (v * 0.68).clamp(30.0, 220.0);
+                  if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length) {
+                    _shapeItems[_selectedShapeIdx]['width'] = _shapeWidth;
+                    _shapeItems[_selectedShapeIdx]['height'] = _shapeHeight;
+                  }
+                }),
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            ElevatedButton.icon(
+              onPressed: _addShapeToCanvas,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AiAgentTheme.primaryActionGreen(context),
+                foregroundColor: Colors.white,
+                minimumSize: Size.zero,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              ),
+              icon: const Icon(Icons.add_rounded, size: 15),
+              label: Text('Place ${_activeShapeType.label}', style: const TextStyle(fontSize: 11.5)),
+            ),
+            IconButton(
+              tooltip: 'Undo',
+              icon: const Icon(Icons.undo_rounded, size: 18),
+              onPressed: _shapeUndoStack.isEmpty
+                  ? null
+                  : () => setState(() {
+                        _shapeRedoStack.add(
+                          _shapeItems.map((e) => Map<String, dynamic>.from(e)).toList(),
+                        );
+                        _shapeItems
+                          ..clear()
+                          ..addAll(_shapeUndoStack.removeLast());
+                        _selectedShapeIdx = _shapeItems.length - 1;
+                      }),
+            ),
+            IconButton(
+              tooltip: 'Redo',
+              icon: const Icon(Icons.redo_rounded, size: 18),
+              onPressed: _shapeRedoStack.isEmpty
+                  ? null
+                  : () => setState(() {
+                        _shapeUndoStack.add(
+                          _shapeItems.map((e) => Map<String, dynamic>.from(e)).toList(),
+                        );
+                        _shapeItems
+                          ..clear()
+                          ..addAll(_shapeRedoStack.removeLast());
+                        _selectedShapeIdx = _shapeItems.length - 1;
+                      }),
+            ),
+            if (_selectedShapeIdx >= 0 && _selectedShapeIdx < _shapeItems.length)
+              IconButton(
+                tooltip: 'Delete Selected',
+                icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Colors.redAccent),
+                onPressed: () {
+                  _pushShapeUndo();
+                  setState(() {
+                    _shapeItems.removeAt(_selectedShapeIdx);
+                    _selectedShapeIdx = _shapeItems.length - 1;
+                  });
+                },
+              ),
+            if (_shapeItems.isNotEmpty)
+              TextButton(
+                onPressed: () {
+                  _pushShapeUndo();
+                  setState(() {
+                    _shapeItems.clear();
+                    _selectedShapeIdx = -1;
+                  });
+                },
+                child: const Text('Clear', style: TextStyle(fontSize: 11.5, color: Colors.redAccent)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final boxW = constraints.maxWidth.clamp(180.0, 320.0);
+            final boxH = boxW * 1.25;
+            return Center(
+              child: Container(
+                width: boxW,
+                height: boxH,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AiAgentTheme.border(context)),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Stack(
+                    children: [
+                      if (_shapePreviewPng != null)
+                        Positioned.fill(
+                          child: Image.memory(_shapePreviewPng!, fit: BoxFit.contain),
+                        )
+                      else
+                        Center(
+                          child: Text(
+                            'Page $_shapePreviewPage Preview\n(Tap Place Shape, drag to move)',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                          ),
+                        ),
+                      for (int i = 0; i < _shapeItems.length; i++)
+                        Positioned(
+                          left: ((_shapeItems[i]['normX'] as double?) ?? 0.2) * boxW,
+                          top: ((_shapeItems[i]['normY'] as double?) ?? 0.2) * boxH,
+                          child: GestureDetector(
+                            onTap: () => setState(() => _selectedShapeIdx = i),
+                            onPanUpdate: (d) {
+                              setState(() {
+                                _selectedShapeIdx = i;
+                                final nx = (((_shapeItems[i]['normX'] as double?) ?? 0.2) +
+                                        d.delta.dx / boxW)
+                                    .clamp(0.0, 0.85);
+                                final ny = (((_shapeItems[i]['normY'] as double?) ?? 0.2) +
+                                        d.delta.dy / boxH)
+                                    .clamp(0.0, 0.85);
+                                _shapeItems[i]['normX'] = nx;
+                                _shapeItems[i]['normY'] = ny;
+                              });
+                            },
+                            child: CustomPaint(
+                              size: Size(
+                                (((_shapeItems[i]['width'] as double?) ?? 120.0) / 595.0 * boxW)
+                                    .clamp(24.0, boxW * 0.75),
+                                (((_shapeItems[i]['height'] as double?) ?? 80.0) / 842.0 * boxH)
+                                    .clamp(20.0, boxH * 0.75),
+                              ),
+                              painter: _ShapePreviewPainter(
+                                shape: _shapeItems[i],
+                                isSelected: i == _selectedShapeIdx,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          children: ['Current Page', 'All Pages', 'Custom Range'].map((mode) {
+            return ChoiceChip(
+              label: Text(mode, style: const TextStyle(fontSize: 11)),
+              selected: _shapePageMode == mode,
+              selectedColor: AiAgentTheme.chipBgLight,
+              onSelected: (_) => setState(() {
+                _shapePageMode = mode;
+                for (final s in _shapeItems) {
+                  s['applyToAllPages'] = mode == 'All Pages';
+                  s['pageRange'] = mode == 'Custom Range' ? _shapePageCtrl.text.trim() : null;
+                }
+              }),
+            );
+          }).toList(),
+        ),
+        if (_shapePageMode == 'Custom Range') ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _shapePageCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Pages (e.g. 1-3, 5)',
+              isDense: true,
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (v) {
+              for (final s in _shapeItems) {
+                s['pageRange'] = v.trim();
+              }
+            },
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ShapePreviewPainter extends CustomPainter {
+  final Map<String, dynamic> shape;
+  final bool isSelected;
+
+  _ShapePreviewPainter({required this.shape, required this.isSelected});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final strokeColor = Color((shape['strokeColor'] as int?) ?? 0xFF0E8A44);
+    final fillEnabled = shape['fillMode'] != 'transparent';
+    final strokePaint = Paint()
+      ..color = strokeColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = ((shape['strokeWidth'] as double?) ?? 2.0).clamp(1.0, 6.0);
+    final fillPaint = Paint()
+      ..color = strokeColor.withValues(alpha: 0.25)
+      ..style = PaintingStyle.fill;
+
+    final rect = Offset.zero & size;
+    final type = shape['type']?.toString() ?? 'rectangle';
+    switch (type) {
+      case 'circle':
+        final d = math.min(size.width, size.height);
+        final cRect = Rect.fromCenter(
+          center: Offset(size.width / 2, size.height / 2),
+          width: d,
+          height: d,
+        );
+        if (fillEnabled) canvas.drawOval(cRect, fillPaint);
+        canvas.drawOval(cRect, strokePaint);
+        break;
+      case 'oval':
+        if (fillEnabled) canvas.drawOval(rect, fillPaint);
+        canvas.drawOval(rect, strokePaint);
+        break;
+      case 'line':
+        canvas.drawLine(Offset.zero, Offset(size.width, size.height), strokePaint);
+        break;
+      case 'arrow':
+        final start = Offset(0, size.height / 2);
+        final end = Offset(size.width, size.height / 2);
+        canvas.drawLine(start, end, strokePaint);
+        final path = Path()
+          ..moveTo(end.dx, end.dy)
+          ..lineTo(end.dx - 8, end.dy - 5)
+          ..lineTo(end.dx - 8, end.dy + 5)
+          ..close();
+        canvas.drawPath(path, Paint()..color = strokeColor);
+        break;
+      case 'triangle':
+        final tri = Path()
+          ..moveTo(size.width / 2, 0)
+          ..lineTo(size.width, size.height)
+          ..lineTo(0, size.height)
+          ..close();
+        if (fillEnabled) canvas.drawPath(tri, fillPaint);
+        canvas.drawPath(tri, strokePaint);
+        break;
+      case 'polygon':
+        final hex = Path();
+        final cx = size.width / 2;
+        final cy = size.height / 2;
+        for (int i = 0; i < 6; i++) {
+          final a = (math.pi / 3) * i - math.pi / 2;
+          final pt = Offset(cx + cx * math.cos(a), cy + cy * math.sin(a));
+          if (i == 0) {
+            hex.moveTo(pt.dx, pt.dy);
+          } else {
+            hex.lineTo(pt.dx, pt.dy);
+          }
+        }
+        hex.close();
+        if (fillEnabled) canvas.drawPath(hex, fillPaint);
+        canvas.drawPath(hex, strokePaint);
+        break;
+      default:
+        if (fillEnabled) canvas.drawRect(rect, fillPaint);
+        canvas.drawRect(rect, strokePaint);
+    }
+
+    if (isSelected) {
+      canvas.drawRect(
+        rect.inflate(2),
+        Paint()
+          ..color = const Color(0xFF0E8A44)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ShapePreviewPainter oldDelegate) => true;
 }

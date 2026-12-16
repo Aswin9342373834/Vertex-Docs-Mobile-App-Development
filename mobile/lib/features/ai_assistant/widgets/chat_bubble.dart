@@ -1341,27 +1341,58 @@ class ChatBubble extends StatelessWidget {
           ),
           if (canRetry) ...[
             const SizedBox(height: 10),
-            ElevatedButton.icon(
-              onPressed: () {
-                context.read<AiAssistantProvider>().retryToolExecution(message);
-              },
-              icon: const Icon(Icons.refresh_rounded, size: 15, color: Colors.white),
-              label: const Text(
-                'Retry',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ElevatedButton.icon(
+                  onPressed: () {
+                    context.read<AiAssistantProvider>().retryToolExecution(message);
+                  },
+                  icon: const Icon(Icons.refresh_rounded, size: 15, color: Colors.white),
+                  label: const Text(
+                    'Retry',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    elevation: 0,
+                  ),
                 ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFDC2626),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                elevation: 0,
-              ),
+                if (message.toolCall?['missingOfflineLanguageCode'] != null)
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      context
+                          .read<AiAssistantProvider>()
+                          .downloadTranslationModelAndRetry(message);
+                    },
+                    icon: const Icon(Icons.download_rounded, size: 15, color: Colors.white),
+                    label: Text(
+                      'Download ${message.toolCall?['missingOfflineLanguageName'] ?? ''} Model',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AiAgentTheme.primaryActionGreen(context),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      elevation: 0,
+                    ),
+                  ),
+              ],
             ),
           ],
         ],

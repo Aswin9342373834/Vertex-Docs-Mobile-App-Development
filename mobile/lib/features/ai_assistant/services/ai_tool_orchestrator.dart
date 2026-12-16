@@ -23,8 +23,10 @@ import '../../pdf_intelligence/services/ai_question_service.dart';
 import '../../pdf_intelligence/services/intelligent_ocr_engine.dart';
 import '../../pdf_intelligence/services/local_pdf_intelligence_service.dart';
 import '../../pdf_intelligence/services/translation/pdf_translation_service.dart';
+import '../../pdf_intelligence/services/translation/translation_provider.dart';
 import '../../pdf_tools/models/compress_pdf_config.dart';
 import '../../pdf_tools/models/pdf_annotation_model.dart';
+import '../../pdf_tools/models/pdf_operation_models.dart';
 import '../../pdf_tools/models/signature_request_models.dart';
 import '../../pdf_tools/services/advanced_split_mix_engine.dart';
 import '../../pdf_tools/services/compress_pdf_engine.dart';
@@ -89,6 +91,7 @@ class ToolExecutionResult {
     required String toolId,
     required String toolName,
     required String errorMessage,
+    Map<String, dynamic>? extraData,
   }) {
     return ToolExecutionResult(
       success: false,
@@ -96,6 +99,7 @@ class ToolExecutionResult {
       toolName: toolName,
       completionMessage: 'Operation could not be completed.',
       errorMessage: errorMessage,
+      extraData: extraData,
     );
   }
 }
@@ -1108,6 +1112,50 @@ class AiToolOrchestrator {
         category: 'organize',
         targetFormat: 'pdf',
         acknowledgment: 'Configure Bates prefix, starting number, padding, and placement.',
+      );
+    }
+
+    // 74B. ADD IMAGES & STAMPS
+    if (lower.contains('add image') ||
+        lower.contains('add images') ||
+        lower.contains('add stamp') ||
+        lower.contains('add stamps') ||
+        lower.contains('images and stamps') ||
+        lower.contains('image and stamp') ||
+        lower.contains('insert image') ||
+        lower.contains('insert logo') ||
+        lower.contains('place stamp') ||
+        lower.contains('stamp pdf')) {
+      return const DiscoveredToolIntent(
+        toolId: 'add-images',
+        toolName: 'Add Images & Stamps',
+        label: 'Add Images & Stamps to PDF',
+        category: 'edit',
+        targetFormat: 'pdf',
+        acknowledgment:
+            'Attach or choose images and stamps, configure placement and size, and apply to your PDF.',
+      );
+    }
+
+    // 74C. ADD SHAPES
+    if (lower.contains('add shape') ||
+        lower.contains('add shapes') ||
+        lower.contains('draw shape') ||
+        lower.contains('draw shapes') ||
+        lower.contains('draw rectangle') ||
+        lower.contains('draw circle') ||
+        lower.contains('draw arrow') ||
+        lower.contains('draw triangle') ||
+        lower.contains('draw polygon') ||
+        lower.contains('draw oval')) {
+      return const DiscoveredToolIntent(
+        toolId: 'add-shapes',
+        toolName: 'Add Shapes',
+        label: 'Add Vector Shapes to PDF',
+        category: 'edit',
+        targetFormat: 'pdf',
+        acknowledgment:
+            'Select shapes, colors, border thickness, fill, and placement on your PDF.',
       );
     }
 
@@ -2190,6 +2238,28 @@ class AiToolOrchestrator {
           category: 'intelligence',
           targetFormat: 'txt',
           acknowledgment: 'Choose your summary style and language to analyze your PDF.',
+        );
+      case 'add-images':
+      case 'pdf_add_images':
+        return const DiscoveredToolIntent(
+          toolId: 'add-images',
+          toolName: 'Add Images & Stamps',
+          label: 'Add Images & Stamps to PDF',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment:
+              'Attach or choose images and stamps, configure placement and size, and apply to your PDF.',
+        );
+      case 'add-shapes':
+      case 'pdf_add_shapes':
+        return const DiscoveredToolIntent(
+          toolId: 'add-shapes',
+          toolName: 'Add Shapes',
+          label: 'Add Vector Shapes to PDF',
+          category: 'edit',
+          targetFormat: 'pdf',
+          acknowledgment:
+              'Select shapes, colors, border thickness, fill, and placement on your PDF.',
         );
       default:
         return null;
@@ -3865,18 +3935,31 @@ class AiToolOrchestrator {
 
           onStageChange?.call('Detecting source language & translating to $langName');
           final bytes = await inputFile.readAsBytes();
-          final transOutput = await PdfTranslationService().translateDocument(
-            fileBytes: bytes,
-            fileName: originalName,
-            sourceLanguage: sourceLang,
-            targetLanguage: targetLang,
-            hybridMode: HybridTranslationMode.automatic,
-            translationMode: transMode,
-            selectedPages: selectedPages,
-            onProgress: (stage, detail, _) {
-              onStageChange?.call(detail);
-            },
-          );
+          late final HybridTranslationOutput transOutput;
+          try {
+            transOutput = await PdfTranslationService().translateDocument(
+              fileBytes: bytes,
+              fileName: originalName,
+              sourceLanguage: sourceLang,
+              targetLanguage: targetLang,
+              hybridMode: HybridTranslationMode.automatic,
+              translationMode: transMode,
+              selectedPages: selectedPages,
+              onProgress: (stage, detail, _) {
+                onStageChange?.call(detail);
+              },
+            );
+          } on MissingOfflineModelException catch (e) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'PDF Translator',
+              errorMessage: e.message,
+              extraData: {
+                'missingOfflineLanguageCode': e.language.code,
+                'missingOfflineLanguageName': e.language.name,
+              },
+            );
+          }
           final translatedText = transOutput.result.translatedText;
           if (translatedText.trim().isEmpty) {
             return ToolExecutionResult.failure(
@@ -5563,6 +5646,246 @@ class AiToolOrchestrator {
             outputMimeType: 'application/pdf',
             completionMessage:
                 'Updated PDF metadata (${metaRes.pageCount} page(s) preserved) for "$originalName".',
+          );
+
+        case 'add-images':
+        case 'pdf_add_images':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Add Images & Stamps',
+              errorMessage: 'Adding images and stamps requires explicit confirmation.',
+            );
+          }
+          final rawOverlays = params['overlays'];
+          if (rawOverlays is! List || rawOverlays.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Add Images & Stamps',
+              errorMessage: 'Please attach at least one image or stamp before applying.',
+            );
+          }
+          onStageChange?.call('Reading PDF page dimensions');
+          final srcBytes = await inputFile.readAsBytes();
+          final sfDoc = sf.PdfDocument(inputBytes: srcBytes);
+          final totalPages = sfDoc.pages.count;
+          final pageSizes = List<Size>.generate(
+            totalPages,
+            (i) => sfDoc.pages[i].getClientSize(),
+          );
+          sfDoc.dispose();
+
+          final imageModels = <PdfImageOverlayModel>[];
+          for (int i = 0; i < rawOverlays.length; i++) {
+            final item = rawOverlays[i];
+            if (item is! Map) continue;
+            Uint8List? imgBytes;
+            if (item['bytes'] is List<int>) {
+              imgBytes = Uint8List.fromList((item['bytes'] as List).cast<int>());
+            } else if (item['base64'] is String && (item['base64'] as String).isNotEmpty) {
+              imgBytes = base64Decode(item['base64'] as String);
+            } else if (item['path'] is String && (item['path'] as String).isNotEmpty) {
+              final imgFile = File(item['path'] as String);
+              if (imgFile.existsSync()) {
+                imgBytes = await imgFile.readAsBytes();
+              }
+            }
+            if (imgBytes == null || imgBytes.isEmpty) continue;
+
+            final pageNum = ((item['pageNumber'] as num?)?.toInt() ?? 1).clamp(1, totalPages);
+            final pSize = pageSizes[pageNum - 1];
+            final width = ((item['width'] as num?)?.toDouble() ?? 120.0).clamp(24.0, pSize.width);
+            final height = ((item['height'] as num?)?.toDouble() ?? 80.0).clamp(24.0, pSize.height);
+            final pos = item['position']?.toString() ?? 'Top Left';
+            double x = ((item['normX'] as num?)?.toDouble() ?? -1.0) >= 0
+                ? ((item['normX'] as num).toDouble().clamp(0.0, 1.0) * pSize.width)
+                : ((item['x'] as num?)?.toDouble() ?? 36.0);
+            double y = ((item['normY'] as num?)?.toDouble() ?? -1.0) >= 0
+                ? ((item['normY'] as num).toDouble().clamp(0.0, 1.0) * pSize.height)
+                : ((item['y'] as num?)?.toDouble() ?? 36.0);
+
+            if ((item['normX'] == null) && (item['x'] == null)) {
+              switch (pos) {
+                case 'Top Right':
+                  x = (pSize.width - width - 36.0).clamp(0.0, pSize.width);
+                  y = 36.0;
+                  break;
+                case 'Center':
+                  x = ((pSize.width - width) / 2).clamp(0.0, pSize.width);
+                  y = ((pSize.height - height) / 2).clamp(0.0, pSize.height);
+                  break;
+                case 'Bottom Left':
+                  x = 36.0;
+                  y = (pSize.height - height - 36.0).clamp(0.0, pSize.height);
+                  break;
+                case 'Bottom Right':
+                  x = (pSize.width - width - 36.0).clamp(0.0, pSize.width);
+                  y = (pSize.height - height - 36.0).clamp(0.0, pSize.height);
+                  break;
+                default: // Top Left
+                  x = 36.0;
+                  y = 36.0;
+              }
+            }
+
+            final applyAll = item['applyToAllPages'] == true;
+            final targetPagesRaw = item['targetPages'];
+            List<int>? targetPages;
+            if (targetPagesRaw is List) {
+              targetPages = targetPagesRaw.map((e) => (e as num).toInt()).toList();
+            } else if (item['pageRange'] is String && (item['pageRange'] as String).trim().isNotEmpty) {
+              targetPages = PageRangeParser.parse(item['pageRange'] as String, totalPages);
+            }
+
+            imageModels.add(
+              PdfImageOverlayModel(
+                id: item['id']?.toString() ?? 'img_$i',
+                imageBytes: imgBytes,
+                imageName: item['name']?.toString(),
+                pageNumber: pageNum,
+                x: x.clamp(0.0, (pSize.width - 10).clamp(0.0, pSize.width)),
+                y: y.clamp(0.0, (pSize.height - 10).clamp(0.0, pSize.height)),
+                width: width,
+                height: height,
+                rotation: (item['rotation'] as num?)?.toDouble() ?? 0.0,
+                opacity: ((item['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.05, 1.0),
+                applyToAllPages: applyAll,
+                targetPages: targetPages,
+              ),
+            );
+          }
+
+          if (imageModels.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Add Images & Stamps',
+              errorMessage: 'No valid PNG/JPG image files could be loaded.',
+            );
+          }
+
+          onStageChange?.call('Embedding ${imageModels.length} image(s)/stamp(s) into PDF');
+          final imgRes = await LocalPdfService.addImagesToPdf(
+            file: inputFile,
+            images: imageModels,
+            outputTitle: '${cleanBaseName}_with_Images_Stamps',
+          );
+          final outImgFile = File(imgRes.document.storagePath ?? '');
+          return ToolExecutionResult(
+            success: true,
+            toolId: 'add-images',
+            toolName: 'Add Images & Stamps',
+            outputFilePath: outImgFile.path,
+            outputFileName: imgRes.document.fileName,
+            outputFileSize: imgRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Added ${imageModels.length} image/stamp overlay(s) across ${imgRes.pageCount} page(s).',
+          );
+
+        case 'add-shapes':
+        case 'pdf_add_shapes':
+          if (params['confirmed'] != true) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Add Shapes',
+              errorMessage: 'Adding shapes requires explicit confirmation.',
+            );
+          }
+          final rawShapes = params['shapes'];
+          if (rawShapes is! List || rawShapes.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Add Shapes',
+              errorMessage: 'Please place at least one shape on the PDF preview.',
+            );
+          }
+          onStageChange?.call('Reading PDF page dimensions');
+          final shapeSrcBytes = await inputFile.readAsBytes();
+          final shapeSfDoc = sf.PdfDocument(inputBytes: shapeSrcBytes);
+          final shapeTotalPages = shapeSfDoc.pages.count;
+          final shapePageSizes = List<Size>.generate(
+            shapeTotalPages,
+            (i) => shapeSfDoc.pages[i].getClientSize(),
+          );
+          shapeSfDoc.dispose();
+
+          final shapeModels = <PdfShapeOverlayModel>[];
+          for (int i = 0; i < rawShapes.length; i++) {
+            final item = rawShapes[i];
+            if (item is! Map) continue;
+            final typeStr = item['type']?.toString().toLowerCase() ?? 'rectangle';
+            final shapeType = ShapeType.values.firstWhere(
+              (t) => t.name.toLowerCase() == typeStr,
+              orElse: () => ShapeType.rectangle,
+            );
+            final pageNum = ((item['pageNumber'] as num?)?.toInt() ?? 1).clamp(1, shapeTotalPages);
+            final pSize = shapePageSizes[pageNum - 1];
+            final width = ((item['width'] as num?)?.toDouble() ?? 120.0).clamp(16.0, pSize.width);
+            final height = ((item['height'] as num?)?.toDouble() ?? 80.0).clamp(16.0, pSize.height);
+            final x = ((item['normX'] as num?)?.toDouble() ?? -1.0) >= 0
+                ? ((item['normX'] as num).toDouble().clamp(0.0, 1.0) * pSize.width)
+                : ((item['x'] as num?)?.toDouble() ?? 80.0);
+            final y = ((item['normY'] as num?)?.toDouble() ?? -1.0) >= 0
+                ? ((item['normY'] as num).toDouble().clamp(0.0, 1.0) * pSize.height)
+                : ((item['y'] as num?)?.toDouble() ?? 100.0);
+
+            final strokeColorVal = (item['strokeColor'] as num?)?.toInt() ?? 0xFF0E8A44;
+            final fillColorVal = (item['fillColor'] as num?)?.toInt();
+            final fillModeStr = item['fillMode']?.toString().toLowerCase() ?? 'transparent';
+            final fillMode = ShapeFillMode.values.firstWhere(
+              (m) => m.name.toLowerCase() == fillModeStr,
+              orElse: () => ShapeFillMode.transparent,
+            );
+
+            final applyAll = item['applyToAllPages'] == true;
+            final targetPagesRaw = item['targetPages'];
+            List<int>? targetPages;
+            if (targetPagesRaw is List) {
+              targetPages = targetPagesRaw.map((e) => (e as num).toInt()).toList();
+            } else if (item['pageRange'] is String && (item['pageRange'] as String).trim().isNotEmpty) {
+              targetPages = PageRangeParser.parse(item['pageRange'] as String, shapeTotalPages);
+            }
+
+            shapeModels.add(
+              PdfShapeOverlayModel(
+                id: item['id']?.toString() ?? 'shape_$i',
+                type: shapeType,
+                pageNumber: pageNum,
+                x: x.clamp(0.0, (pSize.width - 10).clamp(0.0, pSize.width)),
+                y: y.clamp(0.0, (pSize.height - 10).clamp(0.0, pSize.height)),
+                width: width,
+                height: height,
+                strokeColor: Color(strokeColorVal),
+                fillColor: fillColorVal != null ? Color(fillColorVal) : null,
+                strokeWidth: ((item['strokeWidth'] as num?)?.toDouble() ?? 2.0).clamp(1.0, 12.0),
+                fillMode: fillMode,
+                opacity: ((item['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.05, 1.0),
+                rotation: (item['rotation'] as num?)?.toDouble() ?? 0.0,
+                applyToAllPages: applyAll,
+                targetPages: targetPages,
+              ),
+            );
+          }
+
+          onStageChange?.call('Drawing ${shapeModels.length} vector shape(s) onto PDF');
+          final shapeRes = await LocalPdfService.addShapesToPdf(
+            file: inputFile,
+            shapes: shapeModels,
+            outputTitle: '${cleanBaseName}_with_Shapes',
+          );
+          final outShapeFile = File(shapeRes.document.storagePath ?? '');
+          return ToolExecutionResult(
+            success: true,
+            toolId: 'add-shapes',
+            toolName: 'Add Shapes',
+            outputFilePath: outShapeFile.path,
+            outputFileName: shapeRes.document.fileName,
+            outputFileSize: shapeRes.sizeBytes,
+            originalFileSize: inputFile.lengthSync(),
+            outputMimeType: 'application/pdf',
+            completionMessage:
+                'Added ${shapeModels.length} vector shape(s) across ${shapeRes.pageCount} page(s).',
           );
 
         default:

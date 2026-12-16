@@ -515,7 +515,7 @@ CRITICAL RULES:
 4. If mode is SIMPLIFIED, provide the translation followed by a brief simplified explanatory summary in ${targetLangName}.
 5. Do not omit text.`;
 
-    const maxChunkChars = 9000;
+    const maxChunkChars = 3500;
     const chunks: string[] = [];
     if (sourceText.length <= maxChunkChars) {
       chunks.push(sourceText);
@@ -541,7 +541,8 @@ CRITICAL RULES:
       const completion = await AiProviderManager.generateCompletion(userPrompt, {
         systemPrompt,
         temperature: 0.1,
-        maxTokens: 3000,
+        maxTokens: 4096,
+        timeoutMs: 90000,
       });
       if (completion.text && completion.text.trim().length > 0) {
         translatedChunks.push(completion.text.trim());

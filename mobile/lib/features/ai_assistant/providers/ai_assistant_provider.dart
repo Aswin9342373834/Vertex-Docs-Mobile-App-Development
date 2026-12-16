@@ -12,7 +12,9 @@ import '../services/ai_api_service.dart';
 import '../services/ai_tool_orchestrator.dart';
 import '../services/speech_recognition_service.dart';
 import '../services/local_ai_conversation_service.dart';
+import '../../pdf_intelligence/models/pdf_translation_model.dart';
 import '../../pdf_intelligence/services/local_ai_history_service.dart';
+import '../../pdf_intelligence/services/translation/translation_model_manager.dart';
 
 enum AiProviderType {
   gemini,
@@ -2709,6 +2711,7 @@ class AiAssistantProvider extends ChangeNotifier {
               'additionalFilePaths': additionalFiles.map((f) => f.path).toList(),
               'status': 'FAILED',
               'errorMessage': errMsg,
+              if (execResult.extraData != null) ...execResult.extraData!,
             },
           );
         }
@@ -2787,6 +2790,58 @@ class AiAssistantProvider extends ChangeNotifier {
     } catch (e) {
       _errorMessage = e.toString().replaceFirst('Exception: ', '');
       notifyListeners();
+    }
+  }
+
+  /// Downloads a missing offline ML Kit translation model and retries the failed translation.
+  Future<void> downloadTranslationModelAndRetry(AiMessageModel failedMessage) async {
+    if (_isSending) return;
+    final toolCall = failedMessage.toolCall;
+    if (toolCall == null) return;
+    final langCode = toolCall['missingOfflineLanguageCode']?.toString() ?? '';
+    final langName = toolCall['missingOfflineLanguageName']?.toString() ?? langCode;
+    if (langCode.isEmpty) return;
+
+    final lang = findLanguageByCode(langCode);
+    final idx = _messages.indexWhere((m) => m.id == failedMessage.id);
+
+    _isSending = true;
+    if (idx != -1) {
+      _messages[idx] = _messages[idx].copyWith(
+        status: 'PROCESSING',
+        executionStage: 'Downloading $langName offline model...',
+      );
+    }
+    notifyListeners();
+
+    try {
+      final ok = await TranslationModelManager().downloadModel(
+        lang,
+        isWifiRequired: false,
+      );
+      _isSending = false;
+      if (!ok) {
+        if (idx != -1) {
+          _messages[idx] = _messages[idx].copyWith(
+            content: '❌ Could not download the offline model for $langName. Please check your connection and storage.',
+            status: 'FAILED',
+            clearExecutionStage: true,
+          );
+          notifyListeners();
+        }
+        return;
+      }
+      await retryToolExecution(failedMessage);
+    } catch (e) {
+      _isSending = false;
+      if (idx != -1) {
+        _messages[idx] = _messages[idx].copyWith(
+          content: '❌ Offline model download failed: $e',
+          status: 'FAILED',
+          clearExecutionStage: true,
+        );
+        notifyListeners();
+      }
     }
   }
 

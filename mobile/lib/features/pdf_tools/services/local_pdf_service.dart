@@ -3624,17 +3624,35 @@ class LocalPdfService {
         width: shape.strokeWidth,
       );
 
+      final fColor = shape.fillColor ?? shape.strokeColor;
+      final fRed = (fColor.r * 255).round().clamp(0, 255);
+      final fGreen = (fColor.g * 255).round().clamp(0, 255);
+      final fBlue = (fColor.b * 255).round().clamp(0, 255);
+
       sf.PdfBrush? brush;
       if (shape.fillMode == ShapeFillMode.lightTint) {
-        brush = sf.PdfSolidBrush(sf.PdfColor(red, green, blue, 64)); // 25% tint
+        brush = sf.PdfSolidBrush(sf.PdfColor(fRed, fGreen, fBlue, 64)); // 25% tint
       } else if (shape.fillMode == ShapeFillMode.solid) {
-        brush = sf.PdfSolidBrush(sf.PdfColor(red, green, blue, 255));
+        brush = sf.PdfSolidBrush(sf.PdfColor(fRed, fGreen, fBlue, 255));
       }
 
       for (final pIdx in targetPageIndices) {
         final page = doc.pages[pIdx];
         final g = page.graphics;
         g.save();
+
+        if (shape.opacity < 1.0) {
+          g.setTransparency(shape.opacity.clamp(0.05, 1.0));
+        }
+
+        final normalizedRotation = (shape.rotation % 360 + 360) % 360;
+        if (normalizedRotation != 0) {
+          final cx = shape.x + shape.width / 2;
+          final cy = shape.y + shape.height / 2;
+          g.translateTransform(cx, cy);
+          g.rotateTransform(normalizedRotation);
+          g.translateTransform(-cx, -cy);
+        }
 
         final rect = Rect.fromLTWH(shape.x, shape.y, shape.width, shape.height);
 
@@ -3644,7 +3662,39 @@ class LocalPdfService {
             break;
 
           case ShapeType.circle:
+            final diameter = min(shape.width, shape.height);
+            final circleRect = Rect.fromLTWH(
+              shape.x + (shape.width - diameter) / 2,
+              shape.y + (shape.height - diameter) / 2,
+              diameter,
+              diameter,
+            );
+            g.drawEllipse(circleRect, pen: pen, brush: brush);
+            break;
+
+          case ShapeType.oval:
             g.drawEllipse(rect, pen: pen, brush: brush);
+            break;
+
+          case ShapeType.triangle:
+            final triPoints = [
+              Offset(shape.x + shape.width / 2, shape.y),
+              Offset(shape.x + shape.width, shape.y + shape.height),
+              Offset(shape.x, shape.y + shape.height),
+            ];
+            g.drawPolygon(triPoints, pen: pen, brush: brush);
+            break;
+
+          case ShapeType.polygon:
+            final cx = shape.x + shape.width / 2;
+            final cy = shape.y + shape.height / 2;
+            final rx = shape.width / 2;
+            final ry = shape.height / 2;
+            final hexPoints = List<Offset>.generate(6, (i) {
+              final angle = (pi / 3) * i - pi / 2;
+              return Offset(cx + rx * cos(angle), cy + ry * sin(angle));
+            });
+            g.drawPolygon(hexPoints, pen: pen, brush: brush);
             break;
 
           case ShapeType.line:
@@ -3652,8 +3702,8 @@ class LocalPdfService {
             break;
 
           case ShapeType.arrow:
-            final start = Offset(shape.x, shape.y);
-            final end = Offset(shape.x + shape.width, shape.y + shape.height);
+            final start = Offset(shape.x, shape.y + shape.height / 2);
+            final end = Offset(shape.x + shape.width, shape.y + shape.height / 2);
             g.drawLine(pen, start, end);
 
             final dx = end.dx - start.dx;
