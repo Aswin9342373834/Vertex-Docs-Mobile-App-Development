@@ -479,6 +479,7 @@ export async function runRealAiSmokeTests(): Promise<{ results: SmokeCheckItem[]
     // -------------------------------------------------------------
     // Test with missing/invalid endpoint or unconfigured provider
     const origOpenAiKey = env.OPENAI_API_KEY;
+    const origGeminiKey = env.GEMINI_API_KEY;
     const origOllamaUrl = env.OLLAMA_BASE_URL;
     const origProvider = env.AI_PROVIDER;
 
@@ -510,6 +511,7 @@ export async function runRealAiSmokeTests(): Promise<{ results: SmokeCheckItem[]
     } finally {
       // Restore configuration
       (env as any).OPENAI_API_KEY = origOpenAiKey;
+      (env as any).GEMINI_API_KEY = origGeminiKey;
       (env as any).OLLAMA_BASE_URL = origOllamaUrl;
       (env as any).AI_PROVIDER = origProvider;
     }

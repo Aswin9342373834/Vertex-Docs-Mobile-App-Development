@@ -344,8 +344,8 @@ export class PdfSecurityService {
         };
       } catch (certErr: any) {
         if (certErr instanceof AppError) throw certErr;
-        // If not plain X.509 DER/PEM, validate binary PKCS#12 (.pfx) structure
-        if (options.certificateBuffer.length < 32) {
+        // Validate strict ASN.1 DER PKCS#12 (.pfx/.p12) PFX container structure; reject arbitrary bytes
+        if (!PdfSecurityService.isValidPkcs12Der(options.certificateBuffer)) {
           throw new AppError(400, "BadRequest", "Invalid digital certificate file. Unable to verify certificate structure.");
         }
         certDetails = {
@@ -635,5 +635,53 @@ export class PdfSecurityService {
       pageComparisons,
       summary,
     };
+  }
+
+  /**
+   * Validates ASN.1 DER framing for a PKCS#12 (.pfx/.p12) v3 PFX container.
+   * Rejects arbitrary byte payloads while accepting valid DER-encoded PFX bundles
+   * when Node's X509Certificate cannot directly parse encrypted PKCS#12 bags.
+   */
+  public static isValidPkcs12Der(buf: Buffer): boolean {
+    if (!Buffer.isBuffer(buf) || buf.length < 64 || buf[0] !== 0x30) {
+      return false;
+    }
+
+    const lenByte = buf[1];
+    let contentLen = 0;
+    let headerLen = 2;
+
+    if ((lenByte & 0x80) === 0) {
+      contentLen = lenByte;
+    } else {
+      const numBytes = lenByte & 0x7f;
+      if (numBytes < 1 || numBytes > 4 || 2 + numBytes >= buf.length) {
+        return false;
+      }
+      for (let i = 0; i < numBytes; i++) {
+        contentLen = (contentLen << 8) | buf[2 + i];
+      }
+      headerLen = 2 + numBytes;
+    }
+
+    if (contentLen <= 0 || headerLen + contentLen !== buf.length) {
+      return false;
+    }
+
+    // PFX SEQUENCE ::= { version INTEGER (v3 = 02 01 03), authSafe ContentInfo SEQUENCE (30 ...) }
+    if (
+      headerLen + 4 > buf.length ||
+      buf[headerLen] !== 0x02 ||
+      buf[headerLen + 1] !== 0x01 ||
+      buf[headerLen + 2] !== 0x03 ||
+      buf[headerLen + 3] !== 0x30
+    ) {
+      return false;
+    }
+
+    // PKCS#7 Data OID (1.2.840.113549.1.7.1) or EncryptedData OID (1.2.840.113549.1.7.6)
+    const pkcs7DataOid = Buffer.from("06092a864886f70d010701", "hex");
+    const pkcs7EncryptedOid = Buffer.from("06092a864886f70d010706", "hex");
+    return buf.includes(pkcs7DataOid) || buf.includes(pkcs7EncryptedOid);
   }
 }

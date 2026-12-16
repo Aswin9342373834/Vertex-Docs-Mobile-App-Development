@@ -21,6 +21,7 @@ import { ollamaRouter } from "./routes/ollama.routes";
 import { adminRouter } from "./routes/admin.routes";
 import { activityRouter } from "./routes/activity.routes";
 import { notificationsRouter } from "./routes/notifications.routes";
+import { officeRouter, wopiRouter } from "./routes/wopi.routes";
 import { env } from "./config/environment";
 import { AppError } from "./errors/app-error";
 import { UsageLimitError } from "./errors/usage-limit-error";
@@ -59,8 +60,12 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.on("finish", () => {
     const duration = Date.now() - start;
     if (req.path !== "/api/health" && process.env.NODE_ENV !== "test") {
+      const safeUrl = (req.originalUrl || req.path).replace(
+        /([?&](?:access_token|token)=)[^&\s]+/gi,
+        "$1[REDACTED]"
+      );
       console.log(
-        `[${new Date().toISOString()}] ${req.method} ${req.originalUrl || req.path} -> ${res.statusCode} (${duration}ms)`
+        `[${new Date().toISOString()}] ${req.method} ${safeUrl} -> ${res.statusCode} (${duration}ms)`
       );
     }
     if (
@@ -128,6 +133,8 @@ app.use("/api/ollama", ollamaRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/activity", activityRouter);
 app.use("/api/notifications", notificationsRouter);
+app.use("/api/office", officeRouter);
+app.use("/wopi", wopiRouter);
 
 // 404 handler
 app.use((_req: Request, res: Response) => {

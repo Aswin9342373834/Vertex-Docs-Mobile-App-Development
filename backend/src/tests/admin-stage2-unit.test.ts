@@ -9,6 +9,12 @@ import {
 import { SseTicketRecord, SseTicketService, SseTicketStore } from "../services/sse-ticket.service";
 import { requireAdmin, requirePermission, requireRole, requireSuperAdmin } from "../middlewares/role.middleware";
 import { AdminDomainEvent, adminEventsBus } from "../services/admin-events.service";
+import { AdminService } from "../services/admin.service";
+import { AdminAuditService } from "../services/admin-audit.service";
+import { prisma } from "../lib/prisma";
+import { bootstrapSuperAdmin } from "../scripts/bootstrap-super-admin";
+import { PdfSecurityService } from "../services/pdf-security.service";
+import { PDFDocument } from "pdf-lib";
 
 class MockSharedSseTicketStore implements SseTicketStore {
   public readonly rows = new Map<string, { record: SseTicketRecord; expiresAtMs: number }>();
@@ -318,6 +324,171 @@ async function runUnitTests() {
       adminAllowedNext = true;
     });
     assert(adminAllowedNext, "ADMIN must pass requireRole(ADMIN, SUPER_ADMIN)");
+  });
+
+  await check("10. AdminService enforces commit-time actor & last-active SUPER_ADMIN concurrency guard", async () => {
+    const origTransaction = (prisma as any).$transaction;
+    const origAuditLog = AdminAuditService.log;
+
+    const users = new Map<string, any>([
+      [
+        "sa_a",
+        { id: "sa_a", email: "sa_a@test.com", fullName: "SA A", role: "SUPER_ADMIN", isActive: true, useCustomPermissions: false, customPermissions: [] },
+      ],
+      [
+        "sa_b",
+        { id: "sa_b", email: "sa_b@test.com", fullName: "SA B", role: "SUPER_ADMIN", isActive: true, useCustomPermissions: false, customPermissions: [] },
+      ],
+    ]);
+
+    let txChain = Promise.resolve();
+    (prisma as any).$transaction = (fn: (tx: any) => Promise<any>) => {
+      const run = txChain.then(async () => {
+        const tx = {
+          user: {
+            findUnique: async ({ where: { id } }: any) => {
+              const u = users.get(id);
+              return u ? { ...u } : null;
+            },
+            count: async ({ where }: any) => {
+              let c = 0;
+              for (const u of users.values()) {
+                if (where?.id?.not && u.id === where.id.not) continue;
+                if (where?.isActive !== undefined && u.isActive !== where.isActive) continue;
+                if (where?.role?.in && !where.role.in.includes(u.role)) continue;
+                c++;
+              }
+              return c;
+            },
+            update: async ({ where: { id }, data }: any) => {
+              const cur = users.get(id);
+              const next = { ...cur, ...data };
+              users.set(id, next);
+              return { ...next };
+            },
+          },
+          refreshToken: {
+            updateMany: async () => ({ count: 0 }),
+          },
+        };
+        return await fn(tx);
+      });
+      txChain = run.catch(() => {});
+      return run;
+    };
+    (AdminAuditService as any).log = async () => {};
+
+    try {
+      const actorA = { id: "sa_a", email: "sa_a@test.com", role: "SUPER_ADMIN" };
+      const actorB = { id: "sa_b", email: "sa_b@test.com", role: "SUPER_ADMIN" };
+
+      const results = await Promise.allSettled([
+        AdminService.updateAdminDetails(actorA, "sa_b", { isActive: false }),
+        AdminService.updateAdminDetails(actorB, "sa_a", { isActive: false }),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === "fulfilled");
+      const rejected = results.filter((r) => r.status === "rejected");
+      assert(fulfilled.length === 1, `Exactly one concurrent deactivation must succeed (got ${fulfilled.length})`);
+      assert(rejected.length === 1, `Second concurrent deactivation must fail (got ${rejected.length})`);
+
+      const activeSuperCount = Array.from(users.values()).filter(
+        (u) => u.role === "SUPER_ADMIN" && u.isActive
+      ).length;
+      assert(activeSuperCount === 1, `At least 1 active SUPER_ADMIN must remain (got ${activeSuperCount})`);
+
+      // Attempting to suspend remaining active SUPER_ADMIN via updateUserStatus must also fail
+      users.set("sa_c", { id: "sa_c", email: "sa_c@test.com", fullName: "SA C", role: "SUPER_ADMIN", isActive: true });
+      users.get("sa_b")!.isActive = false;
+      // Now sa_a and sa_c are active; deactivate sa_c first, then sa_c shouldn't be sole remaining etc.
+      await AdminService.updateUserStatus({ id: "sa_a", email: "sa_a@test.com", role: "SUPER_ADMIN" }, "sa_c", {
+        isActive: false,
+      });
+      let threwLast = false;
+      try {
+        await AdminService.updateUserStatus(
+          { id: "sa_c", email: "sa_c@test.com", role: "SUPER_ADMIN" },
+          "sa_a",
+          { isActive: false }
+        );
+      } catch {
+        threwLast = true;
+      }
+      assert(threwLast, "Inactive or concurrent actor must not deactivate the last active SUPER_ADMIN");
+    } finally {
+      (prisma as any).$transaction = origTransaction;
+      (AdminAuditService as any).log = origAuditLog;
+    }
+  });
+
+  await check("11. bootstrapSuperAdmin rejects ambiguous case-insensitive emails and supports --id", async () => {
+    let updatedId: string | null = null;
+    const rows = [
+      { id: "uid_1", email: "Lead@Example.com", role: "USER", isActive: true, passwordHash: "hash1" },
+      { id: "uid_2", email: "LEAD@example.com", role: "USER", isActive: true, passwordHash: "hash2" },
+    ];
+    const mockDb: any = {
+      user: {
+        findMany: async () => rows,
+        findUnique: async ({ where: { id } }: any) => rows.find((r) => r.id === id) || null,
+        update: async ({ where: { id }, data }: any) => {
+          assert(!("email" in data), "Bootstrap must never silently rename existing account email");
+          updatedId = id;
+          return { id, ...data };
+        },
+        create: async () => {
+          throw new Error("Should not create when rows exist");
+        },
+      },
+    };
+
+    let rejectedAmbiguous = false;
+    try {
+      await bootstrapSuperAdmin(
+        { rawEmail: "lead@example.com" },
+        { db: mockDb, auditLog: async () => {} }
+      );
+    } catch (err: any) {
+      rejectedAmbiguous = String(err.message).includes("Multiple accounts match");
+    }
+    assert(rejectedAmbiguous, "Ambiguous case-insensitive matches must be rejected without mutating DB");
+    assert(updatedId === null, "No DB update may run on ambiguous match");
+
+    const res = await bootstrapSuperAdmin(
+      { rawEmail: "lead@example.com", targetId: "uid_2" },
+      { db: mockDb, auditLog: async () => {} }
+    );
+    assert(res.mode === "PROMOTE_EXISTING" && updatedId === "uid_2", "Verified --id must promote exact account");
+  });
+
+  await check("12. PdfSecurityService rejects invalid certificate buffers and validates PKCS#12 DER framing", async () => {
+    const dummyInvalid = Buffer.alloc(64, 0x5a);
+    assert(!PdfSecurityService.isValidPkcs12Der(dummyInvalid), "64-byte dummy payload must be rejected");
+
+    const pdfDoc = await PDFDocument.create();
+    pdfDoc.addPage([400, 400]);
+    const pdfBytes = Buffer.from(await pdfDoc.save());
+
+    let rejectedDummy = false;
+    try {
+      await PdfSecurityService.signPdf(pdfBytes, {
+        type: "digital",
+        certificateBuffer: dummyInvalid,
+        signerName: "Test User",
+      });
+    } catch (err: any) {
+      rejectedDummy = err?.statusCode === 400;
+    }
+    assert(rejectedDummy, "signPdf must reject invalid certificate payloads with 400 BadRequest");
+
+    // Minimal valid ASN.1 DER PFX v3 wrapper containing PKCS#7 Data OID (1.2.840.113549.1.7.1)
+    const pkcs7Oid = Buffer.from("06092a864886f70d010701", "hex");
+    const authSafeBody = Buffer.concat([pkcs7Oid, Buffer.alloc(52, 0x00)]);
+    const authSafeSeq = Buffer.concat([Buffer.from([0x30, authSafeBody.length]), authSafeBody]);
+    const pfxVersion = Buffer.from("020103", "hex");
+    const pfxBody = Buffer.concat([pfxVersion, authSafeSeq]);
+    const validPfxHeader = Buffer.concat([Buffer.from([0x30, pfxBody.length]), pfxBody]);
+    assert(PdfSecurityService.isValidPkcs12Der(validPfxHeader), "Valid DER PFX v3 container must pass");
   });
 
   console.log(`\nAll ${passed} Stage 2 unit tests passed!\n`);

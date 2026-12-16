@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { AppError } from "../errors/app-error";
 import {
@@ -510,6 +511,59 @@ export class AdminService {
     };
   }
 
+  private static async withSerializableAdminLock<T>(
+    actorId: string,
+    targetUserId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>
+  ): Promise<T> {
+    try {
+      return await prisma.$transaction(
+        async (tx) => {
+          const lockIds = Array.from(new Set([actorId, targetUserId])).sort();
+          if (typeof (tx as any).$queryRaw === "function") {
+            await tx.$queryRaw`
+              SELECT "id" FROM "users"
+              WHERE "id" IN (${Prisma.join(lockIds)})
+                 OR ("is_active" = true AND "role" IN ('SUPER_ADMIN', 'MAIN_ADMIN'))
+              ORDER BY "id" FOR UPDATE
+            `;
+          }
+          return await fn(tx);
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
+      );
+    } catch (err: any) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      if (err?.code === "P2034") {
+        throw new AppError(
+          409,
+          "Conflict",
+          "Concurrent administrator update detected. Please retry."
+        );
+      }
+      throw err;
+    }
+  }
+
+  private static async assertLastActiveSuperAdminRemains(
+    tx: Prisma.TransactionClient,
+    targetUserId: string,
+    message: string
+  ): Promise<void> {
+    const remainingActiveSupers = await tx.user.count({
+      where: {
+        id: { not: targetUserId },
+        role: { in: ["SUPER_ADMIN", "MAIN_ADMIN"] },
+        isActive: true,
+      },
+    });
+    if (remainingActiveSupers < 1) {
+      throw new AppError(400, "BadRequest", message);
+    }
+  }
+
   public static async updateUserStatus(
     actor: AdminActor,
     userId: string,
@@ -519,33 +573,62 @@ export class AdminService {
       throw new AppError(400, "BadRequest", "Administrators cannot suspend their own account");
     }
 
-    const target = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, email: true, role: true, isActive: true },
-    });
-    if (!target) {
-      throw new AppError(404, "NotFound", "User not found");
-    }
+    const { target, updated } = await this.withSerializableAdminLock(
+      actor.id,
+      userId,
+      async (tx) => {
+        const currentActor = await tx.user.findUnique({
+          where: { id: actor.id },
+          select: { id: true, role: true, isActive: true },
+        });
+        if (!currentActor || !currentActor.isActive || !isAdminRole(currentActor.role)) {
+          throw new AppError(401, "Unauthorized", "Administrator session is no longer active");
+        }
 
-    if (normalizeAdminRole(target.role) === "SUPER_ADMIN" && normalizeAdminRole(actor.role) !== "SUPER_ADMIN") {
-      throw new AppError(403, "Forbidden", "Only a Super Administrator can modify a Super Administrator");
-    }
+        const targetRow = await tx.user.findUnique({
+          where: { id: userId },
+          select: { id: true, email: true, role: true, isActive: true },
+        });
+        if (!targetRow) {
+          throw new AppError(404, "NotFound", "User not found");
+        }
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: {
-        isActive: input.isActive,
-        suspendedAt: input.isActive ? null : new Date(),
-        suspendedReason: input.isActive ? null : input.reason || "Suspended by administrator",
-      },
-      select: { id: true, email: true, isActive: true, suspendedAt: true, suspendedReason: true },
-    });
+        const targetIsSuper = normalizeAdminRole(targetRow.role) === "SUPER_ADMIN";
+        const actorIsSuper = normalizeAdminRole(currentActor.role) === "SUPER_ADMIN";
+        if (targetIsSuper && !actorIsSuper) {
+          throw new AppError(403, "Forbidden", "Only a Super Administrator can modify a Super Administrator");
+        }
+
+        if (targetIsSuper && targetRow.isActive && !input.isActive) {
+          await this.assertLastActiveSuperAdminRemains(
+            tx,
+            userId,
+            "Cannot suspend the last active Super Administrator"
+          );
+        }
+
+        const nextUser = await tx.user.update({
+          where: { id: userId },
+          data: {
+            isActive: input.isActive,
+            suspendedAt: input.isActive ? null : new Date(),
+            suspendedReason: input.isActive ? null : input.reason || "Suspended by administrator",
+          },
+          select: { id: true, email: true, isActive: true, suspendedAt: true, suspendedReason: true },
+        });
+
+        if (!input.isActive) {
+          await tx.refreshToken.updateMany({
+            where: { userId, revoked: false },
+            data: { revoked: true },
+          });
+        }
+
+        return { target: targetRow, updated: nextUser };
+      }
+    );
 
     if (!input.isActive) {
-      await prisma.refreshToken.updateMany({
-        where: { userId, revoked: false },
-        data: { revoked: true },
-      });
       await PresenceService.markOffline(userId).catch(() => {});
       adminEventsBus.emitDomainEvent("USER_LOGOUT");
     }
@@ -576,45 +659,66 @@ export class AdminService {
       throw new AppError(400, "BadRequest", `Invalid role: ${newRole}`);
     }
 
-    const target = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, email: true, role: true },
-    });
-    if (!target) {
-      throw new AppError(404, "NotFound", "User not found");
-    }
-
-    // Prevent self-promotion / self-demotion
-    if (actor.id === userId) {
-      if (normalized !== "SUPER_ADMIN") {
-        const superAdminCount = await prisma.user.count({
-          where: { role: { in: ["SUPER_ADMIN", "MAIN_ADMIN"] }, isActive: true },
+    const { target, updated } = await this.withSerializableAdminLock(
+      actor.id,
+      userId,
+      async (tx) => {
+        const currentActor = await tx.user.findUnique({
+          where: { id: actor.id },
+          select: { id: true, role: true, isActive: true },
         });
-        if (superAdminCount <= 1) {
-          throw new AppError(400, "BadRequest", "Cannot demote the last active Super Administrator");
+        if (
+          !currentActor ||
+          !currentActor.isActive ||
+          normalizeAdminRole(currentActor.role) !== "SUPER_ADMIN"
+        ) {
+          throw new AppError(403, "Forbidden", "Only an active Super Administrator can modify user roles");
         }
-      }
-      throw new AppError(400, "BadRequest", "Administrators cannot change their own role");
-    }
 
-    if (normalizeAdminRole(target.role) === "SUPER_ADMIN" && normalized !== "SUPER_ADMIN") {
-      const superAdminCount = await prisma.user.count({
-        where: { role: { in: ["SUPER_ADMIN", "MAIN_ADMIN"] }, isActive: true },
-      });
-      if (superAdminCount <= 1) {
-        throw new AppError(400, "BadRequest", "Cannot demote the last active Super Administrator");
-      }
-    }
+        const targetRow = await tx.user.findUnique({
+          where: { id: userId },
+          select: { id: true, email: true, role: true, isActive: true },
+        });
+        if (!targetRow) {
+          throw new AppError(404, "NotFound", "User not found");
+        }
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: {
-        role: normalized,
-        useCustomPermissions: false,
-        customPermissions: [],
-      },
-      select: { id: true, email: true, role: true, isActive: true },
-    });
+        if (actor.id === userId) {
+          if (normalized !== "SUPER_ADMIN" && targetRow.isActive) {
+            await this.assertLastActiveSuperAdminRemains(
+              tx,
+              userId,
+              "Cannot demote the last active Super Administrator"
+            );
+          }
+          throw new AppError(400, "BadRequest", "Administrators cannot change their own role");
+        }
+
+        if (
+          normalizeAdminRole(targetRow.role) === "SUPER_ADMIN" &&
+          targetRow.isActive &&
+          normalized !== "SUPER_ADMIN"
+        ) {
+          await this.assertLastActiveSuperAdminRemains(
+            tx,
+            userId,
+            "Cannot demote the last active Super Administrator"
+          );
+        }
+
+        const nextUser = await tx.user.update({
+          where: { id: userId },
+          data: {
+            role: normalized,
+            useCustomPermissions: false,
+            customPermissions: [],
+          },
+          select: { id: true, email: true, role: true, isActive: true },
+        });
+
+        return { target: targetRow, updated: nextUser };
+      }
+    );
 
     await AdminAuditService.log({
       actorId: actor.id,
@@ -900,56 +1004,86 @@ export class AdminService {
       throw new AppError(403, "Forbidden", "Only Super Administrator can edit administrator details");
     }
 
-    const target = await prisma.user.findUnique({
-      where: { id: targetUserId },
-      select: { id: true, email: true, fullName: true, role: true, isActive: true },
-    });
-    if (!target || !isAdminRole(target.role)) {
-      throw new AppError(404, "NotFound", "Administrator not found");
-    }
+    const updated = await this.withSerializableAdminLock(
+      actor.id,
+      targetUserId,
+      async (tx) => {
+        const currentActor = await tx.user.findUnique({
+          where: { id: actor.id },
+          select: { id: true, role: true, isActive: true },
+        });
+        if (
+          !currentActor ||
+          !currentActor.isActive ||
+          normalizeAdminRole(currentActor.role) !== "SUPER_ADMIN"
+        ) {
+          throw new AppError(
+            403,
+            "Forbidden",
+            "Only an active Super Administrator can edit administrator details"
+          );
+        }
 
-    if (actor.id === targetUserId && input.isActive === false) {
-      throw new AppError(400, "BadRequest", "Administrators cannot deactivate their own account");
-    }
+        const target = await tx.user.findUnique({
+          where: { id: targetUserId },
+          select: { id: true, email: true, fullName: true, role: true, isActive: true },
+        });
+        if (!target || !isAdminRole(target.role)) {
+          throw new AppError(404, "NotFound", "Administrator not found");
+        }
 
-    if (normalizeAdminRole(target.role) === "SUPER_ADMIN" && input.isActive === false) {
-      const activeSuperCount = await prisma.user.count({
-        where: { role: { in: ["SUPER_ADMIN", "MAIN_ADMIN"] }, isActive: true },
-      });
-      if (activeSuperCount <= 1) {
-        throw new AppError(400, "BadRequest", "Cannot deactivate the last active Super Administrator");
+        if (actor.id === targetUserId && input.isActive === false) {
+          throw new AppError(400, "BadRequest", "Administrators cannot deactivate their own account");
+        }
+
+        if (
+          normalizeAdminRole(target.role) === "SUPER_ADMIN" &&
+          target.isActive &&
+          input.isActive === false
+        ) {
+          await this.assertLastActiveSuperAdminRemains(
+            tx,
+            targetUserId,
+            "Cannot deactivate the last active Super Administrator"
+          );
+        }
+
+        const data: Record<string, unknown> = {};
+        if (typeof input.fullName === "string") {
+          data.fullName = input.fullName.trim();
+        }
+        if (typeof input.isActive === "boolean") {
+          data.isActive = input.isActive;
+          data.suspendedAt = input.isActive ? null : new Date();
+          data.suspendedReason = input.isActive ? null : "Deactivated via Admin Management";
+        }
+
+        const nextAdmin = await tx.user.update({
+          where: { id: targetUserId },
+          data,
+          select: {
+            id: true,
+            email: true,
+            fullName: true,
+            role: true,
+            isActive: true,
+            useCustomPermissions: true,
+            customPermissions: true,
+          },
+        });
+
+        if (input.isActive === false) {
+          await tx.refreshToken.updateMany({
+            where: { userId: targetUserId, revoked: false },
+            data: { revoked: true },
+          });
+        }
+
+        return nextAdmin;
       }
-    }
-
-    const data: Record<string, unknown> = {};
-    if (typeof input.fullName === "string") {
-      data.fullName = input.fullName.trim();
-    }
-    if (typeof input.isActive === "boolean") {
-      data.isActive = input.isActive;
-      data.suspendedAt = input.isActive ? null : new Date();
-      data.suspendedReason = input.isActive ? null : "Deactivated via Admin Management";
-    }
-
-    const updated = await prisma.user.update({
-      where: { id: targetUserId },
-      data,
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        role: true,
-        isActive: true,
-        useCustomPermissions: true,
-        customPermissions: true,
-      },
-    });
+    );
 
     if (input.isActive === false) {
-      await prisma.refreshToken.updateMany({
-        where: { userId: targetUserId, revoked: false },
-        data: { revoked: true },
-      });
       await PresenceService.markOffline(targetUserId).catch(() => {});
       adminEventsBus.emitDomainEvent("USER_LOGOUT");
     }
@@ -979,29 +1113,71 @@ export class AdminService {
     userId: string,
     action: "APPROVE_DEACTIVATE" | "CLEAR_REQUEST"
   ) {
-    const target = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, email: true, role: true },
-    });
-    if (!target) {
-      throw new AppError(404, "NotFound", "User not found");
-    }
-    if (actor.id === userId) {
-      throw new AppError(400, "BadRequest", "Cannot process deletion request for your own active admin session");
-    }
+    const { target, updated } = await this.withSerializableAdminLock(
+      actor.id,
+      userId,
+      async (tx) => {
+        const currentActor = await tx.user.findUnique({
+          where: { id: actor.id },
+          select: { id: true, role: true, isActive: true },
+        });
+        if (!currentActor || !currentActor.isActive || !isAdminRole(currentActor.role)) {
+          throw new AppError(401, "Unauthorized", "Administrator session is no longer active");
+        }
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data:
-        action === "APPROVE_DEACTIVATE"
-          ? {
-              isActive: false,
-              suspendedAt: new Date(),
-              suspendedReason: "Account deactivated per deletion request",
-            }
-          : { deletionRequestedAt: null },
-      select: { id: true, email: true, isActive: true, deletionRequestedAt: true },
-    });
+        const targetRow = await tx.user.findUnique({
+          where: { id: userId },
+          select: { id: true, email: true, role: true, isActive: true },
+        });
+        if (!targetRow) {
+          throw new AppError(404, "NotFound", "User not found");
+        }
+        if (actor.id === userId) {
+          throw new AppError(400, "BadRequest", "Cannot process deletion request for your own active admin session");
+        }
+
+        if (action === "APPROVE_DEACTIVATE") {
+          const targetIsSuper = normalizeAdminRole(targetRow.role) === "SUPER_ADMIN";
+          if (targetIsSuper && normalizeAdminRole(currentActor.role) !== "SUPER_ADMIN") {
+            throw new AppError(403, "Forbidden", "Only a Super Administrator can modify a Super Administrator");
+          }
+          if (targetIsSuper && targetRow.isActive) {
+            await this.assertLastActiveSuperAdminRemains(
+              tx,
+              userId,
+              "Cannot deactivate the last active Super Administrator"
+            );
+          }
+        }
+
+        const nextUser = await tx.user.update({
+          where: { id: userId },
+          data:
+            action === "APPROVE_DEACTIVATE"
+              ? {
+                  isActive: false,
+                  suspendedAt: new Date(),
+                  suspendedReason: "Account deactivated per deletion request",
+                }
+              : { deletionRequestedAt: null },
+          select: { id: true, email: true, isActive: true, deletionRequestedAt: true },
+        });
+
+        if (action === "APPROVE_DEACTIVATE") {
+          await tx.refreshToken.updateMany({
+            where: { userId, revoked: false },
+            data: { revoked: true },
+          });
+        }
+
+        return { target: targetRow, updated: nextUser };
+      }
+    );
+
+    if (action === "APPROVE_DEACTIVATE") {
+      await PresenceService.markOffline(userId).catch(() => {});
+      adminEventsBus.emitDomainEvent("USER_LOGOUT");
+    }
 
     await AdminAuditService.log({
       actorId: actor.id,

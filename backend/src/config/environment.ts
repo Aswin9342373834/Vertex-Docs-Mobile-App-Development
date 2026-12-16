@@ -11,6 +11,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().default(5000),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
+  DIRECT_URL: z.string().optional().default(""),
   JWT_ACCESS_SECRET: z
     .string()
     .min(32, "JWT_ACCESS_SECRET is required and must be at least 32 characters long"),
@@ -90,6 +91,9 @@ const envSchema = z.object({
   SUPABASE_URL: z.string().url().optional().or(z.literal("")).default(""),
   SUPABASE_PUBLISHABLE_KEY: z.string().optional().default(""),
   SUPABASE_SECRET_KEY: z.string().optional().default(""),
+  // Collabora CODE & WOPI Office Integration
+  COLLABORA_CODE_URL: z.string().optional().default(""),
+  WOPI_BACKEND_URL: z.string().optional().default(""),
 }).superRefine((data, ctx) => {
   if (data.NODE_ENV === "production") {
     const otpSecret = (data.OTP_HMAC_SECRET || "").trim();

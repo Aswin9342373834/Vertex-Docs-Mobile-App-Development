@@ -3,6 +3,7 @@ import fs from "fs";
 import { PDFDocument, rgb } from "pdf-lib";
 import { app } from "../app";
 import { prisma } from "../lib/prisma";
+import { S3Service } from "../services/s3.service";
 
 interface TestResult {
   name: string;
@@ -131,7 +132,53 @@ async function runPdfTestSuite() {
       // Verify Prisma database entry exists
       const dbDoc = await prisma.document.findUnique({ where: { id: mergedDocIdUserA } });
       assert(!!dbDoc, "Prisma record created in database");
-      assert(fs.existsSync(dbDoc!.storagePath), "Physical file exists on disk");
+
+      if (S3Service.shouldUseS3()) {
+        // Verify the actual object exists in Amazon S3.
+        const s3Location = dbDoc!.storagePath;
+
+        assert(
+          s3Location.startsWith("s3://"),
+          "Document has a valid S3 storage location"
+        );
+
+        const s3Key = s3Location.replace(/^s3:\/\/[^/]+\//, "");
+
+        assert(!!s3Key, "S3 object key extracted from storagePath");
+
+        const s3Object = await S3Service.headObject(s3Key);
+        assert(
+          s3Object.sizeBytes > 0,
+          "Merged PDF exists in S3 and has a positive file size"
+        );
+
+        assert(
+          s3Object.sizeBytes === Number(dbDoc!.fileSizeBytes),
+          `S3 object size matches database (${s3Object.sizeBytes} bytes)`
+        );
+
+        console.log("Verified merged PDF in Amazon S3");
+      } else {
+        // Verify the actual local file exists and is not empty.
+        assert(
+          fs.existsSync(dbDoc!.storagePath),
+          "Physical file exists on disk"
+        );
+
+        const localFileStats = await fs.promises.stat(dbDoc!.storagePath);
+
+        assert(
+          localFileStats.size > 0,
+          "Local merged PDF has a positive file size"
+        );
+
+        assert(
+          localFileStats.size === Number(dbDoc!.fileSizeBytes),
+          `Local file size matches database (${localFileStats.size} bytes)`
+        );
+
+        console.log("Verified merged PDF in local storage");
+      }
 
       results.push({ name: "1. Merge 2 valid PDFs successfully", passed: true });
       console.log("PASS: 1. Merge 2 valid PDFs successfully");
