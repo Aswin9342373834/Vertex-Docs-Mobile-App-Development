@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -80,27 +81,17 @@ class ChatBubble extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      message.content,
-                      style: TextStyle(
-                        fontSize: 14,
-                        height: 1.35,
-                        color: textColor,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
                   if (message.attachedFiles != null &&
                       message.attachedFiles!.isNotEmpty) ...[
-                    const SizedBox(height: 8),
                     ...message.attachedFiles!.map((file) {
                       final fName = file['title']?.toString() ?? 'Document';
                       final fSize = (file['sizeBytes'] as num?)?.toInt();
                       final isPdf = fName.toLowerCase().endsWith('.pdf');
+                      final ext = fName.contains('.')
+                          ? fName.split('.').last.toUpperCase()
+                          : 'FILE';
                       return Container(
-                        margin: const EdgeInsets.only(bottom: 4),
+                        margin: const EdgeInsets.only(bottom: 8),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
                           vertical: 8,
@@ -153,16 +144,17 @@ class ChatBubble extends StatelessWidget {
                                           : const Color(0xFF14231A),
                                     ),
                                   ),
-                                  if (fSize != null && fSize > 0)
-                                    Text(
-                                      _formatBytes(fSize),
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: isDark
-                                            ? const Color(0xFF9EABA2)
-                                            : const Color(0xFF64748B),
-                                      ),
+                                  Text(
+                                    fSize != null && fSize > 0
+                                        ? '${_formatBytes(fSize)} • $ext'
+                                        : ext,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: isDark
+                                          ? const Color(0xFF9EABA2)
+                                          : const Color(0xFF64748B),
                                     ),
+                                  ),
                                 ],
                               ),
                             ),
@@ -171,6 +163,21 @@ class ChatBubble extends StatelessWidget {
                       );
                     }),
                   ],
+                  if (message.content.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        message.content,
+                        style: TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
+                          fontSize: 14,
+                          height: 1.35,
+                          color: textColor,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 3),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -278,42 +285,15 @@ class ChatBubble extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          Text(
-                            isQuotaNotice
-                                ? 'Usage Quota Reached'
-                                : 'VertexAI',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
-                              color: isQuotaNotice
-                                  ? const Color(0xFFB45309)
-                                  : (isDark ? AiAgentTheme.neonGreen : AiAgentTheme.primaryGreen),
-                            ),
-                          ),
-                          if (message.modelName != null && !isQuotaNotice) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                              decoration: BoxDecoration(
-                                color: isDark ? const Color(0xFF1E2E24) : const Color(0xFFE9F8EE),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(
-                                  color: AiAgentTheme.primaryGreen.withValues(alpha: 0.3),
-                                ),
-                              ),
-                              child: Text(
-                                'VertexAI',
-                                style: TextStyle(
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: isDark ? AiAgentTheme.neonGreen : AiAgentTheme.primaryGreen,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+                      Text(
+                        isQuotaNotice ? 'Usage Quota Reached' : 'VertexAI',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: isQuotaNotice
+                              ? const Color(0xFFB45309)
+                              : AiAgentTheme.primaryActionGreen(context),
+                        ),
                       ),
                       Text(
                         DateFormatter.formatTime(message.createdAt),
@@ -383,14 +363,76 @@ class ChatBubble extends StatelessWidget {
 
                   const SizedBox(height: 6),
                   if (message.content.isNotEmpty)
-                    Text(
-                      message.content,
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        height: 1.45,
-                        color: isQuotaNotice
-                            ? const Color(0xFF78350F)
-                            : (isDark ? Colors.white : AiAgentTheme.black),
+                    MarkdownBody(
+                      data: message.content,
+                      selectable: true,
+                      styleSheet: MarkdownStyleSheet(
+                        p: TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
+                          fontSize: 14.5,
+                          height: 1.45,
+                          color: isQuotaNotice
+                              ? const Color(0xFF78350F)
+                              : (isDark ? Colors.white : AiAgentTheme.black),
+                        ),
+                        h1: TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: isDark ? Colors.white : AiAgentTheme.deepGreen,
+                        ),
+                        h2: TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.white : AiAgentTheme.deepGreen,
+                        ),
+                        h3: TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.white : AiAgentTheme.black,
+                        ),
+                        listBullet: TextStyle(
+                          color: AiAgentTheme.primaryActionGreen(context),
+                          fontWeight: FontWeight.w700,
+                        ),
+                        code: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12.5,
+                          backgroundColor: isDark
+                              ? const Color(0xFF1A2A20)
+                              : const Color(0xFFF1F5F2),
+                          color: isDark ? const Color(0xFF86EFAC) : AiAgentTheme.deepGreen,
+                        ),
+                        codeblockDecoration: BoxDecoration(
+                          color: isDark
+                              ? const Color(0xFF101F16)
+                              : const Color(0xFFF4F7F5),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AiAgentTheme.border(context),
+                          ),
+                        ),
+                        tableBorder: TableBorder.all(
+                          color: AiAgentTheme.border(context),
+                          width: 1,
+                        ),
+                        tableHead: TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                          color: isDark ? Colors.white : AiAgentTheme.deepGreen,
+                        ),
+                        tableBody: TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontSize: 13,
+                          color: isDark ? Colors.white : AiAgentTheme.black,
+                        ),
                       ),
                     ),
 
@@ -618,14 +660,6 @@ class ChatBubble extends StatelessWidget {
                       onCancel: () {
                         context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
                       },
-                      onSwitchTool: (targetToolId) {
-                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
-                        context.read<AiAssistantProvider>().switchPendingTool(
-                              message,
-                              targetToolId,
-                              path,
-                            );
-                      },
                     ),
                   ],
 
@@ -661,14 +695,6 @@ class ChatBubble extends StatelessWidget {
                       onCancel: () {
                         context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
                       },
-                      onSwitchTool: (targetToolId) {
-                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
-                        context.read<AiAssistantProvider>().switchPendingTool(
-                              message,
-                              targetToolId,
-                              path,
-                            );
-                      },
                     ),
                   ],
 
@@ -699,14 +725,6 @@ class ChatBubble extends StatelessWidget {
                       },
                       onCancel: () {
                         context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
-                      },
-                      onSwitchTool: (targetToolId) {
-                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
-                        context.read<AiAssistantProvider>().switchPendingTool(
-                              message,
-                              targetToolId,
-                              path,
-                            );
                       },
                     ),
                   ],
@@ -893,6 +911,90 @@ class ChatBubble extends StatelessWidget {
                       children: message.citations.map((c) {
                         return CitationChip(citation: c);
                       }).toList(),
+                    ),
+                  ],
+
+                  // Document Analysis Quick Actions (Screen 4)
+                  if (onSuggestionTap != null &&
+                      !message.isStreaming &&
+                      message.toolCall == null &&
+                      message.convertedFilePath == null &&
+                      message.content.isNotEmpty &&
+                      (message.citations.isNotEmpty ||
+                          message.content.toLowerCase().contains('summary') ||
+                          message.content.toLowerCase().contains('document analysis'))) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () => onSuggestionTap!(
+                            'Provide a detailed summary of this document.',
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: isDark
+                                ? AiAgentTheme.chipBgDark
+                                : Colors.white,
+                            side: BorderSide(color: AiAgentTheme.border(context)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: Icon(
+                            Icons.article_outlined,
+                            size: 14,
+                            color: AiAgentTheme.primaryActionGreen(context),
+                          ),
+                          label: Text(
+                            'Detailed Summary',
+                            style: AiAgentTheme.cleanText(
+                              context,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => onSuggestionTap!(
+                            'Extract the key points from this document.',
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: isDark
+                                ? AiAgentTheme.chipBgDark
+                                : Colors.white,
+                            side: BorderSide(color: AiAgentTheme.border(context)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: Icon(
+                            Icons.add_rounded,
+                            size: 15,
+                            color: AiAgentTheme.primaryActionGreen(context),
+                          ),
+                          label: Text(
+                            'Key Points',
+                            style: AiAgentTheme.cleanText(
+                              context,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
 

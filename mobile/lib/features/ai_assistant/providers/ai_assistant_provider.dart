@@ -2790,6 +2790,37 @@ class AiAssistantProvider extends ChangeNotifier {
     }
   }
 
+  /// Renames an existing conversation locally and in memory
+  Future<void> renameConversation(String conversationId, String newTitle) async {
+    final trimmed = newTitle.trim();
+    if (trimmed.isEmpty) return;
+    final idx = _conversations.indexWhere((c) => c.id == conversationId);
+    if (idx != -1) {
+      final updated = _conversations[idx].copyWith(
+        title: trimmed,
+        updatedAt: DateTime.now(),
+      );
+      _conversations[idx] = updated;
+      await LocalAiConversationService.saveConversation(updated);
+      if (_currentConversation?.id == conversationId) {
+        _currentConversation = updated;
+      }
+      notifyListeners();
+    }
+  }
+
+  /// Clears all conversations
+  Future<void> clearAllConversations() async {
+    final ids = _conversations.map((c) => c.id).toList();
+    for (final id in ids) {
+      await LocalAiConversationService.deleteConversation(id);
+    }
+    _conversations.clear();
+    _currentConversation = null;
+    _messages = [];
+    notifyListeners();
+  }
+
   /// Explicitly requests indexing/ingestion of a document for AI chat
   Future<bool> ingestDocument(String documentId) async {
     _isLoading = true;

@@ -19,31 +19,31 @@ class VertexToolColors {
       Theme.of(context).brightness == Brightness.dark;
 
   static Color background(BuildContext context) =>
-      isDark(context) ? const Color(0xFF0D0A17) : const Color(0xFFF6F7FB);
+      isDark(context) ? const Color(0xFF020B09) : const Color(0xFFF7FAF8);
 
   static Color cardSurface(BuildContext context) =>
-      isDark(context) ? const Color(0xFF171324) : Colors.white;
+      isDark(context) ? const Color(0xFF0C201A) : Colors.white;
 
   static Color elevatedSurface(BuildContext context) =>
-      isDark(context) ? const Color(0xFF1F1933) : const Color(0xFFF1F0F9);
+      isDark(context) ? const Color(0xFF102A1E) : const Color(0xFFF0F9F3);
 
   static Color border(BuildContext context) =>
-      isDark(context) ? const Color(0xFF2D2644) : const Color(0xFFE2E0F0);
+      isDark(context) ? const Color(0xFF087A43) : const Color(0xFFDFE9E1);
 
   static Color primaryText(BuildContext context) =>
-      isDark(context) ? Colors.white : const Color(0xFF111827);
+      isDark(context) ? Colors.white : const Color(0xFF050B08);
 
   static Color secondaryText(BuildContext context) =>
-      isDark(context) ? const Color(0xFFA8A3C0) : const Color(0xFF6B7280);
+      isDark(context) ? const Color(0xFFAAB8B2) : const Color(0xFF718078);
 
-  static const Color purple = Color(0xFF7C3AED);
-  static const Color purpleBright = Color(0xFF9333EA);
-  static const Color purpleLight = Color(0xFFA78BFA);
+  static const Color purple = Color(0xFF0E8A44);
+  static const Color purpleBright = Color(0xFF00C853);
+  static const Color purpleLight = Color(0xFF4ADE80);
   static const Color pdfRed = Color(0xFFEF4444);
   static const Color successGreen = Color(0xFF10B981);
 
   static const LinearGradient primaryGradient = LinearGradient(
-    colors: [Color(0xFF7C3AED), Color(0xFF9333EA)],
+    colors: [Color(0xFF0A5C36), Color(0xFF0E8A44)],
     begin: Alignment.centerLeft,
     end: Alignment.centerRight,
   );

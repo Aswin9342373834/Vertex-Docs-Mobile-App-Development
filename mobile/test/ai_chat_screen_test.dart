@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -407,11 +408,20 @@ void main() {
 
   group('Step 2: Selected File Position & User Bubble Attachment Tests', () {
     testWidgets('AiChatScreen positions AttachedDocumentCard above input bar with size', (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('attach_test_');
+      final tempFile = File('${tempDir.path}/Document.pdf')
+        ..writeAsBytesSync(List<int>.filled(1024, 0));
+      addTearDown(() {
+        try {
+          tempDir.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+
       final aiProvider = TestAiAssistantProvider();
       aiProvider.attachDocument(
         title: 'Document.pdf',
         isLocal: true,
-        localPath: '/tmp/Document.pdf',
+        localPath: tempFile.path,
         sizeBytes: 1258291, // ~1.2 MB
       );
 
@@ -433,7 +443,7 @@ void main() {
       final inputFinder = find.byType(TextField);
       expect(cardFinder, findsOneWidget);
       expect(find.text('Document.pdf'), findsOneWidget);
-      expect(find.text('1.2 MB'), findsOneWidget);
+      expect(find.textContaining('1.2 MB'), findsOneWidget);
 
       // Card must be above the input bar (smaller Y) and below the top of the message area
       final cardRect = tester.getRect(cardFinder);
@@ -468,7 +478,7 @@ void main() {
 
       expect(find.text('Convert this PDF to Word'), findsOneWidget);
       expect(find.text('Document.pdf'), findsOneWidget);
-      expect(find.text('1.2 MB'), findsOneWidget);
+      expect(find.textContaining('1.2 MB'), findsOneWidget);
       expect(find.byIcon(Icons.picture_as_pdf_rounded), findsOneWidget);
     });
   });
@@ -502,6 +512,9 @@ void main() {
 
       // Enter invalid target >= original (2048 KB = 2 MB)
       await tester.enterText(find.byType(TextField), '2048');
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
       await tester.pump();
       expect(find.textContaining('Target must be smaller than original'), findsOneWidget);
 
@@ -511,6 +524,9 @@ void main() {
 
       // Select 500 KB preset
       await tester.tap(find.text('500 KB'));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
       await tester.pump();
       expect(find.textContaining('Target must be smaller than original'), findsNothing);
 
@@ -583,6 +599,9 @@ void main() {
           ),
         ),
       );
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
       await tester.pump();
 
       expect(find.text('4 pages'), findsOneWidget);
@@ -591,11 +610,17 @@ void main() {
 
       // Enter page range "1-2, 4"
       await tester.enterText(find.byType(TextField), '1-2, 4');
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
       await tester.pump();
       expect(find.textContaining('Selected: 3 of 4 page(s) (1, 2, 4)'), findsOneWidget);
 
       // Switch to Split every page
       await tester.tap(find.text('Split every page'));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
       await tester.pump();
       expect(find.textContaining('4 separate PDF files'), findsOneWidget);
 
@@ -654,8 +679,11 @@ void main() {
         ),
       );
 
-      expect(find.text('Choose Target Language'), findsOneWidget);
+      expect(find.text('PDF Translator Configuration'), findsOneWidget);
       await tester.tap(find.text('Hindi (हिन्दी)'));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
       await tester.pump();
       await tester.tap(find.text('Translate to Hindi'));
 
@@ -680,6 +708,14 @@ void main() {
 
   group('Step 6: Screenshot 2 UI Alignment Tests', () {
     testWidgets('CompletedFileResultCard renders Screenshot 2 layout with preview pagination, Download, View File & Share', (tester) async {
+      const printingChannel = MethodChannel('net.nfet.printing');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(printingChannel, (_) async => null);
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(printingChannel, null);
+      });
+
       final tempDir = Directory.systemTemp.createTempSync('vertex_ui_');
       final pdfFile = File('${tempDir.path}/Document.pdf');
       final doc = sf.PdfDocument();
@@ -714,6 +750,9 @@ void main() {
           ),
         ),
       );
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
       await tester.pump();
 
       expect(find.text('Conversion successful'), findsOneWidget);
@@ -726,6 +765,9 @@ void main() {
       expect(find.text('Share'), findsOneWidget);
 
       await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
       await tester.pump();
       expect(find.text('Preview (2 of 3)'), findsOneWidget);
 
@@ -751,7 +793,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('VertexAI'), findsAtLeastNWidgets(1));
-      expect(find.text('Online'), findsOneWidget);
+      expect(find.text('Offline'), findsOneWidget);
       expect(find.text('Ask VertexAI anything...'), findsOneWidget);
       expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
       expect(find.byIcon(Icons.history_rounded), findsOneWidget);

@@ -10,6 +10,7 @@ import '../../../core/constants/file_type_registry.dart';
 import '../../../core/theme/ai_agent_theme.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../documents/providers/document_provider.dart';
+import '../../notifications/widgets/notifications_sheet.dart';
 import '../../pdf_intelligence/screens/ai_document_history_screen.dart';
 import '../../pdf_tools/screens/pdf_forms_screen.dart';
 import '../../pdf_tools/screens/pdf_reader_screen.dart';
@@ -21,6 +22,12 @@ import '../widgets/attached_document_card.dart';
 import '../widgets/chat_bubble.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../legal/widgets/cloud_ai_consent_dialog.dart';
+import 'ai_image_generation_screen.dart';
+import 'chat_history_screen.dart';
+import 'chatbot_settings_screen.dart';
+import 'image_history_screen.dart';
+import 'image_upload_chooser_screen.dart';
+import 'saved_prompts_screen.dart';
 
 class AiChatScreen extends StatefulWidget {
   final String? initialDocumentId;
@@ -1339,18 +1346,20 @@ class _AiChatScreenState extends State<AiChatScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: isDark ? AiAgentTheme.black : AiAgentTheme.lightBackground,
+      backgroundColor: isDark ? AiAgentTheme.backgroundDark : Colors.white,
       appBar: AppBar(
-        backgroundColor: isDark ? const Color(0xFF0A2E1A) : const Color(0xFF0A7A42),
+        backgroundColor: AiAgentTheme.appBarGreen(context),
         foregroundColor: Colors.white,
-        elevation: 1,
+        elevation: 0,
         centerTitle: false,
         titleSpacing: 0,
+        leadingWidth: 36,
         leading: IconButton(
           icon: const Icon(
             Icons.arrow_back_rounded,
             color: Colors.white,
           ),
+          padding: EdgeInsets.zero,
           onPressed: () => Navigator.of(context).maybePop(),
         ),
         title: InkWell(
@@ -1359,26 +1368,27 @@ class _AiChatScreenState extends State<AiChatScreen>
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
             child: Row(
-              mainAxisSize: MainAxisSize.min,
               children: [
-                // VertexAI Avatar
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.18),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.35),
+                // VertexAI Avatar (hide at <350px to keep 320px AppBar spacious)
+                if (MediaQuery.of(context).size.width >= 350) ...[
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.18),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 16,
+                      color: Colors.white,
                     ),
                   ),
-                  child: const Icon(
-                    Icons.auto_awesome_rounded,
-                    size: 16,
-                    color: Colors.white,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Flexible(
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -1432,7 +1442,9 @@ class _AiChatScreenState extends State<AiChatScreen>
                   ),
                   const SizedBox(width: 2),
                   Text(
-                    '${provider.remainingQuota} / ${provider.dailyMessageLimit} left',
+                    MediaQuery.of(context).size.width < 350
+                        ? '${provider.remainingQuota}/${provider.dailyMessageLimit}'
+                        : '${provider.remainingQuota} / ${provider.dailyMessageLimit} left',
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
@@ -1443,25 +1455,44 @@ class _AiChatScreenState extends State<AiChatScreen>
               ),
             ),
           ),
-          IconButton(
-            icon: const Icon(
-              Icons.history_rounded,
-              color: Colors.white,
-              size: 20,
+          if (MediaQuery.of(context).size.width >= 350)
+            IconButton(
+              icon: const Icon(
+                Icons.notifications_none_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Notifications',
+              onPressed: () => NotificationsSheet.show(context),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            constraints: const BoxConstraints(),
-            tooltip: 'Conversation History',
-            onPressed: () => _showConversationHistory(context),
-          ),
+          if (MediaQuery.of(context).size.width >= 380)
+            IconButton(
+              icon: const Icon(
+                Icons.history_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Conversation History',
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const ChatHistoryScreen()),
+                );
+              },
+            ),
           PopupMenuButton<String>(
             icon: const Icon(
               Icons.more_vert_rounded,
               color: Colors.white,
               size: 20,
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            constraints: const BoxConstraints(),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 32),
             tooltip: 'More options',
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             color: isDark ? AiAgentTheme.darkSurface : Colors.white,
@@ -1469,6 +1500,27 @@ class _AiChatScreenState extends State<AiChatScreen>
               switch (value) {
                 case 'new_chat':
                   provider.startNewConversation();
+                  break;
+                case 'saved_prompts':
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const SavedPromptsScreen(),
+                    ),
+                  );
+                  break;
+                case 'image_history':
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const ImageHistoryScreen(),
+                    ),
+                  );
+                  break;
+                case 'settings':
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const ChatbotSettingsScreen(),
+                    ),
+                  );
                   break;
                 case 'model_select':
                   _showModelSelector(context);
@@ -1494,6 +1546,45 @@ class _AiChatScreenState extends State<AiChatScreen>
                     const SizedBox(width: 10),
                     Text(
                       'New Conversation',
+                      style: TextStyle(fontSize: 13, color: isDark ? Colors.white : AiAgentTheme.black),
+                    ),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'saved_prompts',
+                child: Row(
+                  children: [
+                    Icon(Icons.bookmark_border_rounded, size: 18, color: isDark ? Colors.white : AiAgentTheme.black),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Saved Prompts',
+                      style: TextStyle(fontSize: 13, color: isDark ? Colors.white : AiAgentTheme.black),
+                    ),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'image_history',
+                child: Row(
+                  children: [
+                    Icon(Icons.photo_library_outlined, size: 18, color: isDark ? Colors.white : AiAgentTheme.black),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Image History',
+                      style: TextStyle(fontSize: 13, color: isDark ? Colors.white : AiAgentTheme.black),
+                    ),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'settings',
+                child: Row(
+                  children: [
+                    Icon(Icons.settings_outlined, size: 18, color: isDark ? Colors.white : AiAgentTheme.black),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Settings',
                       style: TextStyle(fontSize: 13, color: isDark ? Colors.white : AiAgentTheme.black),
                     ),
                   ],
@@ -1556,7 +1647,7 @@ class _AiChatScreenState extends State<AiChatScreen>
 
             // Chat Messages / Empty State
             Expanded(
-              child: provider.isLoading
+              child: provider.isLoading && provider.currentConversation != null
                   ? const Center(
                       child: CircularProgressIndicator(
                         color: AiAgentTheme.primaryGreen,
@@ -1784,66 +1875,126 @@ class _AiChatScreenState extends State<AiChatScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           const SizedBox(height: 16),
-          Container(
-            width: 64,
-            height: 64,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [AiAgentTheme.primaryGreen, Color(0xFF00963E)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: AiAgentTheme.primaryGreen.withValues(alpha: 0.35),
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
+          SizedBox(
+            width: 96,
+            height: 82,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned(
+                  left: 10,
+                  top: 10,
+                  child: Icon(
+                    Icons.chat_bubble_outline_rounded,
+                    size: 54,
+                    color: AiAgentTheme.primaryActionGreen(context),
+                  ),
+                ),
+                Positioned(
+                  right: 12,
+                  bottom: 6,
+                  child: Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      color: isDark ? AiAgentTheme.backgroundDark : Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      size: 38,
+                      color: AiAgentTheme.primaryActionGreen(context),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: 6,
+                  top: 4,
+                  child: Icon(
+                    Icons.auto_awesome,
+                    size: 20,
+                    color: AiAgentTheme.primaryActionGreen(context),
+                  ),
                 ),
               ],
             ),
-            child: const Icon(
-              Icons.auto_awesome_rounded,
-              size: 32,
-              color: Colors.white,
-            ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 18),
           Text(
-            'VertexAI',
-            style: TextStyle(
+            'Start a new conversation',
+            textAlign: TextAlign.center,
+            style: AiAgentTheme.cleanText(
+              context,
               fontSize: 19,
               fontWeight: FontWeight.w800,
-              color: isDark ? Colors.white : const Color(0xFF14231A),
-              letterSpacing: -0.4,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Intelligent document assistant',
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: isDark ? AiAgentTheme.neonGreen : AiAgentTheme.primaryGreen,
+              letterSpacing: -0.3,
             ),
           ),
           const SizedBox(height: 6),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
-              'Speak or type naturally. Ask anything about your PDFs, execute conversions, or run multi-step automations.',
+              'Ask a question, upload a document or image, or generate something with AI.',
               textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: isDark ? const Color(0xFF9EABA2) : AppColors.textSecondary,
+              style: AiAgentTheme.cleanText(
+                context,
+                fontSize: 13,
+                color: AiAgentTheme.secondaryText(context),
                 height: 1.4,
               ),
             ),
+          ),
+          const SizedBox(height: 20),
+
+          // Screen 2 – 2x2 Quick Start Action Buttons
+          GridView.count(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: 2,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            childAspectRatio: 2.75,
+            children: [
+              _buildEmptyActionPill(
+                icon: Icons.chat_bubble_outline_rounded,
+                label: 'Ask Anything',
+                onTap: () {
+                  _inputController.text = 'Explain what is a PDF and its main uses?';
+                  _handleSendMessage();
+                },
+              ),
+              _buildEmptyActionPill(
+                icon: Icons.upload_file_outlined,
+                label: 'Upload Document',
+                onTap: () => _showAttachmentPicker(context),
+              ),
+              _buildEmptyActionPill(
+                icon: Icons.image_outlined,
+                label: 'Upload Image',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const ImageUploadChooserScreen(),
+                    ),
+                  );
+                },
+              ),
+              _buildEmptyActionPill(
+                icon: Icons.auto_awesome_outlined,
+                label: 'Generate Image',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const AiImageGenerationScreen(),
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
           const SizedBox(height: 20),
 
@@ -1852,10 +2003,10 @@ class _AiChatScreenState extends State<AiChatScreen>
             alignment: Alignment.centerLeft,
             child: Text(
               'Sample Inquiries',
-              style: TextStyle(
+              style: AiAgentTheme.cleanText(
+                context,
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
-                color: isDark ? Colors.white : const Color(0xFF14231A),
               ),
             ),
           ),
@@ -1875,6 +2026,44 @@ class _AiChatScreenState extends State<AiChatScreen>
           _buildPromptChip(
             'Identify all deadlines, dates, and action items',
             isDark: isDark,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyActionPill({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return OutlinedButton(
+      onPressed: onTap,
+      style: OutlinedButton.styleFrom(
+        backgroundColor: AiAgentTheme.cardSurface(context),
+        side: BorderSide(color: AiAgentTheme.border(context)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 16,
+            color: AiAgentTheme.primaryActionGreen(context),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AiAgentTheme.cleanText(
+                context,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
         ],
       ),
@@ -1938,31 +2127,37 @@ class _AiChatScreenState extends State<AiChatScreen>
       dotColor = const Color(0xFF4ADE80);
       statusText = 'Online';
     } else {
-      dotColor = const Color(0xFFD1FAE5);
-      statusText = 'Online';
+      dotColor = const Color(0xFFFCA5A5);
+      statusText = 'Offline';
     }
 
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 7,
-          height: 7,
-          margin: const EdgeInsets.only(right: 5),
-          decoration: BoxDecoration(
-            color: dotColor,
-            shape: BoxShape.circle,
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            margin: const EdgeInsets.only(right: 5),
+            decoration: BoxDecoration(
+              color: dotColor,
+              shape: BoxShape.circle,
+            ),
           ),
-        ),
-        Text(
-          statusText,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: Colors.white.withValues(alpha: 0.92),
+          Text(
+            statusText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: Colors.white.withValues(alpha: 0.92),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -2155,16 +2350,19 @@ class _AiChatScreenState extends State<AiChatScreen>
           Row(
             children: [
               IconButton(
-                icon: const Icon(
+                icon: Icon(
                   Icons.attach_file_rounded,
-                  color: AiAgentTheme.primaryGreen,
+                  color: AiAgentTheme.primaryActionGreen(context),
                 ),
+                padding: const EdgeInsets.all(4),
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                visualDensity: VisualDensity.compact,
                 tooltip: 'Attach Document',
                 onPressed: () => _showAttachmentPicker(context),
               ),
               Expanded(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  padding: const EdgeInsets.only(left: 14, right: 4),
                   decoration: BoxDecoration(
                     color: isLimitBlocked
                         ? (isDark ? const Color(0xFF1E2822) : const Color(0xFFF3F4F6))
@@ -2176,71 +2374,66 @@ class _AiChatScreenState extends State<AiChatScreen>
                           : (isDark ? AiAgentTheme.deepGreen : const Color(0xFFDFE9E1)),
                     ),
                   ),
-                  child: TextField(
-                    controller: _inputController,
-                    enabled: !isLimitBlocked,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _handleSendMessage(),
-                    maxLines: 4,
-                    minLines: 1,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: isDark ? Colors.white : AiAgentTheme.black,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: isLimitBlocked
-                          ? 'Daily limit reached. Upgrade to Pro.'
-                          : (_isRecording
-                                ? 'Listening... speak now'
-                                : 'Ask VertexAI anything...'),
-                      hintStyle: TextStyle(
-                        fontSize: 13,
-                        color: isDark ? const Color(0xFF718078) : AppColors.textMuted,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _inputController,
+                          enabled: !isLimitBlocked,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _handleSendMessage(),
+                          maxLines: 4,
+                          minLines: 1,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: isDark ? Colors.white : AiAgentTheme.black,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: isLimitBlocked
+                                ? 'Daily limit reached. Upgrade to Pro.'
+                                : (_isRecording
+                                      ? 'Listening... speak now'
+                                      : 'Ask VertexAI anything...'),
+                            hintStyle: TextStyle(
+                              fontSize: 13,
+                              color: isDark
+                                  ? const Color(0xFF718078)
+                                  : AppColors.textMuted,
+                            ),
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 10),
+                          ),
+                        ),
                       ),
-                      border: InputBorder.none,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                    ),
+                      IconButton(
+                        icon: Icon(
+                          _isRecording
+                              ? Icons.stop_rounded
+                              : Icons.mic_rounded,
+                          color: _isRecording
+                              ? const Color(0xFFEF4444)
+                              : (isLimitBlocked
+                                    ? AppColors.textMuted
+                                    : AiAgentTheme.primaryActionGreen(context)),
+                          size: 20,
+                        ),
+                        padding: const EdgeInsets.all(6),
+                        constraints:
+                            const BoxConstraints(minWidth: 32, minHeight: 32),
+                        visualDensity: VisualDensity.compact,
+                        tooltip:
+                            _isRecording ? 'Stop Recording' : 'Voice Input',
+                        onPressed: isLimitBlocked
+                            ? null
+                            : (_isRecording ? _stopRecording : _startRecording),
+                      ),
+                    ],
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
-
-              // Microphone Button
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: _isRecording
-                      ? const Color(0xFFFEE2E2)
-                      : (isLimitBlocked
-                            ? (isDark ? const Color(0xFF1E2822) : const Color(0xFFF3F4F6))
-                            : (isDark ? const Color(0xFF09120D) : const Color(0xFFE9F8EE))),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: _isRecording
-                        ? const Color(0xFFEF4444)
-                        : (isDark ? AiAgentTheme.deepGreen : const Color(0xFFDFE9E1)),
-                  ),
-                ),
-                child: IconButton(
-                  icon: Icon(
-                    _isRecording ? Icons.stop_rounded : Icons.mic_rounded,
-                    color: _isRecording
-                        ? const Color(0xFFEF4444)
-                        : (isLimitBlocked
-                              ? AppColors.textMuted
-                              : AiAgentTheme.primaryGreen),
-                    size: 20,
-                  ),
-                  tooltip: _isRecording ? 'Stop Recording' : 'Voice Input',
-                  onPressed: isLimitBlocked
-                      ? null
-                      : (_isRecording ? _stopRecording : _startRecording),
-                ),
-              ),
-
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
 
               // Send Message Button
               Container(
@@ -2250,7 +2443,7 @@ class _AiChatScreenState extends State<AiChatScreen>
                   gradient: isLimitBlocked
                       ? null
                       : const LinearGradient(
-                          colors: [AiAgentTheme.primaryGreen, Color(0xFF00963E)],
+                          colors: [AiAgentTheme.actionGreen, Color(0xFF0A6B2F)],
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                         ),
@@ -2260,7 +2453,7 @@ class _AiChatScreenState extends State<AiChatScreen>
                       ? null
                       : [
                           BoxShadow(
-                            color: AiAgentTheme.primaryGreen.withValues(alpha: 0.35),
+                            color: AiAgentTheme.actionGreen.withValues(alpha: 0.3),
                             blurRadius: 6,
                             offset: const Offset(0, 2),
                           ),

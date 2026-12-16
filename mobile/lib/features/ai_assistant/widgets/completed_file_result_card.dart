@@ -53,21 +53,18 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
     final path = widget.message.convertedFilePath;
     if (path == null || path.isEmpty) return;
     final file = File(path);
-    if (!await file.exists()) return;
+    if (!file.existsSync()) return;
 
     if (path.toLowerCase().endsWith('.pdf')) {
       try {
-        final size = await file.length();
+        final size = file.lengthSync();
         // Skip heavy inline rasterization on very large PDFs to prevent Android OOM crashes
         if (size <= 0 || size > 20 * 1024 * 1024) return;
-        final bytes = await file.readAsBytes();
+        final bytes = file.readAsBytesSync();
         final doc = sf.PdfDocument(inputBytes: bytes);
         final count = doc.pages.count;
         doc.dispose();
-        if (!mounted) return;
-        setState(() {
-          _totalPages = count > 0 ? count : 1;
-        });
+        _totalPages = count > 0 ? count : 1;
         await _renderPage(bytes, 1);
       } catch (_) {}
     }
