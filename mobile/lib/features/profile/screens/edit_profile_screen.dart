@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/localization/app_localizations.dart';
 import '../../../core/localization/locale_provider.dart';
-import '../../../core/theme/theme_provider.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../services/profile_api_service.dart';
 
@@ -30,7 +29,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   String? _selectedAvatarUrl;
 
   // Preferences
-  String _selectedTheme = 'system';
   String _selectedLanguage = 'en';
   bool _pushNotifications = true;
   bool _emailNotifications = false;
@@ -45,7 +43,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       _nameController.text = authUser.fullName ?? '';
       _emailController.text = authUser.email;
     }
-    _selectedTheme = context.read<ThemeProvider>().themeModeName;
     _selectedLanguage = context.read<LocaleProvider>().languageCode;
     if (widget.autoFetch) {
       _fetchProfile();
@@ -71,19 +68,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           }
           _selectedAvatarUrl = profile.avatarUrl;
           final prefs = profile.preferences;
-          final serverTheme = prefs['theme']?.toString().toLowerCase();
-          final currentLocalTheme = context.read<ThemeProvider>().themeModeName;
-          if (serverTheme != null && ['light', 'dark', 'system'].contains(serverTheme)) {
-            if (currentLocalTheme == 'system' && serverTheme != 'system') {
-              _selectedTheme = serverTheme;
-              context.read<ThemeProvider>().setThemeModeByName(serverTheme);
-            } else {
-              _selectedTheme = currentLocalTheme;
-            }
-          } else {
-            _selectedTheme = currentLocalTheme;
-          }
-
           final serverLang = prefs['language']?.toString().toLowerCase();
           final currentLocalLang = context.read<LocaleProvider>().languageCode;
           if (serverLang != null && ['en', 'ta', 'hi'].contains(serverLang)) {
@@ -134,7 +118,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
     try {
       final preferences = {
-        'theme': _selectedTheme,
+        'theme': 'light',
         'language': _selectedLanguage,
         'notifications': {
           'push': _pushNotifications,
@@ -149,8 +133,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         preferences: preferences,
       );
 
-      if (!mounted) return;
-      await context.read<ThemeProvider>().setThemeModeByName(_selectedTheme);
       if (!mounted) return;
       await context.read<LocaleProvider>().setLanguageCode(_selectedLanguage);
       if (!mounted) return;
@@ -431,61 +413,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(
-                          Icons.brightness_medium_rounded,
-                          color: AppColors.primaryColor(context),
-                        ),
-                        title: Text(
-                          context.l10n.themeMode,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textColor(context),
-                          ),
-                        ),
-                        trailing: DropdownButton<String>(
-                          value: _selectedTheme,
-                          underline: const SizedBox(),
-                          dropdownColor: AppColors.surfaceCardColor(context),
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textColor(context),
-                          ),
-                          items: [
-                            DropdownMenuItem(
-                              value: 'system',
-                              child: Text(
-                                context.l10n.themeSystem,
-                                style: TextStyle(color: AppColors.textColor(context)),
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: 'light',
-                              child: Text(
-                                context.l10n.themeLight,
-                                style: TextStyle(color: AppColors.textColor(context)),
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: 'dark',
-                              child: Text(
-                                context.l10n.themeDark,
-                                style: TextStyle(color: AppColors.textColor(context)),
-                              ),
-                            ),
-                          ],
-                          onChanged: (val) {
-                            if (val != null) {
-                              setState(() => _selectedTheme = val);
-                              context.read<ThemeProvider>().setThemeModeByName(val);
-                            }
-                          },
-                        ),
-                      ),
-                      Divider(color: AppColors.borderColor(context)),
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(

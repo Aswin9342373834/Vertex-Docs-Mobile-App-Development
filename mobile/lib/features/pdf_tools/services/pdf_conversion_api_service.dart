@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../../../core/network/api_client.dart';
+import '../../../core/services/tool_activity_tracker.dart';
 import '../../documents/models/document_model.dart';
 import '../../editor/services/docx_import_service.dart';
 import 'local_pdf_service.dart';
@@ -65,7 +66,12 @@ class PdfConversionApiService {
     String? outputTitle,
     ConversionMode mode = ConversionMode.editableContent,
     void Function(String stage, double progress)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'pdf-to-word',
+      toolName: 'PDF to Word',
+      metadata: {'mode': mode.apiValue},
+      action: () async {
     final title = outputTitle ?? file.path.split(RegExp(r'[\\/]')).last.replaceAll('.pdf', '');
 
     // 1. Try Backend Conversion if online
@@ -146,6 +152,8 @@ class PdfConversionApiService {
     );
     onProgress?.call('Completed', 1.0);
     return res;
+      },
+    );
   }
 
   /// Converts PDF to Excel XLSX via synchronous endpoint or async background queue
@@ -154,7 +162,12 @@ class PdfConversionApiService {
     String? outputTitle,
     ConversionMode mode = ConversionMode.editableContent,
     void Function(String stage, double progress)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'pdf-to-excel',
+      toolName: 'PDF to Excel',
+      metadata: {'mode': mode.apiValue},
+      action: () async {
     final title = outputTitle ?? file.path.split(RegExp(r'[\\/]')).last.replaceAll('.pdf', '');
 
     // 1. Try Backend Conversion
@@ -231,6 +244,8 @@ class PdfConversionApiService {
     );
     onProgress?.call('Completed', 1.0);
     return res;
+      },
+    );
   }
 
   /// Converts PDF to PowerPoint PPTX via synchronous endpoint or async background queue
@@ -239,7 +254,12 @@ class PdfConversionApiService {
     String? outputTitle,
     ConversionMode mode = ConversionMode.layoutPreserving,
     void Function(String stage, double progress)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'pdf-to-ppt',
+      toolName: 'PDF to PPT',
+      metadata: {'mode': mode.apiValue},
+      action: () async {
     final title = outputTitle ?? file.path.split(RegExp(r'[\\/]')).last.replaceAll('.pdf', '');
 
     // 1. Try Backend Conversion
@@ -316,6 +336,8 @@ class PdfConversionApiService {
     );
     onProgress?.call('Completed', 1.0);
     return res;
+      },
+    );
   }
 
   /// Queued Background Job Runner with status polling and live stage progress
@@ -418,7 +440,11 @@ class PdfConversionApiService {
   static Future<LocalPdfResult> convertWordToPdf({
     required File file,
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'word-to-pdf',
+      toolName: 'Word to PDF',
+      action: () async {
     final title = outputTitle ??
         file.path
             .split(RegExp(r'[\\/]'))
@@ -481,6 +507,8 @@ class PdfConversionApiService {
       file: file,
       outputTitle: title,
     );
+      },
+    );
   }
 
   /// Converts Excel (.xlsx, .xls) spreadsheets into structured PDF tables.
@@ -488,7 +516,12 @@ class PdfConversionApiService {
     required File file,
     String? outputTitle,
     String orientation = 'landscape',
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'excel-to-pdf',
+      toolName: 'Excel to PDF',
+      metadata: {'orientation': orientation},
+      action: () async {
     final title = outputTitle ??
         file.path
             .split(RegExp(r'[\\/]'))
@@ -544,13 +577,19 @@ class PdfConversionApiService {
       outputTitle: title,
       orientation: orientation,
     );
+      },
+    );
   }
 
   /// Converts PowerPoint (.pptx, .ppt) presentation slides into 16:9 PDF pages.
   static Future<LocalPdfResult> convertPowerpointToPdf({
     required File file,
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'ppt-to-pdf',
+      toolName: 'PPT to PDF',
+      action: () async {
     final title = outputTitle ??
         file.path
             .split(RegExp(r'[\\/]'))
@@ -604,6 +643,8 @@ class PdfConversionApiService {
       file: file,
       outputTitle: title,
     );
+      },
+    );
   }
 
   /// Performs OCR on scanned PDF pages to generate searchable PDF with text overlay.
@@ -611,7 +652,12 @@ class PdfConversionApiService {
     required File file,
     String language = 'eng',
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'ocr-pdf',
+      toolName: 'OCR PDF',
+      metadata: {'language': language},
+      action: () async {
     final title = outputTitle ??
         '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_searchable';
 
@@ -665,6 +711,8 @@ class PdfConversionApiService {
       file,
       language: language,
       outputTitle: title,
+    );
+      },
     );
   }
 }

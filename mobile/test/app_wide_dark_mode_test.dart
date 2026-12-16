@@ -56,8 +56,7 @@ Widget _wrapWithApp({
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           theme: AppTheme.lightTheme,
-          darkTheme: AppTheme.darkTheme,
-          themeMode: themeProvider.themeMode,
+          themeMode: ThemeMode.light,
           themeAnimationDuration: Duration.zero,
           locale: localeProvider.locale,
           supportedLocales: AppLocalizations.supportedLocales,
@@ -100,39 +99,27 @@ void main() {
         );
   });
 
-  group('App-Wide Dark Mode Theme & Persistence', () {
-    test('AppTheme.darkTheme matches exact dark-green color specification', () {
-      final dark = AppTheme.darkTheme;
-      expect(dark.brightness, equals(Brightness.dark));
-      expect(dark.scaffoldBackgroundColor, equals(const Color(0xFF020B09)));
-      expect(dark.colorScheme.surface, equals(const Color(0xFF071713)));
-      expect(dark.cardColor, equals(const Color(0xFF0C201A)));
-      expect(
-        dark.colorScheme.surfaceContainerHighest,
-        equals(const Color(0xFF10241E)),
-      );
-      expect(dark.colorScheme.primary, equals(const Color(0xFF00E676)));
-      expect(dark.colorScheme.secondary, equals(const Color(0xFF00C853)));
-      expect(dark.colorScheme.onSurface, equals(const Color(0xFFFFFFFF)));
-      expect(
-        dark.colorScheme.onSurfaceVariant,
-        equals(const Color(0xFFAAB8B2)),
-      );
-      expect(dark.colorScheme.outline, equals(const Color(0xFF087A43)));
-      expect(dark.colorScheme.error, equals(const Color(0xFFFF5252)));
+  group('Permanent Light Mode Theme & Persistence', () {
+    test('AppTheme.lightTheme uses Light Brightness and crisp surface colors', () {
+      final light = AppTheme.lightTheme;
+      expect(light.brightness, equals(Brightness.light));
+      expect(light.scaffoldBackgroundColor, equals(AppColors.background));
+      expect(light.colorScheme.surface, equals(AppColors.surface));
+      expect(light.colorScheme.primary, equals(AppColors.primary));
     });
 
-    test('ThemeProvider switches between light and dark and persists to PreferenceStorage', () async {
-      final provider = ThemeProvider(initialMode: ThemeMode.light);
+    test('ThemeProvider ignores dark mode requests and stays locked to Light Mode', () async {
+      final provider = ThemeProvider(initialMode: ThemeMode.dark);
       expect(provider.themeMode, equals(ThemeMode.light));
+      expect(provider.themeModeName, equals('light'));
 
       await provider.setThemeMode(ThemeMode.dark);
-      expect(provider.themeMode, equals(ThemeMode.dark));
-      expect(provider.themeModeName, equals('dark'));
+      expect(provider.themeMode, equals(ThemeMode.light));
+      expect(provider.themeModeName, equals('light'));
 
       final reloaded = ThemeProvider();
       await Future.delayed(const Duration(milliseconds: 50));
-      expect(reloaded.themeMode, equals(ThemeMode.dark));
+      expect(reloaded.themeMode, equals(ThemeMode.light));
     });
   });
 

@@ -8,30 +8,57 @@ declare global {
   var __prisma: PrismaClient | undefined;
 }
 
+const DEFAULT_CONNECTION_LIMIT = 3;
+const DEFAULT_POOL_TIMEOUT_SECONDS = 20;
+
 /**
- * Ensures Neon pooled (-pooler) connection strings include pgbouncer=true
- * so Prisma disables prepared statements and avoids 42P05 errors without
- * altering the configured environment variable.
+ * Ensures runtime PostgreSQL URLs enforce a bounded connection pool,
+ * enable `pgbouncer=true` for Neon (-pooler.) and Supabase/PgBouncer (:6543)
+ * transaction poolers, and set safe connect/pool timeouts.
  */
-function normalizeDatabaseUrl(rawUrl?: string): string | undefined {
-  if (!rawUrl || !rawUrl.trim()) return undefined;
-  let url = rawUrl;
-  if (url.includes("-pooler.") && !/[?&]pgbouncer=/i.test(url)) {
-    const sep = url.includes("?") ? "&" : "?";
-    url = `${url}${sep}pgbouncer=true`;
+export function buildPooledDatasourceUrl(rawUrl?: string): string | undefined {
+  if (!rawUrl || !rawUrl.trim()) {
+    return undefined;
   }
-  if (!/[?&]connect_timeout=/i.test(url)) {
-    const sep = url.includes("?") ? "&" : "?";
-    url = `${url}${sep}connect_timeout=15`;
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.protocol.startsWith("postgres")) {
+      return rawUrl;
+    }
+
+    if (!parsed.searchParams.has("connection_limit")) {
+      const requested = Number.parseInt(
+        process.env.PRISMA_CONNECTION_LIMIT || String(DEFAULT_CONNECTION_LIMIT),
+        10
+      );
+      const safeLimit = Number.isFinite(requested)
+        ? Math.min(Math.max(requested, 1), 5)
+        : DEFAULT_CONNECTION_LIMIT;
+      parsed.searchParams.set("connection_limit", String(safeLimit));
+    }
+    if (!parsed.searchParams.has("pool_timeout")) {
+      parsed.searchParams.set("pool_timeout", String(DEFAULT_POOL_TIMEOUT_SECONDS));
+    }
+    if (!parsed.searchParams.has("connect_timeout")) {
+      parsed.searchParams.set("connect_timeout", "15");
+    }
+    if (
+      (parsed.port === "6543" || parsed.hostname.includes("-pooler.")) &&
+      !parsed.searchParams.has("pgbouncer")
+    ) {
+      parsed.searchParams.set("pgbouncer", "true");
+    }
+
+    return parsed.toString();
+  } catch {
+    return rawUrl;
   }
-  if (!/[?&]pool_timeout=/i.test(url)) {
-    const sep = url.includes("?") ? "&" : "?";
-    url = `${url}${sep}pool_timeout=20`;
-  }
-  return url;
 }
 
-const normalizedDbUrl = normalizeDatabaseUrl(process.env.DATABASE_URL);
+export const buildBoundedDatasourceUrl = buildPooledDatasourceUrl;
+
+const normalizedDbUrl = buildPooledDatasourceUrl(process.env.DATABASE_URL);
 
 function createPrismaClient(dbUrl?: string): PrismaClient {
   return new PrismaClient({
@@ -518,4 +545,5 @@ export async function disconnectPrisma(): Promise<void> {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 }
+
 

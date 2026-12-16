@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   Bot,
@@ -20,6 +20,7 @@ import {
   YAxis,
 } from "recharts";
 import { apiRequest, getApiBase } from "../api/client";
+import { useAuth } from "../context/AuthContext";
 import {
   EmptyState,
   ErrorBanner,
@@ -31,11 +32,16 @@ import {
 } from "../components/UiPrimitives";
 
 export const OverviewPage: React.FC = () => {
+  const { hasPermission } = useAuth();
+  const canViewUsers = hasPermission("USERS_VIEW");
   const [days, setDays] = useState<number>(30);
   const [data, setData] = useState<any>(null);
+  const [presence, setPresence] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [liveConnected, setLiveConnected] = useState(false);
+  const daysRef = useRef<number>(days);
+  daysRef.current = days;
 
   const load = async (selectedDays = days) => {
     setLoading(true);
@@ -43,6 +49,14 @@ export const OverviewPage: React.FC = () => {
     try {
       const res = await apiRequest(`/admin/dashboard?days=${selectedDays}`);
       setData(res.data);
+      if (canViewUsers) {
+        try {
+          const presenceRes = await apiRequest("/admin/presence");
+          setPresence(presenceRes.data);
+        } catch {
+          // Presence is optional on fallback
+        }
+      }
     } catch (err: any) {
       setError(err?.message || "Failed to load dashboard overview");
     } finally {
@@ -56,11 +70,19 @@ export const OverviewPage: React.FC = () => {
 
   // Real-time SSE updates using single-use short-lived ticket (no JWT in URL)
   useEffect(() => {
-    if (days !== 30 || typeof EventSource === "undefined") return;
+    if (typeof EventSource === "undefined") return;
 
     let disposed = false;
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        void connect();
+      }, 5000);
+    };
 
     const connect = async () => {
       if (disposed) return;
@@ -76,8 +98,19 @@ export const OverviewPage: React.FC = () => {
           try {
             const parsed = JSON.parse(ev.data);
             if (parsed?.overview) {
-              setData(parsed.overview);
               setLiveConnected(true);
+              if (daysRef.current === 30) {
+                setData(parsed.overview);
+              } else {
+                void apiRequest(`/admin/dashboard?days=${daysRef.current}`)
+                  .then((r) => {
+                    if (!disposed && r?.data) setData(r.data);
+                  })
+                  .catch(() => {});
+              }
+            }
+            if (parsed?.presence) {
+              setPresence(parsed.presence);
             }
           } catch {
             // Ignore malformed tick
@@ -87,14 +120,11 @@ export const OverviewPage: React.FC = () => {
           setLiveConnected(false);
           es?.close();
           es = null;
-          if (!disposed) {
-            reconnectTimer = setTimeout(() => {
-              void connect();
-            }, 5000);
-          }
+          scheduleReconnect();
         };
       } catch {
         setLiveConnected(false);
+        scheduleReconnect();
       }
     };
 
@@ -106,7 +136,7 @@ export const OverviewPage: React.FC = () => {
       es?.close();
       setLiveConnected(false);
     };
-  }, [days]);
+  }, []);
 
   if (loading && !data) return <LoadingSkeleton rows={6} />;
   if (error && !data) return <ErrorBanner message={error} onRetry={() => void load()} />;
@@ -260,6 +290,87 @@ export const OverviewPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {canViewUsers && presence && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div
+            className="rounded-xl p-4 border space-y-3"
+            style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-color)" }}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Live Presence & Active Sessions</h3>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <StatusBadge status={`ONLINE: ${presence.onlineCount ?? 0}`} />
+                <StatusBadge status={`OFFLINE: ${presence.offlineCount ?? 0}`} />
+                <StatusBadge status={`SESSIONS: ${presence.activeSessionsCount ?? 0}`} />
+              </div>
+            </div>
+            {(presence.onlineUsers || []).length === 0 ? (
+              <EmptyState title="No users currently online" subtitle={`Active window: ${presence.onlineWindowSeconds ?? 90}s`} />
+            ) : (
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {(presence.onlineUsers || []).slice(0, 10).map((u: any) => (
+                  <div
+                    key={u.id}
+                    className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs"
+                    style={{ borderColor: "var(--border-color)" }}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                      <div className="truncate">
+                        <span className="font-semibold">{u.fullName || u.email}</span>
+                        <span className="ml-1.5" style={{ color: "var(--text-secondary)" }}>
+                          ({u.email})
+                        </span>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono" style={{ color: "var(--text-secondary)" }}>
+                      {u.role} • {u.activeSessionCount ?? 0} sess
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div
+            className="rounded-xl p-4 border space-y-3"
+            style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-color)" }}
+          >
+            <h3 className="text-sm font-semibold">Recent Login / Logout Events</h3>
+            {(presence.recentAuthEvents || []).length === 0 ? (
+              <EmptyState title="No recent auth events" />
+            ) : (
+              <div className="overflow-x-auto max-h-60 overflow-y-auto">
+                <table className="w-full text-xs text-left">
+                  <thead>
+                    <tr className="border-b uppercase" style={{ borderColor: "var(--border-color)", color: "var(--text-secondary)" }}>
+                      <th className="py-1.5 pr-3">Event</th>
+                      <th className="py-1.5 pr-3">Email</th>
+                      <th className="py-1.5 pr-3">Role</th>
+                      <th className="py-1.5">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(presence.recentAuthEvents || []).slice(0, 10).map((ev: any) => (
+                      <tr key={ev.id} className="border-b" style={{ borderColor: "var(--border-color)" }}>
+                        <td className="py-1.5 pr-3">
+                          <StatusBadge status={ev.eventType || "LOGIN"} />
+                        </td>
+                        <td className="py-1.5 pr-3">{ev.email}</td>
+                        <td className="py-1.5 pr-3 font-mono">{ev.role || "-"}</td>
+                        <td className="py-1.5" style={{ color: "var(--text-secondary)" }}>
+                          {ev.createdAt ? new Date(ev.createdAt).toLocaleString() : "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <div
         className="rounded-xl p-4 border"

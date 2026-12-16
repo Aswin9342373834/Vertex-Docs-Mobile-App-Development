@@ -19,13 +19,16 @@ import { assistantRouter } from "./modules/assistant/assistant.routes";
 import { ocrRouter } from "./routes/ocr.routes";
 import { ollamaRouter } from "./routes/ollama.routes";
 import { adminRouter } from "./routes/admin.routes";
+import { activityRouter } from "./routes/activity.routes";
 import { notificationsRouter } from "./routes/notifications.routes";
+import { officeRouter, wopiRouter } from "./routes/wopi.routes";
 import { env } from "./config/environment";
 import { AppError } from "./errors/app-error";
 import { UsageLimitError } from "./errors/usage-limit-error";
 import { ZodError } from "zod";
 import { globalApiLimiter, conversionRateLimiter } from "./middlewares/rate-limiter";
 import { requestTimeout } from "./middlewares/timeout.middleware";
+import { adminEventsBus } from "./services/admin-events.service";
 
 export const app: Application = express();
 
@@ -57,9 +60,34 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.on("finish", () => {
     const duration = Date.now() - start;
     if (req.path !== "/api/health" && process.env.NODE_ENV !== "test") {
-      console.log(
-        `[${new Date().toISOString()}] ${req.method} ${req.originalUrl || req.path} -> ${res.statusCode} (${duration}ms)`
+      const safeUrl = (req.originalUrl || req.path).replace(
+        /([?&](?:access_token|token)=)[^&\s]+/gi,
+        "$1[REDACTED]"
       );
+      console.log(
+        `[${new Date().toISOString()}] ${req.method} ${safeUrl} -> ${res.statusCode} (${duration}ms)`
+      );
+    }
+    if (
+      ["POST", "PUT", "PATCH", "DELETE"].includes(req.method) &&
+      res.statusCode >= 200 &&
+      res.statusCode < 400
+    ) {
+      const p = req.originalUrl || req.path || "";
+      if (p.startsWith("/api/documents") || p.startsWith("/api/pdf")) {
+        adminEventsBus.emitDomainEvent("DOCUMENT_CHANGED");
+      } else if (p.startsWith("/api/ai") || p.startsWith("/api/assistant")) {
+        adminEventsBus.emitDomainEvent("AI_USAGE_CHANGED");
+      } else if (p.startsWith("/api/payments")) {
+        adminEventsBus.emitDomainEvent("PAYMENT_CHANGED");
+      } else if (p.startsWith("/api/subscription")) {
+        adminEventsBus.emitDomainEvent("SUBSCRIPTION_CHANGED");
+      } else if (
+        p.startsWith("/api/support") ||
+        p.startsWith("/api/notifications/support-tickets")
+      ) {
+        adminEventsBus.emitDomainEvent("SUPPORT_TICKET_CHANGED");
+      }
     }
   });
   next();
@@ -103,7 +131,10 @@ app.use("/api/assistant", assistantRouter);
 app.use("/api/ocr", ocrRouter);
 app.use("/api/ollama", ollamaRouter);
 app.use("/api/admin", adminRouter);
+app.use("/api/activity", activityRouter);
 app.use("/api/notifications", notificationsRouter);
+app.use("/api/office", officeRouter);
+app.use("/wopi", wopiRouter);
 
 // 404 handler
 app.use((_req: Request, res: Response) => {
@@ -175,8 +206,31 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   }
 
   console.error("Unhandled Error:", err);
+  const rawMsg = err?.message || "";
+  if (
+    rawMsg.includes("EMAXCONNSESSION") ||
+    rawMsg.includes("max clients reached") ||
+    rawMsg.includes("P2024") ||
+    rawMsg.includes("P1001")
+  ) {
+    res.status(503).json({
+      error: "DatabaseBusy",
+      message: "Database connection pool is busy. Please retry in a moment.",
+    });
+    return;
+  }
+  if (rawMsg.includes("P2021") || rawMsg.includes("does not exist in the current database")) {
+    res.status(503).json({
+      error: "MigrationRequired",
+      message: "Required database table is not yet migrated in production.",
+    });
+    return;
+  }
   res.status(500).json({
     error: "InternalServerError",
-    message: process.env.NODE_ENV === "development" ? err.message : "An unexpected error occurred",
+    message:
+      process.env.NODE_ENV === "development" && !rawMsg.includes("Invalid `prisma")
+        ? rawMsg
+        : "An unexpected server error occurred. Please try again.",
   });
 });

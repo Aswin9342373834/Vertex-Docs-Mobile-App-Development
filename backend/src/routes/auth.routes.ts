@@ -7,13 +7,16 @@ import {
   loginAccountLimiter,
   registerLimiter,
   passwordResetRequestLimiter,
+  passwordResetVerifyLimiter,
   passwordResetSubmitLimiter,
 } from "../middlewares/rate-limiter";
 import {
   registerSchema,
   loginSchema,
+  googleAuthSchema,
   refreshTokenSchema,
   forgotPasswordSchema,
+  verifyResetOtpSchema,
   resetPasswordSchema,
   changePasswordSchema,
   updateCloudAiConsentSchema,
@@ -37,10 +40,18 @@ authRouter.post(
   AuthController.login
 );
 
+authRouter.post(
+  "/google",
+  loginIpLimiter,
+  validateBody(googleAuthSchema),
+  AuthController.googleAuth
+);
+
 // 2. High-frequency non-credential & session endpoints (exempt from login-attempt quotas)
 authRouter.post("/refresh", validateBody(refreshTokenSchema), AuthController.refresh);
 authRouter.post("/logout", validateBody(refreshTokenSchema), AuthController.logout);
 authRouter.get("/me", authenticateToken, AuthController.me);
+authRouter.post("/heartbeat", authenticateToken, AuthController.heartbeat);
 
 // 3. Password recovery endpoints with targeted rate limiting
 authRouter.post(
@@ -48,6 +59,13 @@ authRouter.post(
   passwordResetRequestLimiter,
   validateBody(forgotPasswordSchema),
   AuthController.forgotPassword
+);
+
+authRouter.post(
+  "/verify-reset-otp",
+  passwordResetVerifyLimiter,
+  validateBody(verifyResetOtpSchema),
+  AuthController.verifyResetOtp
 );
 
 authRouter.post(

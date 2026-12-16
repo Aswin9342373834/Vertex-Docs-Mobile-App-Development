@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
+import '../../../core/services/tool_activity_tracker.dart';
 import '../models/ocr_models.dart';
 import 'intelligent_ocr_engine.dart';
 import 'language_detection_service.dart';
@@ -66,12 +67,17 @@ class OcrService {
     required OcrAdvancedOptions options,
     Function(OcrStage stage, double progress, int currentPage, int totalPages)? onProgress,
   }) {
-    return IntelligentOcrEngine.processOcr(
-      pdfFile: pdfFile,
-      mode: mode,
-      languages: languages,
-      options: options,
-      onProgress: onProgress,
+    return ToolActivityTracker.trackOperation(
+      toolId: 'ocr-pdf',
+      toolName: 'OCR PDF',
+      metadata: {'mode': mode.name, 'languages': languages.map((l) => l.name).toList()},
+      action: () => IntelligentOcrEngine.processOcr(
+        pdfFile: pdfFile,
+        mode: mode,
+        languages: languages,
+        options: options,
+        onProgress: onProgress,
+      ),
     );
   }
 

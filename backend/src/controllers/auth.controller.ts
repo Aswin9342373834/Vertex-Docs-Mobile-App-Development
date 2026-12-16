@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { AuthService } from "../services/auth.service";
+import { PresenceService } from "../services/presence.service";
 import { resetAccountLoginAttempts } from "../middlewares/rate-limiter";
 
 export class AuthController {
@@ -23,6 +24,23 @@ export class AuthController {
       if (req.body?.email && typeof req.body.email === "string") {
         resetAccountLoginAttempts(req.body.email);
       }
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  public static async googleAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const deviceInfo =
+        typeof req.body?.deviceInfo === "string" && req.body.deviceInfo.trim().length > 0
+          ? req.body.deviceInfo.trim()
+          : req.get("user-agent");
+      const result = await AuthService.googleAuth({
+        ...req.body,
+        deviceInfo,
+        ipAddress: req.ip,
+      });
       res.status(200).json(result);
     } catch (err) {
       next(err);
@@ -58,9 +76,28 @@ export class AuthController {
     }
   }
 
+  public static async heartbeat(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const status = await PresenceService.recordHeartbeat(userId);
+      res.status(200).json(status);
+    } catch (err) {
+      next(err);
+    }
+  }
+
   public static async forgotPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const result = await AuthService.forgotPassword(req.body);
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  public static async verifyResetOtp(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await AuthService.verifyResetOtp(req.body);
       res.status(200).json(result);
     } catch (err) {
       next(err);

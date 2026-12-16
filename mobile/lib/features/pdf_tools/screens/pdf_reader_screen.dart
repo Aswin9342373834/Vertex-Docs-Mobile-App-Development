@@ -35,7 +35,6 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   // Reading settings
   bool _isContinuousMode = true;
-  bool _isDarkMode = false;
   double _zoomLevel = 1.0; // 0.8x to 2.5x
 
   // Search state
@@ -523,14 +522,12 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: _isDarkMode
-          ? const Color(0xFF121212)
-          : AppColors.surface,
+      backgroundColor: AppColors.surface,
       appBar: ToolAppBar(
         title: 'PDF Reader',
         subtitle: _selectedFile != null
             ? 'Page $_currentPage of $_pageCount'
-            : 'Smooth viewing, text search & night mode',
+            : 'Smooth viewing, text search & bookmarks',
         actions: [
           IconButton(
             icon: const Icon(Icons.folder_open_rounded),
@@ -567,7 +564,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
         DocumentPickerHeroCard(
           icon: Icons.chrome_reader_mode_rounded,
           title: 'Open PDF Document',
-          subtitle: 'Experience smooth page scrolling, continuous viewing, full-text search, outline navigation, and dark reading mode.',
+          subtitle: 'Experience smooth page scrolling, continuous viewing, full-text search, and outline navigation.',
           onSelectPressed: _chooseFileSource,
         ),
         if (_recents.isNotEmpty) ...[
@@ -616,7 +613,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   Widget _buildReaderToolbar() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      color: _isDarkMode ? const Color(0xFF1E1E1E) : Colors.white,
+      color: Colors.white,
       child: Row(
         children: [
           IconButton(
@@ -649,14 +646,6 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                 setState(() => _isContinuousMode = !_isContinuousMode),
           ),
           IconButton(
-            icon: Icon(
-              _isDarkMode ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
-              color: _isDarkMode ? Colors.amber : Colors.grey.shade700,
-            ),
-            tooltip: _isDarkMode ? 'Night Mode Active' : 'Switch to Dark Mode',
-            onPressed: () => setState(() => _isDarkMode = !_isDarkMode),
-          ),
-          IconButton(
             icon: const Icon(Icons.text_fields_rounded),
             tooltip: 'View & Copy Text',
             onPressed: _showPageTextModal,
@@ -673,10 +662,10 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           ),
           Text(
             '${(_zoomLevel * 100).toInt()}%',
-            style: TextStyle(
+            style: const TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.bold,
-              color: _isDarkMode ? Colors.white70 : Colors.black87,
+              color: Colors.black87,
             ),
           ),
           IconButton(
@@ -695,21 +684,17 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   Widget _buildSearchBar() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      color: _isDarkMode ? const Color(0xFF2A2A2A) : Colors.grey.shade100,
+      color: Colors.grey.shade100,
       child: Row(
         children: [
           Expanded(
             child: TextField(
               controller: _searchController,
               autofocus: true,
-              style: TextStyle(
-                color: _isDarkMode ? Colors.white : Colors.black,
-              ),
+              style: const TextStyle(color: Colors.black),
               decoration: InputDecoration(
                 hintText: 'Search words in PDF...',
-                hintStyle: TextStyle(
-                  color: _isDarkMode ? Colors.white54 : Colors.grey.shade500,
-                ),
+                hintStyle: TextStyle(color: Colors.grey.shade500),
                 isDense: true,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 12,
@@ -734,7 +719,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
               '${_activeSearchIndex + 1}/${_searchResults.length}',
               style: TextStyle(
                 fontSize: 12,
-                color: _isDarkMode ? Colors.white70 : Colors.grey.shade700,
+                color: Colors.grey.shade700,
               ),
             ),
             IconButton(
@@ -757,7 +742,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   Widget _buildReaderCanvas() {
     return Container(
-      color: _isDarkMode ? const Color(0xFF181818) : const Color(0xFFF3F4F6),
+      color: const Color(0xFFF3F4F6),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final defaultSize = _pageSizes[_currentPage] ?? const Size(595.0, 842.0);
@@ -925,7 +910,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
         fit: BoxFit.contain,
         gaplessPlayback: true,
       );
-      if (_isDarkMode) {
+      if (Theme.of(context).brightness == Brightness.dark) {
         return ColorFiltered(
           colorFilter: const ColorFilter.matrix(<double>[
             -0.88, 0, 0, 0, 235,
@@ -984,7 +969,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   Widget _buildReaderFooter() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      color: _isDarkMode ? const Color(0xFF1E1E1E) : Colors.white,
+      color: Colors.white,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -1003,10 +988,10 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                 children: [
                   Text(
                     'Page $_currentPage of $_pageCount',
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 14,
-                      color: _isDarkMode ? Colors.white : Colors.black87,
+                      color: Colors.black87,
                     ),
                   ),
                   const SizedBox(width: 4),

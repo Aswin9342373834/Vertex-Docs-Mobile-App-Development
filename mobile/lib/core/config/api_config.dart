@@ -91,7 +91,7 @@ class ApiConfig {
   static const String stagingDefaultUrl =
       'https://vertex-docs-mobile-app-development-51b6.onrender.com/api';
   static const String productionDefaultUrl =
-      'https://vertex-docs-mobile-app-development.onrender.com/api';
+    'https://vertex-backend-wpyc.onrender.com/api';
 
   static const String defaultDevelopmentUrl = stagingDefaultUrl;
   static const String defaultProductionUrl = productionDefaultUrl;

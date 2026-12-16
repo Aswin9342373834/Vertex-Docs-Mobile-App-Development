@@ -357,6 +357,97 @@ export class AdminOpsService {
     return item;
   }
 
+  public static async updateAnnouncement(
+    actor: AdminActor,
+    id: string,
+    input: {
+      title?: string;
+      message?: string;
+      category?: string;
+      severity?: string;
+      status?: string;
+      scheduledAt?: string | null;
+      expiresAt?: string | null;
+    }
+  ) {
+    const existing = await prisma.announcement.findUnique({ where: { id } });
+    if (!existing) {
+      throw new AppError(404, "NotFound", "Announcement not found");
+    }
+
+    const nextStatus = input.status ? input.status.toUpperCase() : existing.status;
+    const deliveryCount =
+      nextStatus === "PUBLISHED" && existing.status !== "PUBLISHED"
+        ? await prisma.user.count({ where: { isActive: true } })
+        : existing.deliveryCount;
+
+    const updated = await prisma.announcement.update({
+      where: { id },
+      data: {
+        title: input.title ?? existing.title,
+        message: input.message ?? existing.message,
+        category: input.category ? input.category.toUpperCase() : existing.category,
+        severity: input.severity ? input.severity.toUpperCase() : existing.severity,
+        status: nextStatus,
+        scheduledAt:
+          input.scheduledAt !== undefined
+            ? input.scheduledAt
+              ? new Date(input.scheduledAt)
+              : null
+            : existing.scheduledAt,
+        expiresAt:
+          input.expiresAt !== undefined
+            ? input.expiresAt
+              ? new Date(input.expiresAt)
+              : null
+            : existing.expiresAt,
+        publishedAt:
+          nextStatus === "PUBLISHED" && !existing.publishedAt
+            ? new Date()
+            : existing.publishedAt,
+        deliveryCount,
+      },
+    });
+
+    await AdminAuditService.log({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "ANNOUNCEMENT_UPDATED",
+      targetType: "ANNOUNCEMENT",
+      targetId: id,
+      result: "SUCCESS",
+      metadata: { title: updated.title, status: updated.status },
+      ipAddress: actor.ipAddress,
+      userAgent: actor.userAgent,
+    });
+
+    return updated;
+  }
+
+  public static async deleteAnnouncement(actor: AdminActor, id: string) {
+    const existing = await prisma.announcement.findUnique({ where: { id } });
+    if (!existing) {
+      throw new AppError(404, "NotFound", "Announcement not found");
+    }
+    await prisma.announcement.delete({ where: { id } });
+
+    await AdminAuditService.log({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "ANNOUNCEMENT_DELETED",
+      targetType: "ANNOUNCEMENT",
+      targetId: id,
+      result: "SUCCESS",
+      metadata: { title: existing.title },
+      ipAddress: actor.ipAddress,
+      userAgent: actor.userAgent,
+    });
+
+    return { deleted: true, id };
+  }
+
   public static async publishAnnouncement(actor: AdminActor, id: string) {
     const existing = await prisma.announcement.findUnique({ where: { id } });
     if (!existing) {
@@ -512,7 +603,71 @@ export class AdminOpsService {
       });
     }
 
+    await AdminAuditService.log({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: input.isInternalNote ? "SUPPORT_TICKET_NOTE_ADDED" : "SUPPORT_TICKET_REPLIED",
+      targetType: "SUPPORT_TICKET",
+      targetId: id,
+      result: "SUCCESS",
+      metadata: { isInternalNote: Boolean(input.isInternalNote) },
+      ipAddress: actor.ipAddress,
+      userAgent: actor.userAgent,
+    });
+
     return reply;
+  }
+
+  private static runtimeSettings = {
+    maintenanceBannerEnabled: false,
+    maintenanceMessage: "",
+  };
+
+  public static getSystemSettings() {
+    return {
+      nodeEnv: env.NODE_ENV,
+      legalDocumentsApproved: env.LEGAL_DOCUMENTS_APPROVED,
+      aiProvider: env.AI_PROVIDER,
+      ollamaModel: env.OLLAMA_MODEL,
+      ollamaTunnelEnabled: env.OLLAMA_TUNNEL_ENABLED,
+      ollamaTunnelAccessMode: env.OLLAMA_TUNNEL_ACCESS_MODE,
+      storageDriver: S3Service.getStatus().driver,
+      razorpayConfigured: isRazorpayConfigured(),
+      resendConfigured: Boolean(env.RESEND_API_KEY && env.RESEND_API_KEY.trim().length > 0),
+      smtpConfigured: Boolean(env.SMTP_HOST && env.SMTP_USER),
+      maintenanceBannerEnabled: AdminOpsService.runtimeSettings.maintenanceBannerEnabled,
+      maintenanceMessage: AdminOpsService.runtimeSettings.maintenanceMessage,
+    };
+  }
+
+  public static async updateSystemSettings(
+    actor: AdminActor,
+    input: { maintenanceBannerEnabled?: boolean; maintenanceMessage?: string }
+  ) {
+    if (typeof input.maintenanceBannerEnabled === "boolean") {
+      AdminOpsService.runtimeSettings.maintenanceBannerEnabled = input.maintenanceBannerEnabled;
+    }
+    if (typeof input.maintenanceMessage === "string") {
+      AdminOpsService.runtimeSettings.maintenanceMessage = input.maintenanceMessage.trim();
+    }
+
+    await AdminAuditService.log({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "SYSTEM_SETTINGS_UPDATED",
+      targetType: "SYSTEM",
+      targetId: "runtime_settings",
+      result: "SUCCESS",
+      metadata: {
+        maintenanceBannerEnabled: AdminOpsService.runtimeSettings.maintenanceBannerEnabled,
+      },
+      ipAddress: actor.ipAddress,
+      userAgent: actor.userAgent,
+    });
+
+    return AdminOpsService.getSystemSettings();
   }
 
   public static async getSystemHealth() {
@@ -563,9 +718,11 @@ export class AdminOpsService {
       storageError = "Using local filesystem storage (S3 credentials not configured)";
     }
 
-    // 4. Razorpay Configuration Check
+    // 4. Razorpay & Resend Email Configuration Check
     const razorpayConfigured = isRazorpayConfigured();
+    const resendConfigured = Boolean(env.RESEND_API_KEY && env.RESEND_API_KEY.trim().length > 0);
     const smtpConfigured = Boolean(env.SMTP_HOST && env.SMTP_USER);
+    const emailConfigured = resendConfigured || smtpConfigured;
 
     return {
       checkedAt,
@@ -607,9 +764,13 @@ export class AdminOpsService {
         },
         {
           name: "Email & Notification Service",
-          status: smtpConfigured ? "ONLINE" : "DEGRADED",
+          status: emailConfigured ? "ONLINE" : "DEGRADED",
           latencyMs: null,
-          details: smtpConfigured ? "SMTP transport configured" : "SMTP not configured; in-app announcements active",
+          details: resendConfigured
+            ? `Resend configured (${env.EMAIL_FROM || "onboarding@resend.dev"})`
+            : smtpConfigured
+            ? "SMTP transport configured"
+            : "Resend/SMTP not configured; in-app announcements active",
           checkedAt,
         },
       ],

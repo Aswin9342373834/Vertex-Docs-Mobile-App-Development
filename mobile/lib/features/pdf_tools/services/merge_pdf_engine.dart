@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import '../../../core/services/tool_activity_tracker.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../documents/models/document_model.dart';
 
@@ -594,7 +595,12 @@ class MergePdfEngine {
     ComprehensiveMergeAnalysis? precomputedAnalysis,
     void Function(double progress, String step)? onProgress,
     bool Function()? isCancelled,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'merge-pdf',
+      toolName: 'PDF Merge',
+      metadata: {'fileCount': files.length},
+      action: () async {
     final stopwatch = Stopwatch()..start();
 
     if (files.length < 2) {
@@ -761,6 +767,8 @@ class MergePdfEngine {
       outputFile: targetFile,
       telemetry: telemetry,
       analysis: analysis,
+    );
+      },
     );
   }
 

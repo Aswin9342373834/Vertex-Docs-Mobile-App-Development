@@ -75,6 +75,8 @@ async function runMasterAudit() {
           email: userEmailA,
           password: initialPassword,
           fullName: "Primary Audit User",
+          termsAccepted: true,
+          privacyNoticeAcknowledged: true,
         }),
       });
       assert(regResA.status === 201, `Expected 201, got ${regResA.status}`);
@@ -92,6 +94,8 @@ async function runMasterAudit() {
           email: userEmailB,
           password: initialPassword,
           fullName: "Secondary Audit User",
+          termsAccepted: true,
+          privacyNoticeAcknowledged: true,
         }),
       });
       assert(regResB.status === 201, `User B register failed`);
@@ -288,7 +292,9 @@ async function runMasterAudit() {
       assert(Array.isArray(sessionsData.sessions), "Sessions is not an array");
       assert(sessionsData.sessions.length >= 1, "Expected at least 1 active session");
 
-      const sessionToRevoke = sessionsData.sessions[sessionsData.sessions.length - 1];
+      // Revoke the non-current session so tokenA/refreshTokenA remain active for logout-all verification
+      const sessionToRevoke =
+        sessionsData.sessions.find((s: any) => !s.isCurrent) ?? sessionsData.sessions[0];
       const revokeRes = await fetch(`${baseUrl}/auth/sessions/${sessionToRevoke.id}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${tokenA}` },
@@ -300,17 +306,31 @@ async function runMasterAudit() {
     }
 
     // -------------------------------------------------------------
-    // 8. Global Logout Across All User Devices
+    // 8. Global Logout Across All User Devices & Single-Session Logout
     // -------------------------------------------------------------
     const t8Start = Date.now();
     try {
+      // Confirm refreshTokenA is genuinely valid BEFORE global logout
+      const preLogoutRefreshRes = await fetch(`${baseUrl}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: refreshTokenA }),
+      });
+      assert(
+        preLogoutRefreshRes.status === 200,
+        `Expected active refresh token before logout-all, got ${preLogoutRefreshRes.status}`
+      );
+      const preLogoutData = (await preLogoutRefreshRes.json()) as any;
+      tokenA = preLogoutData.accessToken;
+      refreshTokenA = preLogoutData.refreshToken;
+
       const logoutAllRes = await fetch(`${baseUrl}/auth/logout-all`, {
         method: "POST",
         headers: { Authorization: `Bearer ${tokenA}` },
       });
       assert(logoutAllRes.status === 200, `Global logout failed: ${logoutAllRes.status}`);
 
-      // Refresh token is now invalid
+      // The previously-valid refresh token must now be rejected
       const checkRes = await fetch(`${baseUrl}/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -318,7 +338,7 @@ async function runMasterAudit() {
       });
       assert(checkRes.status === 401, `Expected 401 after global logout, got ${checkRes.status}`);
 
-      // Re-login with updated password
+      // Re-login and verify explicit single-session /auth/logout with a valid refresh token
       const reloginRes = await fetch(`${baseUrl}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -329,8 +349,32 @@ async function runMasterAudit() {
       });
       assert(reloginRes.status === 200, `Re-login failed`);
       const reloginData = (await reloginRes.json()) as any;
-      tokenA = reloginData.accessToken;
-      refreshTokenA = reloginData.refreshToken;
+      const singleLogoutRes = await fetch(`${baseUrl}/auth/logout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: reloginData.refreshToken }),
+      });
+      assert(singleLogoutRes.status === 200, `Single-session logout failed: ${singleLogoutRes.status}`);
+      const postLogoutRefreshRes = await fetch(`${baseUrl}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: reloginData.refreshToken }),
+      });
+      assert(postLogoutRefreshRes.status === 401, `Expected 401 after /auth/logout, got ${postLogoutRefreshRes.status}`);
+
+      // Final re-login for remaining test steps
+      const finalLoginRes = await fetch(`${baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: userEmailA,
+          password: updatedPassword,
+        }),
+      });
+      assert(finalLoginRes.status === 200, `Final re-login failed`);
+      const finalLoginData = (await finalLoginRes.json()) as any;
+      tokenA = finalLoginData.accessToken;
+      refreshTokenA = finalLoginData.refreshToken;
       results.push({ name: "8. Global Logout Across All User Devices & Re-login", passed: true, durationMs: Date.now() - t8Start });
     } catch (e: any) {
       results.push({ name: "8. Global Logout Across All User Devices & Re-login", passed: false, error: e.message });

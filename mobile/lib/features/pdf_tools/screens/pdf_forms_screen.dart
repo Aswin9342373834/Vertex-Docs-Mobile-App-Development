@@ -45,6 +45,8 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
   final List<Map<String, dynamic>> _customFields = [];
   int? _selectedCustomIndex;
   bool _flatten = false;
+  bool _designerMode = false;
+  int _designerPage = 1;
 
   Uint8List? _pdfBytes;
   int _currentPreviewPage = 1;
@@ -92,7 +94,7 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
       _isLoadingFields = true;
     });
 
-    final size = await file.length();
+    final size = file.existsSync() ? file.lengthSync() : await file.length();
     final bytes = await file.readAsBytes();
     final pages = await LocalPdfService.getPageCount(file);
     _pagePngCache.clear();
@@ -111,12 +113,15 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
           _fields.addAll(inspectResult.fields);
           for (final f in inspectResult.fields) {
             _formValues[f.name] = f.value;
-            if (f.type == PdfFormFieldType.text) {
+            if (f.type == PdfFormFieldType.text ||
+                f.type == PdfFormFieldType.multilineText ||
+                f.type == PdfFormFieldType.date) {
               _textControllers[f.name] = TextEditingController(
                 text: f.value?.toString() ?? '',
               );
             }
           }
+          _designerPage = 1;
         });
       }
     } catch (e) {
@@ -301,13 +306,22 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
         });
       }
 
-      final result = await LocalPdfService.saveCustomPdfForm(
-        file: _selectedFile!,
-        existingFieldValues: _formValues,
-        customFields: _customFields,
-        flatten: shouldFlatten,
-        outputTitle: '${_fileName?.replaceAll('.pdf', '')}_Form_${DateTime.now().millisecondsSinceEpoch % 10000}',
-      );
+      final newFields = _fields.where((f) => f.isNewlyAdded).toList();
+      final result = (_designerMode && _customFields.isEmpty && newFields.isNotEmpty)
+          ? await LocalPdfService.fillPdfForm(
+              file: _selectedFile!,
+              fieldValues: _formValues,
+              newFields: newFields,
+              flatten: shouldFlatten,
+              outputTitle: '${_fileName?.replaceAll('.pdf', '')}_Filled',
+            )
+          : await LocalPdfService.saveCustomPdfForm(
+              file: _selectedFile!,
+              existingFieldValues: _formValues,
+              customFields: _customFields,
+              flatten: shouldFlatten,
+              outputTitle: '${_fileName?.replaceAll('.pdf', '')}_Form_${DateTime.now().millisecondsSinceEpoch % 10000}',
+            );
 
       setState(() {
         _processingStep = 'Saving to Local Vault...';
@@ -357,7 +371,7 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
         title: 'PDF Forms',
         subtitle: 'Fill, complete, and flatten interactive AcroForms',
       ),
-      bottomNavigationBar: (_selectedFile != null && (_fields.isNotEmpty || _customFields.isNotEmpty))
+      bottomNavigationBar: (_selectedFile != null && (_fields.isNotEmpty || _customFields.isNotEmpty || _designerMode))
           ? SafeArea(
               child: Container(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
@@ -425,7 +439,7 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
                       '100% On-Device',
                     ],
                   ),
-                if (_selectedFile != null) ...[
+                  if (_selectedFile != null) ...[
                   PdfFilePickerHeader(
                     file: _selectedFile!,
                     fileName: _fileName ?? 'Document.pdf',
@@ -433,6 +447,28 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
                     pageCount: _pageCount,
                     sourceLabel: _sourceLabel,
                     onChangeFile: _pickFile,
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ChoiceChip(
+                          label: const Center(child: Text('Fill Form')),
+                          selected: !_designerMode,
+                          onSelected: (_) =>
+                              setState(() => _designerMode = false),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ChoiceChip(
+                          label: const Center(child: Text('Form Designer')),
+                          selected: _designerMode,
+                          onSelected: (_) =>
+                              setState(() => _designerMode = true),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 16),
                   if (_isLoadingFields)
@@ -460,6 +496,8 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
                         ],
                       ),
                     )
+                  else if (_designerMode)
+                    _buildDesignerPanel()
                   else ...[
                     if (_fields.isEmpty)
                       _buildNoFieldsNotice(),
@@ -906,6 +944,189 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
                 ),
             ],
           ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _selectedFile != null
+                      ? () => _loadFile(
+                            _selectedFile!,
+                            _fileName ?? 'Document.pdf',
+                            _sourceLabel,
+                          )
+                      : null,
+                  child: const Text('Fill Existing Form'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(120, 44),
+                  ),
+                  onPressed: () => setState(() => _designerMode = true),
+                  child: const Text('Create New Form Fields'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _addDesignerField(PdfFormFieldType type, String prefix) {
+    final samePrefixCount =
+        _fields.where((f) => f.name.startsWith(prefix)).length + 1;
+    final name = '${prefix}_$samePrefixCount';
+    final yOffset = 80.0 + ((_fields.length % 8) * 42.0);
+    final bounds = type == PdfFormFieldType.checkbox
+        ? Rect.fromLTWH(60, yOffset, 24, 24)
+        : type == PdfFormFieldType.multilineText
+            ? Rect.fromLTWH(60, yOffset, 240, 56)
+            : Rect.fromLTWH(60, yOffset, 200, 28);
+    final initialValue = type == PdfFormFieldType.checkbox
+        ? false
+        : type == PdfFormFieldType.dropdown
+            ? 'Option 1'
+            : '';
+    final model = PdfFormFieldModel(
+      name: name,
+      type: type,
+      value: initialValue,
+      options: type == PdfFormFieldType.dropdown
+          ? const ['Option 1', 'Option 2', 'Option 3']
+          : null,
+      pageNumber: _designerPage,
+      bounds: bounds,
+      isNewlyAdded: true,
+    );
+    setState(() {
+      _fields.add(model);
+      _formValues[name] = initialValue;
+      if (type == PdfFormFieldType.text ||
+          type == PdfFormFieldType.multilineText ||
+          type == PdfFormFieldType.date) {
+        _textControllers[name] = TextEditingController(text: '');
+      }
+    });
+  }
+
+  Widget _buildDesignerPanel() {
+    final safeTotalPages = _pageCount > 0 ? _pageCount : 1;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceCardColor(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.borderColor(context)),
+        boxShadow: AppColors.subtleShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Page $_designerPage of $safeTotalPages',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textColor(context),
+                ),
+              ),
+              Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left_rounded),
+                    onPressed: _designerPage > 1
+                        ? () => setState(() => _designerPage--)
+                        : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_right_rounded),
+                    onPressed: _designerPage < safeTotalPages
+                        ? () => setState(() => _designerPage++)
+                        : null,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ActionChip(
+                label: const Text('Text'),
+                onPressed: () =>
+                    _addDesignerField(PdfFormFieldType.text, 'text_field'),
+              ),
+              ActionChip(
+                label: const Text('Multiline'),
+                onPressed: () => _addDesignerField(
+                  PdfFormFieldType.multilineText,
+                  'multiline_field',
+                ),
+              ),
+              ActionChip(
+                label: const Text('Checkbox'),
+                onPressed: () => _addDesignerField(
+                  PdfFormFieldType.checkbox,
+                  'checkbox_field',
+                ),
+              ),
+              ActionChip(
+                label: const Text('Dropdown'),
+                onPressed: () => _addDesignerField(
+                  PdfFormFieldType.dropdown,
+                  'dropdown_field',
+                ),
+              ),
+              ActionChip(
+                label: const Text('Date'),
+                onPressed: () =>
+                    _addDesignerField(PdfFormFieldType.date, 'date_field'),
+              ),
+              ActionChip(
+                label: const Text('Signature'),
+                onPressed: () => _addDesignerField(
+                  PdfFormFieldType.signature,
+                  'signature_field',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (_fields.isEmpty)
+            Text(
+              'Tap any field type above to add interactive AcroForm fields to this page.',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AppColors.textSecondaryColor(context),
+              ),
+            )
+          else
+            ..._fields.map(
+              (f) => ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(f.name),
+                subtitle: Text('${f.type.name} • Page ${f.pageNumber}'),
+                trailing: IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                  onPressed: () {
+                    setState(() {
+                      _fields.remove(f);
+                      _formValues.remove(f.name);
+                      _textControllers.remove(f.name)?.dispose();
+                    });
+                  },
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -935,7 +1156,7 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
                   ),
                   SizedBox(width: 8),
                   Text(
-                    'Detected Form Fields',
+                    'Form Fields to Complete',
                     style: TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 14.5,
@@ -977,9 +1198,26 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
   Widget _buildFieldInput(PdfFormFieldModel field) {
     switch (field.type) {
       case PdfFormFieldType.text:
+      case PdfFormFieldType.date:
         return TextField(
           style: TextStyle(color: AppColors.textColor(context)),
           controller: _textControllers[field.name],
+          decoration: InputDecoration(
+            labelText: field.name,
+            hintText: field.type == PdfFormFieldType.date ? 'YYYY-MM-DD' : null,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 12,
+            ),
+          ),
+        );
+
+      case PdfFormFieldType.multilineText:
+        return TextField(
+          style: TextStyle(color: AppColors.textColor(context)),
+          controller: _textControllers[field.name],
+          maxLines: 3,
           decoration: InputDecoration(
             labelText: field.name,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),

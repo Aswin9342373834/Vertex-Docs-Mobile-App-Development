@@ -129,7 +129,13 @@ export async function runRealAiSmokeTests(): Promise<{ results: SmokeCheckItem[]
     const regRes = await fetch(`${baseUrl}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: userEmail, password, fullName: "AI Smoke Tester" }),
+      body: JSON.stringify({
+        email: userEmail,
+        password,
+        fullName: "AI Smoke Tester",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
+      }),
     });
     const regJson: any = await regRes.json();
     token = regJson.accessToken;
@@ -148,7 +154,13 @@ export async function runRealAiSmokeTests(): Promise<{ results: SmokeCheckItem[]
     const regBRes = await fetch(`${baseUrl}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: userBEmail, password, fullName: "User B Isolation" }),
+      body: JSON.stringify({
+        email: userBEmail,
+        password,
+        fullName: "User B Isolation",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
+      }),
     });
     const regBJson: any = await regBRes.json();
     userBToken = regBJson.accessToken;
@@ -467,6 +479,7 @@ export async function runRealAiSmokeTests(): Promise<{ results: SmokeCheckItem[]
     // -------------------------------------------------------------
     // Test with missing/invalid endpoint or unconfigured provider
     const origOpenAiKey = env.OPENAI_API_KEY;
+    const origGeminiKey = env.GEMINI_API_KEY;
     const origOllamaUrl = env.OLLAMA_BASE_URL;
     const origProvider = env.AI_PROVIDER;
 
@@ -498,6 +511,7 @@ export async function runRealAiSmokeTests(): Promise<{ results: SmokeCheckItem[]
     } finally {
       // Restore configuration
       (env as any).OPENAI_API_KEY = origOpenAiKey;
+      (env as any).GEMINI_API_KEY = origGeminiKey;
       (env as any).OLLAMA_BASE_URL = origOllamaUrl;
       (env as any).AI_PROVIDER = origProvider;
     }

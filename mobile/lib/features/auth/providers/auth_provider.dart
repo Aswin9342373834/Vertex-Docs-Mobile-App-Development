@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../../core/config/api_config.dart';
@@ -18,6 +19,7 @@ class AuthProvider extends ChangeNotifier {
   bool _isInitialized = false;
   Future<bool>? _initFuture;
   int _consentMutationVersion = 0;
+  Timer? _heartbeatTimer;
 
   UserModel? get currentUser => _currentUser;
   UserModel? get user => _currentUser;
@@ -34,8 +36,48 @@ class AuthProvider extends ChangeNotifier {
     ApiClient.onAuthenticationLost = _handleAuthLost;
   }
 
+  void _startHeartbeat() {
+    _heartbeatTimer?.cancel();
+    if (_currentUser == null) return;
+    unawaited(AuthApiService.sendHeartbeat());
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (_currentUser != null) {
+        unawaited(AuthApiService.sendHeartbeat());
+      } else {
+        _stopHeartbeat();
+      }
+    });
+  }
+
+  void _stopHeartbeat() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+  }
+
+  /// Pause presence heartbeats when the app moves to the background and
+  /// immediately resume + ping when returning to the foreground.
+  void handleAppLifecycleState(AppLifecycleState state) {
+    if (_currentUser == null) {
+      _stopHeartbeat();
+      return;
+    }
+    if (state == AppLifecycleState.resumed) {
+      _startHeartbeat();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _stopHeartbeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopHeartbeat();
+    super.dispose();
+  }
+
   void _handleAuthLost() {
     _consentMutationVersion++;
+    _stopHeartbeat();
     final hadUser = _currentUser != null;
     _currentUser = null;
     TokenStorage.clearTokens();
@@ -102,6 +144,7 @@ class AuthProvider extends ChangeNotifier {
         _currentUser = await _applyPersistedCloudAiConsent(UserModel.fromJson(cached));
         _isInitialized = true;
         _isLoading = false;
+        _startHeartbeat();
         notifyListeners();
 
         // Background session verification & profile refresh
@@ -125,6 +168,9 @@ class AuthProvider extends ChangeNotifier {
 
       _isInitialized = true;
       _isLoading = false;
+      if (_currentUser != null) {
+        _startHeartbeat();
+      }
       notifyListeners();
       return _currentUser != null;
     } catch (_) {
@@ -182,6 +228,7 @@ class AuthProvider extends ChangeNotifier {
       }
 
       _isLoading = false;
+      _startHeartbeat();
       notifyListeners();
       return true;
     } on ApiException catch (e) {
@@ -269,6 +316,7 @@ class AuthProvider extends ChangeNotifier {
       await PreferenceStorage.saveUserCache(_currentUser!.toJson());
 
       _isLoading = false;
+      _startHeartbeat();
       notifyListeners();
       return true;
     } on ApiException catch (e) {
@@ -347,6 +395,7 @@ class AuthProvider extends ChangeNotifier {
         _currentUser = await _applyPersistedCloudAiConsent(UserModel.fromJson(userJson));
         await PreferenceStorage.saveUserCache(_currentUser!.toJson());
         _isLoading = false;
+        _startHeartbeat();
         notifyListeners();
         return true;
       }
@@ -393,6 +442,7 @@ class AuthProvider extends ChangeNotifier {
 
   Future<void> logout() async {
     _consentMutationVersion++;
+    _stopHeartbeat();
     _isLoading = true;
     notifyListeners();
 
@@ -443,9 +493,48 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  Future<bool> resetPassword({
+  Future<String?> verifyResetOtp({
     required String email,
-    required String token,
+    required String otp,
+  }) async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final res = await AuthApiService.verifyResetOtp(
+        email: email,
+        otp: otp,
+      );
+      final resetToken = res['resetToken']?.toString() ?? '';
+      _isLoading = false;
+      if (resetToken.isEmpty) {
+        _errorMessage = 'Invalid server response during OTP verification.';
+        notifyListeners();
+        return null;
+      }
+      notifyListeners();
+      return resetToken;
+    } on ApiException catch (e) {
+      _errorMessage = e.message;
+      _isLoading = false;
+      notifyListeners();
+      return null;
+    } on NetworkException catch (e) {
+      _errorMessage = e.message;
+      _isLoading = false;
+      notifyListeners();
+      return null;
+    } catch (e) {
+      _errorMessage = 'OTP verification failed: ${e.toString()}';
+      _isLoading = false;
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<bool> resetPassword({
+    required String resetToken,
     required String newPassword,
   }) async {
     _isLoading = true;
@@ -454,8 +543,7 @@ class AuthProvider extends ChangeNotifier {
 
     try {
       await AuthApiService.resetPassword(
-        email: email,
-        token: token,
+        resetToken: resetToken,
         newPassword: newPassword,
       );
       _isLoading = false;
