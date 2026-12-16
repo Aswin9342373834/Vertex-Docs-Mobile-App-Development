@@ -30,6 +30,23 @@ export class AuthController {
     }
   }
 
+  public static async googleAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const deviceInfo =
+        typeof req.body?.deviceInfo === "string" && req.body.deviceInfo.trim().length > 0
+          ? req.body.deviceInfo.trim()
+          : req.get("user-agent");
+      const result = await AuthService.googleAuth({
+        ...req.body,
+        deviceInfo,
+        ipAddress: req.ip,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
   public static async refresh(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const result = await AuthService.refreshToken(req.body.refreshToken);
