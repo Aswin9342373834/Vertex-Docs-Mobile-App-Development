@@ -57,19 +57,19 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
     );
 
     return Scaffold(
-      backgroundColor: AppColors.darkBackground,
+      backgroundColor: AppColors.background,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.close_rounded, color: Colors.white),
+          icon: const Icon(Icons.close_rounded, color: AppColors.textPrimary),
           onPressed: () => Navigator.of(context).pop(),
         ),
         actions: [
           IconButton(
             icon: const Icon(
               Icons.dns_rounded,
-              color: Colors.white70,
+              color: AppColors.textSecondary,
               size: 20,
             ),
             tooltip: 'Server Connectivity Settings',
@@ -96,7 +96,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
             child: const Text(
               'Restore',
               style: TextStyle(
-                color: Color(0xFFCBD5E1),
+                color: AppColors.textSecondary,
                 fontSize: 13,
                 fontWeight: FontWeight.w500,
               ),
@@ -110,13 +110,13 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
             },
             icon: const Icon(
               Icons.compare_arrows_rounded,
-              color: Color(0xFF93C5FD),
+              color: AppColors.primary,
               size: 18,
             ),
             label: const Text(
               'Compare Plans',
               style: TextStyle(
-                color: Color(0xFF93C5FD),
+                color: AppColors.primary,
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
               ),
@@ -171,7 +171,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                       'Upgrade to Vertex Pro',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: Colors.white,
+                        color: AppColors.textPrimary,
                         fontSize: 26,
                         fontWeight: FontWeight.w800,
                         letterSpacing: -0.5,
@@ -182,7 +182,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                       'Unlock 5 GB Cloud Vault, seamless multi-device synchronization, and secure document backups.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: Color(0xFF94A3B8),
+                        color: AppColors.textSecondary,
                         fontSize: 14,
                         height: 1.4,
                       ),
@@ -213,26 +213,26 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                                 padding: const EdgeInsets.all(16),
                                 decoration: BoxDecoration(
                                   color: isSelected
-                                      ? const Color(0xFF281C56)
-                                      : const Color(0xFF1E1B38),
+                                      ? AppColors.primary.withValues(alpha: 0.08)
+                                      : AppColors.surfaceWhite,
                                   borderRadius: BorderRadius.circular(16),
                                   border: Border.all(
                                     color: isSelected
                                         ? AppColors.primary
-                                        : const Color(0xFF322E58),
+                                        : AppColors.border,
                                     width: isSelected ? 2 : 1,
                                   ),
                                   boxShadow: isSelected
                                       ? [
                                           BoxShadow(
                                             color: AppColors.primary.withValues(
-                                              alpha: 0.35,
+                                              alpha: 0.14,
                                             ),
                                             blurRadius: 12,
                                             offset: const Offset(0, 4),
                                           ),
                                         ]
-                                      : null,
+                                      : AppColors.subtleShadow,
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -269,8 +269,8 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                                           : 'Monthly Billing',
                                       style: TextStyle(
                                         color: isSelected
-                                            ? const Color(0xFFBAE6FD)
-                                            : const Color(0xFF94A3B8),
+                                            ? AppColors.primary
+                                            : AppColors.textSecondary,
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -284,7 +284,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                                         Text(
                                           '₹${plan.price}',
                                           style: const TextStyle(
-                                            color: Colors.white,
+                                            color: AppColors.textPrimary,
                                             fontSize: 24,
                                             fontWeight: FontWeight.w800,
                                           ),
@@ -294,7 +294,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                                               ? '/yr'
                                               : '/mo',
                                           style: const TextStyle(
-                                            color: Color(0xFF94A3B8),
+                                            color: AppColors.textSecondary,
                                             fontSize: 12,
                                           ),
                                         ),
@@ -323,9 +323,10 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                     Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF0F2148),
+                        color: AppColors.surfaceWhite,
                         borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: const Color(0xFF1E293B)),
+                        border: Border.all(color: AppColors.border),
+                        boxShadow: AppColors.subtleShadow,
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -334,14 +335,14 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                             children: [
                               Icon(
                                 Icons.check_circle_rounded,
-                                color: Color(0xFF38BDF8),
+                                color: AppColors.primary,
                                 size: 20,
                               ),
                               SizedBox(width: 10),
                               Text(
                                 'Pro Plan Features',
                                 style: TextStyle(
-                                  color: Colors.white,
+                                  color: AppColors.textPrimary,
                                   fontSize: 15,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -387,9 +388,9 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
               decoration: const BoxDecoration(
-                color: Color(0xFF17152D),
+                color: AppColors.surfaceWhite,
                 border: Border(
-                  top: BorderSide(color: Color(0xFF322E58), width: 1),
+                  top: BorderSide(color: AppColors.border, width: 1),
                 ),
               ),
               child: Row(
@@ -401,7 +402,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                       Text(
                         'Total: ₹${selectedPlan.price}',
                         style: const TextStyle(
-                          color: Colors.white,
+                          color: AppColors.textPrimary,
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
                         ),
@@ -411,7 +412,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                             ? 'Billed annually'
                             : 'Billed monthly',
                         style: const TextStyle(
-                          color: Color(0xFF94A3B8),
+                          color: AppColors.textSecondary,
                           fontSize: 12,
                         ),
                       ),
@@ -491,7 +492,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                 Text(
                   title,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.textPrimary,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
@@ -500,7 +501,7 @@ class _UpgradeToProScreenState extends State<UpgradeToProScreen> {
                 Text(
                   subtitle,
                   style: const TextStyle(
-                    color: Color(0xFF94A3B8),
+                    color: AppColors.textSecondary,
                     fontSize: 11,
                     height: 1.3,
                   ),

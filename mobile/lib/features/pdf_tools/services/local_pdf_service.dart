@@ -8,6 +8,7 @@ import 'package:archive/archive.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import 'package:xml/xml.dart';
 
+import '../../../core/services/tool_activity_tracker.dart';
 import '../../../core/storage/local_storage_service.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/page_range_parser.dart';
@@ -420,9 +421,12 @@ class PdfEditElement {
 /// PDF Form Field Types
 enum PdfFormFieldType {
   text,
+  multilineText,
   checkbox,
   radio,
   dropdown,
+  date,
+  signature,
   button,
   unknown,
 }
@@ -435,6 +439,9 @@ class PdfFormFieldModel {
   final bool isRequired;
   final bool isReadOnly;
   final List<String>? options;
+  final int pageNumber;
+  final Rect? bounds;
+  final bool isNewlyAdded;
 
   PdfFormFieldModel({
     required this.name,
@@ -443,6 +450,9 @@ class PdfFormFieldModel {
     this.isRequired = false,
     this.isReadOnly = false,
     this.options,
+    this.pageNumber = 1,
+    this.bounds,
+    this.isNewlyAdded = false,
   });
 }
 
@@ -683,7 +693,11 @@ class LocalPdfService {
   static Future<List<DocumentModel>> splitPdf({
     required File file,
     List<int>? pageNumbers, // 1-based, null means split every page
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'split-pdf',
+      toolName: 'PDF Split',
+      action: () async {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
     if (!await file.exists()) {
       throw Exception('File "$fileName" does not exist on device storage.');
@@ -742,6 +756,8 @@ class LocalPdfService {
 
     sourceDoc.dispose();
     return results;
+      },
+    );
   }
 
   /// SPLIT BY RANGES: Splits a PDF by custom range groups (e.g. "1-2, 3-5").
@@ -749,7 +765,12 @@ class LocalPdfService {
     required File file,
     required String rangeString,
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'split-pdf',
+      toolName: 'PDF Split',
+      metadata: {'rangeString': rangeString},
+      action: () async {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
     if (!await file.exists()) {
       throw Exception('File "$fileName" does not exist on device storage.');
@@ -817,6 +838,8 @@ class LocalPdfService {
 
     sourceDoc.dispose();
     return results;
+      },
+    );
   }
 
   /// 3. REMOVE PAGES: Permanently removes selected 1-based page numbers from output PDF.
@@ -1467,7 +1490,11 @@ class LocalPdfService {
     bool allowModifying = true,
     bool allowAnnotating = true,
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'protect-pdf',
+      toolName: 'PDF Protect',
+      action: () async {
     final effectiveUser = (userPassword != null && userPassword.isNotEmpty)
         ? userPassword
         : (password ?? '');
@@ -1547,6 +1574,8 @@ class LocalPdfService {
       pageCount: count,
       sizeBytes: await targetFile.length(),
     );
+      },
+    );
   }
 
   /// Unlocks a password-protected PDF with the provided password and saves a decrypted copy.
@@ -1554,7 +1583,11 @@ class LocalPdfService {
     required File file,
     required String password,
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'unlock-pdf',
+      toolName: 'PDF Unlock',
+      action: () async {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
     if (!await file.exists()) {
       throw Exception('File "$fileName" does not exist on device storage.');
@@ -1622,6 +1655,8 @@ class LocalPdfService {
       document: docModel,
       pageCount: count,
       sizeBytes: await targetFile.length(),
+    );
+      },
     );
   }
 
@@ -1819,7 +1854,12 @@ class LocalPdfService {
     String margins = 'small',
     String fit = 'contain',
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'image-to-pdf',
+      toolName: 'Image to PDF',
+      metadata: {'imageCount': images.length},
+      action: () async {
     if (images.isEmpty) {
       throw Exception('At least one image is required.');
     }
@@ -1882,6 +1922,8 @@ class LocalPdfService {
       pageCount: images.length,
       sizeBytes: await targetFile.length(),
     );
+      },
+    );
   }
 
   /// 8. HTML TO PDF
@@ -1892,7 +1934,11 @@ class LocalPdfService {
     String pageSize = 'a4',
     String orientation = 'portrait',
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'html-to-pdf',
+      toolName: 'HTML to PDF',
+      action: () async {
     String htmlText = '';
     if (isRawHtml) {
       htmlText = htmlOrPath;
@@ -1964,6 +2010,8 @@ class LocalPdfService {
       pageCount: 1,
       sizeBytes: await targetFile.length(),
     );
+      },
+    );
   }
 
   /// 9. PDF TO JPG
@@ -1974,7 +2022,12 @@ class LocalPdfService {
     int quality = 80,
     bool asZip = true,
     List<int>? pages,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'pdf-to-image',
+      toolName: 'PDF to Image',
+      metadata: {'format': format, 'quality': quality},
+      action: () async {
     final bytes = await file.readAsBytes();
     final doc = sf.PdfDocument(inputBytes: bytes);
     final count = doc.pages.count;
@@ -2017,6 +2070,8 @@ class LocalPdfService {
       zipFile: zipFile,
       totalImages: imageFiles.length,
     );
+      },
+    );
   }
 
   /// 13. PDF TO PDF/A
@@ -2025,7 +2080,12 @@ class LocalPdfService {
     File file, {
     String conformance = 'PDF/A-1b',
     String? outputTitle,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'pdf-to-pdfa',
+      toolName: 'PDF to PDF/A',
+      metadata: {'conformance': conformance},
+      action: () async {
     final bytes = await file.readAsBytes();
     final sourceDoc = sf.PdfDocument(inputBytes: bytes);
     final count = sourceDoc.pages.count;
@@ -2070,6 +2130,8 @@ class LocalPdfService {
       document: docModel,
       pageCount: count,
       sizeBytes: await targetFile.length(),
+    );
+      },
     );
   }
 
@@ -2928,7 +2990,9 @@ class LocalPdfService {
   /// Detects interactive form fields (text boxes, check boxes, dropdowns, radio groups).
   static Future<PdfFormInspectResult> inspectFormFields(File file) async {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
-    final bytes = await file.readAsBytes();
+    final bytes = file.existsSync()
+        ? file.readAsBytesSync()
+        : await file.readAsBytes();
     final doc = _loadPdf(bytes, fileName);
 
     final fields = <PdfFormFieldModel>[];
@@ -2938,13 +3002,31 @@ class LocalPdfService {
         final f = doc.form.fields[i];
         final name = f.name ?? 'field_$i';
         final isReadOnly = f.readOnly;
+        int pageNumber = 1;
+        final sf.PdfPage? resolvedPage = f.page ??
+            (f is sf.PdfRadioButtonListField && f.items.count > 0
+                ? f.items[0].page
+                : null);
+        if (resolvedPage != null) {
+          for (int pIdx = 0; pIdx < doc.pages.count; pIdx++) {
+            if (identical(doc.pages[pIdx], resolvedPage)) {
+              pageNumber = pIdx + 1;
+              break;
+            }
+          }
+        }
+        final Rect fieldBounds = f.bounds;
 
         if (f is sf.PdfTextBoxField) {
           fields.add(PdfFormFieldModel(
             name: name,
-            type: PdfFormFieldType.text,
+            type: f.multiline
+                ? PdfFormFieldType.multilineText
+                : PdfFormFieldType.text,
             value: f.text,
             isReadOnly: isReadOnly,
+            pageNumber: pageNumber,
+            bounds: fieldBounds,
           ));
         } else if (f is sf.PdfCheckBoxField) {
           fields.add(PdfFormFieldModel(
@@ -2952,6 +3034,8 @@ class LocalPdfService {
             type: PdfFormFieldType.checkbox,
             value: f.isChecked,
             isReadOnly: isReadOnly,
+            pageNumber: pageNumber,
+            bounds: fieldBounds,
           ));
         } else if (f is sf.PdfComboBoxField) {
           final options = <String>[];
@@ -2964,6 +3048,8 @@ class LocalPdfService {
             value: f.selectedValue,
             options: options,
             isReadOnly: isReadOnly,
+            pageNumber: pageNumber,
+            bounds: fieldBounds,
           ));
         } else if (f is sf.PdfRadioButtonListField) {
           final options = <String>[];
@@ -2976,6 +3062,17 @@ class LocalPdfService {
             value: f.selectedValue,
             options: options,
             isReadOnly: isReadOnly,
+            pageNumber: pageNumber,
+            bounds: fieldBounds,
+          ));
+        } else if (f is sf.PdfSignatureField) {
+          fields.add(PdfFormFieldModel(
+            name: name,
+            type: PdfFormFieldType.signature,
+            value: '',
+            isReadOnly: isReadOnly,
+            pageNumber: pageNumber,
+            bounds: fieldBounds,
           ));
         } else {
           fields.add(PdfFormFieldModel(
@@ -2983,6 +3080,8 @@ class LocalPdfService {
             type: PdfFormFieldType.unknown,
             value: '',
             isReadOnly: isReadOnly,
+            pageNumber: pageNumber,
+            bounds: fieldBounds,
           ));
         }
       }
@@ -2996,10 +3095,12 @@ class LocalPdfService {
   }
 
   /// TOOL 6b: FILL PDF FORM
-  /// Populates form fields with provided values and optionally flattens form to permanent non-editable graphics.
+  /// Populates form fields with provided values, optionally adds newly designed fields,
+  /// and optionally flattens form to permanent non-editable graphics.
   static Future<LocalPdfResult> fillPdfForm({
     required File file,
     required Map<String, dynamic> fieldValues,
+    List<PdfFormFieldModel>? newFields,
     bool flatten = false,
     String? outputTitle,
   }) async {
@@ -3007,6 +3108,79 @@ class LocalPdfService {
     final bytes = await file.readAsBytes();
     final doc = _loadPdf(bytes, fileName);
     final count = doc.pages.count;
+
+    if (newFields != null && newFields.isNotEmpty) {
+      for (final nf in newFields) {
+        final pageIdx = (nf.pageNumber - 1).clamp(0, count - 1);
+        final targetPage = doc.pages[pageIdx];
+        final bounds = nf.bounds ?? const Rect.fromLTWH(50, 100, 180, 28);
+        final val = fieldValues.containsKey(nf.name)
+            ? fieldValues[nf.name]
+            : nf.value;
+
+        switch (nf.type) {
+          case PdfFormFieldType.text:
+          case PdfFormFieldType.date:
+            final tf = sf.PdfTextBoxField(targetPage, nf.name, bounds);
+            tf.text = val?.toString() ?? '';
+            doc.form.fields.add(tf);
+            break;
+          case PdfFormFieldType.multilineText:
+            final tf = sf.PdfTextBoxField(targetPage, nf.name, bounds);
+            tf.multiline = true;
+            tf.text = val?.toString() ?? '';
+            doc.form.fields.add(tf);
+            break;
+          case PdfFormFieldType.checkbox:
+            final cb = sf.PdfCheckBoxField(targetPage, nf.name, bounds);
+            cb.isChecked = val == true || val == 'true';
+            doc.form.fields.add(cb);
+            break;
+          case PdfFormFieldType.dropdown:
+            final combo = sf.PdfComboBoxField(targetPage, nf.name, bounds);
+            final opts = nf.options ?? const ['Option 1', 'Option 2'];
+            for (final opt in opts) {
+              combo.items.add(sf.PdfListFieldItem(opt, opt));
+            }
+            if (val != null && val.toString().isNotEmpty) {
+              combo.selectedValue = val.toString();
+            }
+            doc.form.fields.add(combo);
+            break;
+          case PdfFormFieldType.radio:
+            final radio = sf.PdfRadioButtonListField(targetPage, nf.name);
+            final opts = nf.options ?? const ['Option A', 'Option B'];
+            for (int idx = 0; idx < opts.length; idx++) {
+              radio.items.add(
+                sf.PdfRadioButtonListItem(
+                  opts[idx],
+                  Rect.fromLTWH(
+                    bounds.left + (idx * 70),
+                    bounds.top,
+                    18,
+                    18,
+                  ),
+                ),
+              );
+            }
+            if (val != null && val.toString().isNotEmpty) {
+              radio.selectedValue = val.toString();
+            }
+            doc.form.fields.add(radio);
+            break;
+          case PdfFormFieldType.signature:
+            final sig = sf.PdfSignatureField(
+              targetPage,
+              nf.name,
+              bounds: bounds,
+            );
+            doc.form.fields.add(sig);
+            break;
+          default:
+            break;
+        }
+      }
+    }
 
     if (doc.form.fields.count > 0) {
       for (int i = 0; i < doc.form.fields.count; i++) {

@@ -251,36 +251,18 @@ class PreferenceStorage {
     await prefs.remove('${AppConstants.keyLocalUploadedDocs}_$userId');
   }
 
-  // Theme Mode Persistence
+  // Permanent Light Mode (legacy theme preference cleared if present)
   static Future<ThemeMode> getThemeMode() async {
     final prefs = await _instance;
-    final saved = prefs.getString(AppConstants.keyThemeMode);
-    switch (saved) {
-      case 'light':
-        return ThemeMode.light;
-      case 'dark':
-        return ThemeMode.dark;
-      case 'system':
-      default:
-        return ThemeMode.system;
+    if (prefs.containsKey(AppConstants.keyThemeMode)) {
+      await prefs.remove(AppConstants.keyThemeMode);
     }
+    return ThemeMode.light;
   }
 
   static Future<void> setThemeMode(ThemeMode mode) async {
     final prefs = await _instance;
-    String val;
-    switch (mode) {
-      case ThemeMode.light:
-        val = 'light';
-        break;
-      case ThemeMode.dark:
-        val = 'dark';
-        break;
-      case ThemeMode.system:
-        val = 'system';
-        break;
-    }
-    await prefs.setString(AppConstants.keyThemeMode, val);
+    await prefs.setString(AppConstants.keyThemeMode, 'light');
   }
 
   // Language Code Persistence ('en', 'ta', 'hi')

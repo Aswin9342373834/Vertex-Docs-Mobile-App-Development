@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -43,27 +42,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Future<void> _submitRegister() async {
-    // Production release gate: Block public production registration if legal documents are not approved
-    if (kReleaseMode && !LegalConfig.LEGAL_DOCUMENTS_APPROVED) {
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Registration Unavailable'),
-          content: const Text(
-            'Production account registration is temporarily paused pending publication '
-            'of final approved legal documents. Please check back soon or contact support.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('OK'),
-            ),
-          ],
-        ),
-      );
-      return;
-    }
-
     setState(() {
       _showConsentError = !_termsAccepted || !_privacyNoticeAcknowledged;
     });
@@ -271,7 +249,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           // Password
                           CustomTextField(
                             label: 'Password',
-                            hint: 'Create a strong password (6+ chars)',
+                            hint: 'Create a strong password (8+ chars)',
                             controller: _passwordController,
                             isPassword: true,
                             isPasswordVisible: _isPasswordVisible,
@@ -285,8 +263,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               if (value == null || value.isEmpty) {
                                 return 'Password is required';
                               }
-                              if (value.length < 6) {
-                                return 'Password must be at least 6 characters';
+                              if (value.length < 8) {
+                                return 'Password must be at least 8 characters';
                               }
                               return null;
                             },

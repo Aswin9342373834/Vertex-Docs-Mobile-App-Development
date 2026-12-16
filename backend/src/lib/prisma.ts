@@ -5,15 +5,16 @@ declare global {
   var __prisma: PrismaClient | undefined;
 }
 
-const DEFAULT_CONNECTION_LIMIT = 5;
+const DEFAULT_CONNECTION_LIMIT = 3;
 const DEFAULT_POOL_TIMEOUT_SECONDS = 20;
 
 /**
- * Ensures runtime PostgreSQL URLs enforce a bounded connection pool and,
- * when targeting PgBouncer/Supabase transaction pooler (port 6543),
- * enables `pgbouncer=true` so Prisma disables prepared statements safely.
+ * Ensures runtime PostgreSQL URLs enforce a bounded connection pool
+ * (never exhausting Supabase Session Pooler pool_size=15) and, when
+ * targeting PgBouncer/Supabase transaction pooler (port 6543), enables
+ * `pgbouncer=true` so Prisma disables prepared statements safely.
  */
-export function buildBoundedDatasourceUrl(rawUrl?: string): string | undefined {
+export function buildPooledDatasourceUrl(rawUrl?: string): string | undefined {
   if (!rawUrl || !rawUrl.trim()) {
     return undefined;
   }
@@ -25,7 +26,14 @@ export function buildBoundedDatasourceUrl(rawUrl?: string): string | undefined {
     }
 
     if (!parsed.searchParams.has("connection_limit")) {
-      parsed.searchParams.set("connection_limit", String(DEFAULT_CONNECTION_LIMIT));
+      const requested = Number.parseInt(
+        process.env.PRISMA_CONNECTION_LIMIT || String(DEFAULT_CONNECTION_LIMIT),
+        10
+      );
+      const safeLimit = Number.isFinite(requested)
+        ? Math.min(Math.max(requested, 1), 5)
+        : DEFAULT_CONNECTION_LIMIT;
+      parsed.searchParams.set("connection_limit", String(safeLimit));
     }
     if (!parsed.searchParams.has("pool_timeout")) {
       parsed.searchParams.set("pool_timeout", String(DEFAULT_POOL_TIMEOUT_SECONDS));
@@ -40,7 +48,9 @@ export function buildBoundedDatasourceUrl(rawUrl?: string): string | undefined {
   }
 }
 
-const datasourceUrl = buildBoundedDatasourceUrl(process.env.DATABASE_URL);
+export const buildBoundedDatasourceUrl = buildPooledDatasourceUrl;
+
+const datasourceUrl = buildPooledDatasourceUrl(process.env.DATABASE_URL);
 
 export const prisma =
   global.__prisma ||

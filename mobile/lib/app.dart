@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'core/localization/app_localizations.dart';
 import 'core/localization/locale_provider.dart';
 import 'core/services/external_pdf_intent_service.dart';
+import 'core/services/tool_activity_tracker.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_provider.dart';
 import 'features/auth/providers/auth_provider.dart';
@@ -113,51 +114,86 @@ class _VertexDocsAppState extends State<VertexDocsApp> {
               });
             }
           };
-          return Consumer2<ThemeProvider, LocaleProvider>(
-            builder: (context, themeProvider, localeProvider, child) {
-              return MaterialApp(
-                navigatorKey: ExternalPdfIntentService.navigatorKey,
-                navigatorObservers: [_routeObserver],
-                title: 'Vertex Docs',
-                debugShowCheckedModeBanner: false,
-                theme: AppTheme.lightTheme,
-                darkTheme: AppTheme.darkTheme,
-                themeMode: themeProvider.themeMode,
-                locale: localeProvider.locale,
-                supportedLocales: AppLocalizations.supportedLocales,
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                initialRoute: '/',
-                routes: {
-                  '/': (context) => const SplashScreen(),
-                  '/login': (context) => const LoginScreen(),
-                  '/register': (context) => const RegisterScreen(),
-                  '/forgot_password': (context) => const ForgotPasswordScreen(),
-                  '/dashboard': (context) => const DashboardScreen(),
-                  '/documents': (context) => const DocumentsScreen(),
-                  '/editor': (context) => const WordEditorScreen(),
-                  '/upload': (context) => const UploadDocumentScreen(),
-                  '/pdf_tools': (context) => const PdfToolsScreen(),
-                  '/vertex_ai': (context) => const VertexAiDashboardScreen(),
-                  '/ai_chat': (context) => const AiChatScreen(),
-                  '/subscription/upgrade': (context) =>
-                      const UpgradeToProScreen(),
-                  '/subscription/compare': (context) =>
-                      const ComparePlansScreen(),
-                  '/subscription/manage': (context) =>
-                      const ManageSubscriptionScreen(),
-                  '/subscription/expired': (context) =>
-                      const SubscriptionExpiredScreen(),
-                  '/payments/history': (context) =>
-                      const PaymentHistoryScreen(),
-                  '/legal/terms': (context) => const TermsOfServiceScreen(),
-                  '/legal/privacy': (context) => const PrivacyPolicyScreen(),
-                  '/admin': (context) => const AdminDashboardScreen(),
-                },
-              );
-            },
+          return _LifecycleHeartbeatBridge(
+            child: Consumer2<ThemeProvider, LocaleProvider>(
+              builder: (context, themeProvider, localeProvider, child) {
+                return MaterialApp(
+                  navigatorKey: ExternalPdfIntentService.navigatorKey,
+                  navigatorObservers: [_routeObserver],
+                  title: 'Vertex Docs',
+                  debugShowCheckedModeBanner: false,
+                  theme: AppTheme.lightTheme,
+                  themeMode: ThemeMode.light,
+                  locale: localeProvider.locale,
+                  supportedLocales: AppLocalizations.supportedLocales,
+                  localizationsDelegates: AppLocalizations.localizationsDelegates,
+                  initialRoute: '/',
+                  routes: {
+                    '/': (context) => const SplashScreen(),
+                    '/login': (context) => const LoginScreen(),
+                    '/register': (context) => const RegisterScreen(),
+                    '/forgot_password': (context) => const ForgotPasswordScreen(),
+                    '/dashboard': (context) => const DashboardScreen(),
+                    '/documents': (context) => const DocumentsScreen(),
+                    '/editor': (context) => const WordEditorScreen(),
+                    '/upload': (context) => const UploadDocumentScreen(),
+                    '/pdf_tools': (context) => const PdfToolsScreen(),
+                    '/vertex_ai': (context) => const VertexAiDashboardScreen(),
+                    '/ai_chat': (context) => const AiChatScreen(),
+                    '/subscription/upgrade': (context) =>
+                        const UpgradeToProScreen(),
+                    '/subscription/compare': (context) =>
+                        const ComparePlansScreen(),
+                    '/subscription/manage': (context) =>
+                        const ManageSubscriptionScreen(),
+                    '/subscription/expired': (context) =>
+                        const SubscriptionExpiredScreen(),
+                    '/payments/history': (context) =>
+                        const PaymentHistoryScreen(),
+                    '/legal/terms': (context) => const TermsOfServiceScreen(),
+                    '/legal/privacy': (context) => const PrivacyPolicyScreen(),
+                    '/admin': (context) => const AdminDashboardScreen(),
+                  },
+                );
+              },
+            ),
           );
         },
       ),
     );
   }
+}
+
+class _LifecycleHeartbeatBridge extends StatefulWidget {
+  final Widget child;
+  const _LifecycleHeartbeatBridge({required this.child});
+
+  @override
+  State<_LifecycleHeartbeatBridge> createState() =>
+      _LifecycleHeartbeatBridgeState();
+}
+
+class _LifecycleHeartbeatBridgeState extends State<_LifecycleHeartbeatBridge>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    context.read<AuthProvider>().handleAppLifecycleState(state);
+    ToolActivityTracker.handleAppLifecycleState(state);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

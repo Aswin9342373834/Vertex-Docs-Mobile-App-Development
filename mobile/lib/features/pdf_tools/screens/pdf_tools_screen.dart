@@ -1394,7 +1394,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       ),
       PdfToolModel(
         title: 'PDF Reader',
-        subtitle: 'Smooth viewing, text search & night mode',
+        subtitle: 'Smooth viewing, text search & bookmarks',
         categoryName: 'Organize PDF',
         badge: 'ACTIVE TOOL',
         isActive: true,

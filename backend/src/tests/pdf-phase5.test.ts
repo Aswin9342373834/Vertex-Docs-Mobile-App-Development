@@ -1,4 +1,5 @@
 import http from "http";
+import crypto from "crypto";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import { app } from "../app";
 import { prisma } from "../lib/prisma";
@@ -15,6 +16,63 @@ function assert(condition: boolean, message: string): void {
   if (!condition) {
     throw new Error(`Assertion failed: ${message}`);
   }
+}
+
+function derLen(len: number): Buffer {
+  if (len < 0x80) return Buffer.from([len]);
+  const bytes: number[] = [];
+  let temp = len;
+  while (temp > 0) {
+    bytes.unshift(temp & 0xff);
+    temp >>= 8;
+  }
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function derWrap(tag: number, content: Buffer): Buffer {
+  return Buffer.concat([Buffer.from([tag]), derLen(content.length), content]);
+}
+
+function formatAsn1UtcTime(date: Date): Buffer {
+  const yy = String(date.getUTCFullYear() % 100).padStart(2, "0");
+  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(date.getUTCDate()).padStart(2, "0");
+  const hh = String(date.getUTCHours()).padStart(2, "0");
+  const min = String(date.getUTCMinutes()).padStart(2, "0");
+  const ss = String(date.getUTCSeconds()).padStart(2, "0");
+  return Buffer.from(`${yy}${mm}${dd}${hh}${min}${ss}Z`, "ascii");
+}
+
+function createSelfSignedX509CertPem(commonName: string): string {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const spkiDer = publicKey.export({ type: "spki", format: "der" }) as Buffer;
+  // sha256WithRSAEncryption AlgorithmIdentifier (1.2.840.113549.1.1.11 + NULL)
+  const sigAlgDer = Buffer.from("300d06092a864886f70d01010b0500", "hex");
+  const versionDer = derWrap(0xa0, derWrap(0x02, Buffer.from([0x02]))); // v3
+  const serialDer = derWrap(0x02, Buffer.from([0x01]));
+  const cnOid = Buffer.from("0603550403", "hex"); // 2.5.4.3
+  const cnAttr = derWrap(0x30, Buffer.concat([cnOid, derWrap(0x0c, Buffer.from(commonName, "utf8"))]));
+  const nameDer = derWrap(0x30, derWrap(0x31, cnAttr));
+
+  const now = new Date();
+  const notBefore = new Date(now.getTime() - 24 * 3600 * 1000);
+  const notAfter = new Date(now.getTime() + 365 * 24 * 3600 * 1000);
+  const validityDer = derWrap(
+    0x30,
+    Buffer.concat([derWrap(0x17, formatAsn1UtcTime(notBefore)), derWrap(0x17, formatAsn1UtcTime(notAfter))])
+  );
+
+  const tbs = derWrap(
+    0x30,
+    Buffer.concat([versionDer, serialDer, sigAlgDer, nameDer, validityDer, nameDer, spkiDer])
+  );
+  const signature = crypto.createSign("SHA256").update(tbs).sign(privateKey);
+  const sigBitString = derWrap(0x03, Buffer.concat([Buffer.from([0x00]), signature]));
+  const certDer = derWrap(0x30, Buffer.concat([tbs, sigAlgDer, sigBitString]));
+  const b64 = certDer.toString("base64").match(/.{1,64}/g)!.join("\n");
+  return `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`;
 }
 
 async function createSamplePdf(pageCount: number, label: string): Promise<Buffer> {
@@ -69,6 +127,8 @@ async function runPhase5PdfTestSuite() {
         email: testUserEmail,
         password: testPassword,
         fullName: "Phase 5 Security Tester",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
       }),
     });
     const regData = (await regRes.json()) as any;
@@ -92,6 +152,8 @@ async function runPhase5PdfTestSuite() {
         email: userBEmail,
         password: testPassword,
         fullName: "Phase 5 Secondary Tester",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
       }),
     });
     const regDataB = (await regResB.json()) as any;
@@ -262,16 +324,31 @@ async function runPhase5PdfTestSuite() {
     }
 
     // ==========================================================
-    // 7. POST /api/pdf/sign: Digital signature with certificate data
+    // 7. POST /api/pdf/sign: Rejects invalid certificate & verifies valid X.509 cert
     // ==========================================================
     try {
       const samplePdf = await createSamplePdf(2, "Digital Sign Test");
-      const dummyCert = Buffer.alloc(64, 0x5a); // 64-byte binary certificate buffer
+      const invalidCert = Buffer.alloc(64, 0x5a); // Non-X.509, non-PKCS#12 dummy payload
 
+      const badForm = new FormData();
+      badForm.append("file", toBlob(samplePdf), "doc_invalid_cert.pdf");
+      badForm.append("type", "digital");
+      badForm.append("certificateBase64", `data:application/x-pkcs12;base64,${invalidCert.toString("base64")}`);
+      badForm.append("signerName", "Dr. Jane Doe");
+      badForm.append("reason", "Invalid Certificate Negative Check");
+
+      const badRes = await fetch(`${baseUrl}/pdf/sign`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: badForm,
+      });
+      assert(badRes.status === 400, `Expected invalid certificate to be rejected with 400, got ${badRes.status}`);
+
+      const validCertPem = createSelfSignedX509CertPem("Dr. Jane Doe");
       const form = new FormData();
       form.append("file", toBlob(samplePdf), "doc_cert.pdf");
       form.append("type", "digital");
-      form.append("certificateBase64", `data:application/x-pkcs12;base64,${dummyCert.toString("base64")}`);
+      form.append("certificateBase64", Buffer.from(validCertPem, "utf8").toString("base64"));
       form.append("signerName", "Dr. Jane Doe");
       form.append("reason", "Official Verification & Audit Approval");
 
@@ -282,14 +359,14 @@ async function runPhase5PdfTestSuite() {
       });
 
       const data = (await res.json()) as any;
-      assert(res.status === 200, `Expected 200, got ${res.status}`);
+      assert(res.status === 200, `Expected 200 for valid X.509 certificate, got ${res.status}`);
       assert(data.type === "digital", "Signature type is digital");
       assert(data.signatureDetails.isCryptographicallyVerified === true, "Marked as cryptographically verified");
       assert(data.signatureDetails.signerName === "Dr. Jane Doe", "Signer name preserved");
 
-      results.push({ name: "7. POST /api/pdf/sign stamps verified digital signature badge", passed: true });
+      results.push({ name: "7. POST /api/pdf/sign rejects invalid cert and verifies valid X.509 certificate", passed: true });
     } catch (e: any) {
-      results.push({ name: "7. POST /api/pdf/sign stamps verified digital signature badge", passed: false, error: e.message });
+      results.push({ name: "7. POST /api/pdf/sign rejects invalid cert and verifies valid X.509 certificate", passed: false, error: e.message });
     }
 
     // ==========================================================

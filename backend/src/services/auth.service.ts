@@ -27,6 +27,8 @@ import {
 } from "../types/auth.types";
 import { EmailService } from "./email.service";
 import { AdminAuditService } from "./admin-audit.service";
+import { PresenceService } from "./presence.service";
+import { adminEventsBus } from "./admin-events.service";
 import { checkAndStartPasswordResetCooldown } from "../middlewares/rate-limiter";
 import {
   isAdminRole,
@@ -192,6 +194,9 @@ export class AuthService {
       },
     });
 
+    await PresenceService.recordHeartbeat(user.id).catch(() => {});
+    adminEventsBus.emitDomainEvent("USER_REGISTERED");
+
     const hasCloudAccess =
       (user.storagePlan || "").toUpperCase() === "SUBSCRIPTION" &&
       (user.subscriptionStatus || "").toUpperCase() === "ACTIVE";
@@ -218,24 +223,61 @@ export class AuthService {
   }
 
   /**
+   * Looks up a user by normalized email, falling back to case-insensitive match
+   * for legacy rows that may have mixed-case email values in PostgreSQL.
+   */
+  private static async findUserByEmailNormalized(rawEmail: string) {
+    const normalized = rawEmail.trim().toLowerCase();
+    const exact = await prisma.user.findUnique({
+      where: { email: normalized },
+    });
+    if (exact) return exact;
+
+    const candidates = await prisma.user.findMany({
+      where: { email: { equals: normalized, mode: "insensitive" } },
+      take: 2,
+    });
+    if (candidates.length === 1) {
+      return candidates[0];
+    }
+    return null;
+  }
+
+  /**
    * Authenticates user credentials and issues an access token + hashed refresh token.
    */
   public static async login(
     input: LoginInput & { userAgent?: string }
   ): Promise<LoginResponse> {
-    const user = await prisma.user.findUnique({
-      where: { email: input.email },
-    });
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const user = await this.findUserByEmailNormalized(normalizedEmail);
 
     if (!user || !user.passwordHash) {
       await verifyPassword(input.password, DUMMY_BCRYPT_HASH);
+      const failureReason = !user ? "USER_NOT_FOUND" : "NO_PASSWORD_HASH";
       await AdminAuditService.recordLoginAttempt({
-        email: input.email,
+        userId: user?.id ?? null,
+        email: user?.email ?? normalizedEmail,
+        role: user?.role ?? null,
         success: false,
-        failureReason: "INVALID_CREDENTIALS",
+        failureReason,
         ipAddress: input.ipAddress,
         userAgent: input.userAgent,
       });
+      if (user && isAdminRole(user.role)) {
+        await AdminAuditService.log({
+          actorId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          action: "ADMIN_LOGIN_FAILED",
+          targetType: "USER",
+          targetId: user.id,
+          result: "FAILURE",
+          metadata: { reason: failureReason },
+          ipAddress: input.ipAddress,
+          userAgent: input.userAgent,
+        });
+      }
       throw new AppError(
         401,
         "Unauthorized",
@@ -355,6 +397,7 @@ export class AuthService {
       status === "EXPIRED" ||
       hasPastExpiry ||
       (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
+
     const hasCloudAccess = isPaidPlan && !isExpired && status !== "FREE";
     const adminPermissions = isAdminRole(user.role)
       ? [
@@ -365,6 +408,9 @@ export class AuthService {
           ),
         ]
       : undefined;
+
+    await PresenceService.recordHeartbeat(user.id).catch(() => {});
+    adminEventsBus.emitDomainEvent("USER_LOGIN");
 
     return {
       message: "Login successful",
@@ -570,6 +616,9 @@ export class AuthService {
       status === "EXPIRED" ||
       hasPastExpiry ||
       (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
+    await PresenceService.recordHeartbeat(user.id).catch(() => {});
+    adminEventsBus.emitDomainEvent("USER_LOGIN");
+
     const hasCloudAccess = isPaidPlan && !isExpired && status !== "FREE";
 
     return {
@@ -672,6 +721,35 @@ export class AuthService {
         where: { id: record.id },
         data: { revoked: true },
       });
+
+      const user = await prisma.user.findUnique({
+        where: { id: record.userId },
+        select: { id: true, email: true, role: true },
+      });
+
+      if (user) {
+        await AdminAuditService.recordLoginAttempt({
+          userId: user.id,
+          email: user.email,
+          role: user.role,
+          success: true,
+          failureReason: "LOGOUT",
+          ipAddress: record.ipAddress,
+        });
+      }
+
+      const remainingSessions = await prisma.refreshToken.count({
+        where: {
+          userId: record.userId,
+          revoked: false,
+          expiresAt: { gt: new Date() },
+        },
+      });
+
+      if (remainingSessions === 0) {
+        await PresenceService.markOffline(record.userId).catch(() => {});
+      }
+      adminEventsBus.emitDomainEvent("USER_LOGOUT");
     }
 
     return { message: "Logged out successfully" };
@@ -866,6 +944,24 @@ export class AuthService {
       data: { revoked: true },
     });
 
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, role: true },
+    });
+
+    if (user) {
+      await AdminAuditService.recordLoginAttempt({
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+        success: true,
+        failureReason: "LOGOUT",
+      });
+    }
+
+    await PresenceService.markOffline(userId).catch(() => {});
+    adminEventsBus.emitDomainEvent("USER_LOGOUT");
+
     return { message: "All sessions have been revoked successfully" };
   }
 
@@ -956,9 +1052,7 @@ export class AuthService {
       );
     }
 
-    const user = await prisma.user.findUnique({
-      where: { email: normalizedEmail },
-    });
+    const user = await this.findUserByEmailNormalized(normalizedEmail);
 
     if (!user || !user.isActive) {
       return {
@@ -1022,9 +1116,7 @@ export class AuthService {
     const otp = input.otp.trim();
     const now = new Date();
 
-    const user = await prisma.user.findUnique({
-      where: { email: normalizedEmail },
-    });
+    const user = await this.findUserByEmailNormalized(normalizedEmail);
 
     if (!user || !user.isActive) {
       throw new AppError(400, "InvalidOtp", "Invalid or expired verification code.");

@@ -80,6 +80,8 @@ model User {
   supportTicketMessages    SupportTicketMessage[]
   announcements            Announcement[]
   adminSseTickets          AdminSseTicket[]
+  userPresence             UserPresence?
+  toolUsageSessions        ToolUsageSession[]
 
   @@map("users")
 }
@@ -141,6 +143,18 @@ model PasswordResetOtp {
   @@index([normalizedEmail, consumedAt, createdAt])
   @@index([expiresAt])
   @@map("password_reset_otps")
+}
+
+model UserPresence {
+  id         String   @id @default(uuid())
+  userId     String   @unique @map("user_id")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status     String   @default("ONLINE")
+  lastSeenAt DateTime @default(now()) @map("last_seen_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@index([lastSeenAt])
+  @@map("user_presences")
 }
 
 model PasswordResetToken {
@@ -804,4 +818,35 @@ model AdminSseTicket {
   @@index([expiresAt])
   @@index([userId])
   @@map("admin_sse_tickets")
+}
+
+// ==============================================================================
+// USER ACTIVITY TRACKING & TOOL USAGE ANALYTICS (ADDITIVE)
+// ==============================================================================
+
+model ToolUsageSession {
+  id              String    @id @default(uuid())
+  userId          String    @map("user_id")
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  toolId          String    @map("tool_id")
+  toolName        String    @map("tool_name")
+  sessionId       String    @unique @map("session_id")
+  startedAt       DateTime  @default(now()) @map("started_at")
+  endedAt         DateTime? @map("ended_at")
+  lastHeartbeatAt DateTime  @default(now()) @map("last_heartbeat_at")
+  durationSeconds Int       @default(0) @map("duration_seconds")
+  activeSeconds   Int       @default(0) @map("active_seconds")
+  status          String    @default("ACTIVE") // "ACTIVE" | "COMPLETED" | "FAILED" | "CANCELLED" | "INTERRUPTED"
+  operationResult String?   @map("operation_result")
+  metadata        Json?
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@index([toolName])
+  @@index([toolId])
+  @@index([status])
+  @@index([startedAt])
+  @@index([userId, startedAt])
+  @@map("tool_usage_sessions")
 }

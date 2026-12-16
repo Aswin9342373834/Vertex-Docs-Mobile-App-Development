@@ -77,6 +77,8 @@ async function runTestSuite() {
         body: JSON.stringify({
           email: testEmail.toUpperCase(),
           password: "AnotherPassword456!",
+          termsAccepted: true,
+          privacyNoticeAcknowledged: true,
         }),
       });
       const data = (await res.json()) as any;
@@ -131,7 +133,10 @@ async function runTestSuite() {
 
       assert(res.status === 401, `Expected status 401, got ${res.status}`);
       assert(data.error === "Unauthorized", `Expected error "Unauthorized", got "${data.error}"`);
-      assert(data.message.toLowerCase().includes("incorrect password"), `Expected incorrect password message, got "${data.message}"`);
+      assert(
+        data.message.toLowerCase().includes("invalid email or password"),
+        `Expected invalid credentials message, got "${data.message}"`
+      );
 
       results.push({ name: "4. Incorrect password", passed: true });
     } catch (err: any) {
@@ -152,8 +157,11 @@ async function runTestSuite() {
       });
       const data = (await res.json()) as any;
 
-      assert(res.status === 404, `Expected status 404 for unknown email, got ${res.status}`);
-      assert(data.message.toLowerCase().includes("register"), `Expected message to mention registering, got "${data.message}"`);
+      assert(res.status === 401, `Expected status 401 for unknown email (enumeration protection), got ${res.status}`);
+      assert(
+        data.message.toLowerCase().includes("invalid email or password"),
+        `Expected generic invalid credentials message, got "${data.message}"`
+      );
 
       results.push({ name: "5. Unknown email", passed: true });
     } catch (err: any) {
@@ -359,7 +367,10 @@ async function runTestSuite() {
       const data = (await res.json()) as any;
 
       assert(res.status === 401, `Expected status 401 with old password, got ${res.status}`);
-      assert(data.message.toLowerCase().includes("incorrect password"), "Expected incorrect password message");
+      assert(
+        data.message.toLowerCase().includes("invalid email or password"),
+        `Expected invalid credentials message, got "${data.message}"`
+      );
 
       results.push({ name: "13. Login with the old password", passed: true });
     } catch (err: any) {
@@ -386,6 +397,27 @@ async function runTestSuite() {
       results.push({ name: "14. Refresh token revocation after password reset", passed: true });
     } catch (err: any) {
       results.push({ name: "14. Refresh token revocation after password reset", passed: false, error: err.message });
+    }
+
+    // -------------------------------------------------------------
+    // Scenario 15: Case-Insensitive / Padded Email Login Normalization
+    // -------------------------------------------------------------
+    try {
+      const res = await fetch(`${baseUrl}/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: `  ${testEmail.toUpperCase()}  `,
+          password: newPassword,
+        }),
+      });
+      const data = (await res.json()) as any;
+      assert(res.status === 200, `Expected 200 for case-insensitive login, got ${res.status}`);
+      assert(data.user?.email === testEmail.toLowerCase(), "Returned email should match normalized lowercase");
+
+      results.push({ name: "15. Case-insensitive email login", passed: true });
+    } catch (err: any) {
+      results.push({ name: "15. Case-insensitive email login", passed: false, error: err.message });
     }
 
   } finally {

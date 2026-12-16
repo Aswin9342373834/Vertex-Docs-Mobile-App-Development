@@ -194,7 +194,13 @@ async function runLiveVerification() {
     const regResA = await fetch(`${gatewayUrl}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: userAEmail, password: "Password123!", fullName: "Alice User" }),
+      body: JSON.stringify({
+        email: userAEmail,
+        password: "Password123!",
+        fullName: "Alice User",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
+      }),
     });
     const regBodyA: any = await regResA.json();
     userAToken = regBodyA.accessToken;
@@ -204,7 +210,13 @@ async function runLiveVerification() {
     const regResB = await fetch(`${gatewayUrl}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: userBEmail, password: "Password123!", fullName: "Bob User" }),
+      body: JSON.stringify({
+        email: userBEmail,
+        password: "Password123!",
+        fullName: "Bob User",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
+      }),
     });
     const regBodyB: any = await regResB.json();
     userBToken = regBodyB.accessToken;

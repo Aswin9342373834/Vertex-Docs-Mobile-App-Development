@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vertexdoxs/core/localization/app_localizations.dart';
 import 'package:vertexdoxs/core/localization/locale_provider.dart';
 import 'package:vertexdoxs/core/theme/app_theme.dart';
 import 'package:vertexdoxs/core/theme/theme_provider.dart';
@@ -14,7 +15,11 @@ import 'package:vertexdoxs/features/admin/services/admin_api_service.dart';
 import 'package:vertexdoxs/features/auth/models/user_model.dart';
 import 'package:vertexdoxs/features/auth/providers/auth_provider.dart';
 import 'package:vertexdoxs/features/auth/screens/login_screen.dart';
+import 'package:vertexdoxs/features/dashboard/widgets/dashboard_header.dart';
 import 'package:vertexdoxs/features/documents/providers/document_provider.dart';
+import 'package:vertexdoxs/features/notifications/widgets/notifications_sheet.dart';
+import 'package:vertexdoxs/features/profile/models/user_profile_model.dart';
+import 'package:vertexdoxs/features/profile/screens/profile_screen.dart';
 import 'package:vertexdoxs/features/splash/screens/splash_screen.dart';
 
 class _StubAuthProvider extends AuthProvider {
@@ -53,6 +58,13 @@ class _FakeAdminApiService implements AdminApiService {
   bool failStats = false;
   Duration statsDelay = Duration.zero;
   List<Map<String, dynamic>> stubRecentActivity = const [];
+  bool stubPresenceEnabled = false;
+  int loginHistoryCalls = 0;
+  bool createAnnouncementCalled = false;
+  bool supportReplyCalled = false;
+  bool updateAdminDetailsCalled = false;
+  String? updatedUserRoleId;
+  String? updatedUserRoleValue;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -69,6 +81,7 @@ class _FakeAdminApiService implements AdminApiService {
       totalUsers: 50,
       activeUsers: 48,
       suspendedUsers: 2,
+      totalAdmins: 3,
       newRegistrations: 4,
       freeUsers: 40,
       premiumUsers: 10,
@@ -79,6 +92,9 @@ class _FakeAdminApiService implements AdminApiService {
       totalStorageBytes: 1024000,
       completedDocumentOps: 20,
       failedDocumentOps: 0,
+      pdfConversions: 7,
+      pdfCompressions: 5,
+      pdfMerges: 8,
       aiRequests: 10,
       databaseStatus: 'ONLINE',
       aiStatus: 'ONLINE',
@@ -180,6 +196,21 @@ class _FakeAdminApiService implements AdminApiService {
   }
 
   @override
+  Future<Map<String, dynamic>> getUserDetail(String userId) async => {
+    'id': userId,
+    'email': 'ops@example.com',
+    'fullName': 'Ops Admin',
+    'role': 'OPERATIONS_ADMIN',
+    'storagePlan': 'FREE',
+    'subscriptionStatus': 'FREE',
+    'documentCount': 3,
+    'aiRequestsToday': 1,
+    'deletionRequested': true,
+    'deletionReason': 'No longer needed',
+    'operationStats': {'completed': 5, 'failed': 0},
+  };
+
+  @override
   Future<List<AdminUserItem>> listUsers({
     int page = 1,
     int limit = 20,
@@ -187,7 +218,7 @@ class _FakeAdminApiService implements AdminApiService {
     String? role,
     String? status,
   }) async {
-    return [
+    final all = [
       AdminUserItem(
         id: 'ops_1',
         email: 'ops@example.com',
@@ -200,7 +231,27 @@ class _FakeAdminApiService implements AdminApiService {
         useCustomPermissions: true,
         customPermissions: const ['DASHBOARD_VIEW', 'USERS_VIEW'],
       ),
+      AdminUserItem(
+        id: 'user_1',
+        email: 'regular@example.com',
+        fullName: 'Regular User',
+        role: 'USER',
+        isActive: true,
+        storagePlan: 'FREE',
+        subscriptionStatus: 'FREE',
+        storageUsedBytes: '0',
+      ),
     ];
+    if (role != null && role != 'ALL') {
+      return all.where((u) => u.role.toUpperCase() == role.toUpperCase()).toList();
+    }
+    return all;
+  }
+
+  @override
+  Future<void> updateUserRole(String userId, String role) async {
+    updatedUserRoleId = userId;
+    updatedUserRoleValue = role;
   }
 
   @override
@@ -226,6 +277,158 @@ class _FakeAdminApiService implements AdminApiService {
     updatePermsCalled = true;
     updatedPermissions = permissions;
     return {'id': userId, 'effectivePermissions': permissions};
+  }
+
+  @override
+  Future<List<AdminLoginHistoryItem>> getLoginHistory({
+    int limit = 50,
+    String? success,
+  }) async {
+    loginHistoryCalls += 1;
+    return [
+      AdminLoginHistoryItem(
+        id: 'lh_1',
+        email: 'user@example.com',
+        role: 'USER',
+        success: true,
+        failureReason: null,
+        createdAt: DateTime(2026, 12, 8, 15, 0),
+      ),
+      AdminLoginHistoryItem(
+        id: 'lh_2',
+        email: 'sa@example.com',
+        role: 'SUPER_ADMIN',
+        success: true,
+        failureReason: 'LOGOUT',
+        createdAt: DateTime(2026, 12, 8, 15, 5),
+      ),
+    ];
+  }
+
+  @override
+  Future<List<AdminUserItem>> listAdmins() async =>
+      (await listUsers(limit: 50))
+          .where((u) => u.role.toUpperCase() != 'USER')
+          .toList();
+
+  @override
+  Future<void> updateAdminDetails(
+    String adminId, {
+    String? fullName,
+    bool? isActive,
+  }) async {
+    updateAdminDetailsCalled = true;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getNotifications() async => [
+    {
+      'id': 'n1',
+      'title': 'System Notice',
+      'message': 'Scheduled maintenance window.',
+      'status': 'DRAFT',
+      'category': 'MAINTENANCE',
+      'severity': 'WARNING',
+    },
+  ];
+
+  @override
+  Future<void> createAnnouncement({
+    required String title,
+    required String message,
+    String category = 'GENERAL',
+    String severity = 'INFO',
+    String status = 'DRAFT',
+  }) async {
+    createAnnouncementCalled = true;
+  }
+
+  @override
+  Future<void> deleteAnnouncement(String id) async {}
+
+  @override
+  Future<List<Map<String, dynamic>>> getSupportTickets({
+    String? status,
+  }) async => [
+    {
+      'id': 't1',
+      'subject': 'PDF Export Help',
+      'userEmail': 'user@example.com',
+      'status': 'OPEN',
+      'priority': 'HIGH',
+    },
+  ];
+
+  @override
+  Future<Map<String, dynamic>> getSupportTicketDetail(String id) async => {
+    'id': id,
+    'subject': 'PDF Export Help',
+    'status': 'OPEN',
+    'priority': 'HIGH',
+    'messages': [
+      {'senderRole': 'USER', 'message': 'Need help exporting', 'isInternalNote': false},
+    ],
+  };
+
+  @override
+  Future<void> updateSupportTicket(
+    String id, {
+    String? status,
+    String? priority,
+  }) async {}
+
+  @override
+  Future<void> replySupportTicket(
+    String id,
+    String message, {
+    bool isInternalNote = false,
+  }) async {
+    supportReplyCalled = true;
+  }
+
+  @override
+  Future<Map<String, dynamic>> getSystemSettings() async => {
+    'maintenanceBannerEnabled': false,
+    'maintenanceMessage': '',
+  };
+
+  @override
+  Future<Map<String, dynamic>> updateSystemSettings({
+    bool? maintenanceBannerEnabled,
+    String? maintenanceMessage,
+  }) async => {
+    'maintenanceBannerEnabled': maintenanceBannerEnabled == true,
+    'maintenanceMessage': maintenanceMessage ?? '',
+  };
+
+  @override
+  Future<Map<String, dynamic>> getPresence() async {
+    if (!stubPresenceEnabled) {
+      throw UnimplementedError('Presence stub disabled for legacy snapshot test');
+    }
+    return {
+      'onlineCount': 1,
+      'offlineCount': 49,
+      'activeSessionsCount': 1,
+      'onlineUsers': [
+        {
+          'id': 'u_1',
+          'fullName': 'Live User',
+          'email': 'liveuser@example.com',
+          'role': 'USER',
+          'activeSessionCount': 1,
+        },
+      ],
+      'recentAuthEvents': [
+        {
+          'id': 'ev_1',
+          'eventType': 'LOGOUT',
+          'email': 'liveuser@example.com',
+          'role': 'USER',
+          'createdAt': '2026-12-08T10:00:00Z',
+        },
+      ],
+    };
   }
 }
 
@@ -278,6 +481,7 @@ void main() {
           'totalUsers': 90,
           'activeUsers': 88,
           'suspendedUsers': 2,
+          'totalAdmins': 4,
           'newRegistrations': 5,
           'freeSubscriptions': 80,
           'premiumSubscriptions': 10,
@@ -288,6 +492,9 @@ void main() {
           'totalStorageBytes': 2048000,
           'completedDocumentOps': 40,
           'failedDocumentOps': 2,
+          'pdfConversions': 12,
+          'pdfCompressions': 14,
+          'pdfMerges': 14,
           'aiRequests': 15,
         },
         'system': {
@@ -300,6 +507,10 @@ void main() {
         'recentActivity': [],
       });
       expect(stats.totalUsers, 90);
+      expect(stats.totalAdmins, 4);
+      expect(stats.pdfConversions, 12);
+      expect(stats.pdfCompressions, 14);
+      expect(stats.pdfMerges, 14);
       expect(stats.verifiedRevenuePaise, 49900);
       expect(stats.databaseStatus, 'ONLINE');
       expect(stats.aiStatus, 'OFFLINE');
@@ -320,7 +531,6 @@ void main() {
           ],
           child: MaterialApp(
             theme: AppTheme.lightTheme,
-            darkTheme: AppTheme.darkTheme,
             home: const AdminDashboardScreen(),
           ),
         ),
@@ -332,7 +542,7 @@ void main() {
     });
 
     testWidgets(
-      'SUPER_ADMIN renders AdminDashboardScreen in Dark and Light mode and captures screenshots',
+      'SUPER_ADMIN renders AdminDashboardScreen in permanent Light Mode without Dark Mode toggle',
       (tester) async {
         tester.view.physicalSize = const Size(540, 1080);
         tester.view.devicePixelRatio = 1.0;
@@ -382,7 +592,6 @@ void main() {
                 key: key,
                 child: MaterialApp(
                   theme: AppTheme.lightTheme,
-                  darkTheme: AppTheme.darkTheme,
                   themeMode: tp.themeMode,
                   home: AdminDashboardScreen(
                     enableAutoRefresh: false,
@@ -399,6 +608,8 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Overview'), findsOneWidget);
+        expect(find.byTooltip('Switch to Dark Mode'), findsNothing);
+        expect(find.byTooltip('Switch to Light Mode'), findsNothing);
 
         final outDir = Directory(
           r'C:\Users\aswin\.gemini\antigravity\brain\dede5056-190e-480c-b4c0-4f79389703fe\screenshots',
@@ -413,21 +624,6 @@ void main() {
             );
             File('${outDir.path}\\admin_mobile_light.png')
                 .writeAsBytesSync(bytesLight!.buffer.asUint8List());
-          });
-
-          await tester.runAsync(
-            () => themeProvider.setThemeMode(ThemeMode.dark),
-          );
-          await tester.pumpAndSettle();
-          await tester.runAsync(() async {
-            final boundaryDark =
-                key.currentContext!.findRenderObject() as RenderRepaintBoundary;
-            final imgDark = await boundaryDark.toImage(pixelRatio: 1.0);
-            final bytesDark = await imgDark.toByteData(
-              format: ui.ImageByteFormat.png,
-            );
-            File('${outDir.path}\\admin_mobile_dark.png')
-                .writeAsBytesSync(bytesDark!.buffer.asUint8List());
           });
         }
       },
@@ -449,7 +645,7 @@ void main() {
     });
 
     testWidgets(
-      'LoginScreen routes USER to /dashboard and SUPER_ADMIN / restricted admin to /admin',
+      'LoginScreen routes USER, ADMIN, and SUPER_ADMIN to unified /dashboard',
       (tester) async {
         tester.view.physicalSize = const Size(540, 1280);
         tester.view.devicePixelRatio = 1.0;
@@ -505,9 +701,15 @@ void main() {
         );
         expect(
           await runLoginRouting(
+            UserModel(id: 'a1', email: 'a@example.com', role: 'ADMIN'),
+          ),
+          '/dashboard',
+        );
+        expect(
+          await runLoginRouting(
             UserModel(id: 's1', email: 's@example.com', role: 'SUPER_ADMIN'),
           ),
-          '/admin',
+          '/dashboard',
         );
         expect(
           await runLoginRouting(
@@ -518,13 +720,13 @@ void main() {
               adminPermissions: const ['DASHBOARD_VIEW', 'SUPPORT_VIEW'],
             ),
           ),
-          '/admin',
+          '/dashboard',
         );
       },
     );
 
     testWidgets(
-      'SplashScreen cold-start routes authenticated SUPER_ADMIN to /admin and USER to /dashboard',
+      'SplashScreen cold-start routes authenticated SUPER_ADMIN, ADMIN, and USER to unified /dashboard',
       (tester) async {
         Future<String?> runSplash(UserModel user) async {
           String? landed;
@@ -568,7 +770,13 @@ void main() {
           await runSplash(
             UserModel(id: 'sa1', email: 'sa@example.com', role: 'SUPER_ADMIN'),
           ),
-          '/admin',
+          '/dashboard',
+        );
+        expect(
+          await runSplash(
+            UserModel(id: 'a1', email: 'a@example.com', role: 'ADMIN'),
+          ),
+          '/dashboard',
         );
         expect(
           await runSplash(
@@ -786,12 +994,66 @@ void main() {
 
         await tester.tap(find.text('Login History'));
         await tester.pumpAndSettle();
-        expect(find.text('ADMIN_LOGIN_SUCCESS'), findsOneWidget);
+        expect(fakeApi.loginHistoryCalls, greaterThanOrEqualTo(1));
+        expect(find.text('LOGIN'), findsOneWidget);
+        expect(find.text('LOGOUT'), findsWidgets);
+        expect(find.textContaining('user@example.com'), findsOneWidget);
         expect(find.text('USER_STATUS_UPDATED'), findsNothing);
 
         await tester.tap(find.text('Settings').last);
         await tester.pumpAndSettle();
         expect(find.text('Administrator Profile'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Users tab renders presence pills, search bar, filters, and user list without layout failure under AppTheme',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final auth = _StubAuthProvider(
+          UserModel(
+            id: 'sa1',
+            email: 'sa@example.com',
+            fullName: 'Super Admin',
+            role: 'SUPER_ADMIN',
+          ),
+        );
+        final fakeApi = _FakeAdminApiService()..stubPresenceEnabled = true;
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(value: auth),
+              ChangeNotifierProvider(create: (_) => ThemeProvider()),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: AdminDashboardScreen(
+                enableAutoRefresh: false,
+                apiService: fakeApi,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Users'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Admin • User Management'), findsOneWidget);
+        expect(find.text('Online: 1'), findsOneWidget);
+        expect(find.text('Active Sessions: 1'), findsOneWidget);
+        expect(find.text('Search'), findsOneWidget);
+        expect(find.text('Ops Admin'), findsOneWidget);
+
+        // Verify tapping a user opens the detail bottom sheet without layout errors
+        await tester.tap(find.text('Ops Admin'));
+        await tester.pumpAndSettle();
+        expect(find.text('Clear Request'), findsOneWidget);
+        expect(find.text('Approve & Deactivate'), findsOneWidget);
       },
     );
 
@@ -879,6 +1141,474 @@ void main() {
         await tester.pump(const Duration(milliseconds: 120));
         await tester.pumpAndSettle();
         expect(find.text('No recent activity recorded.'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Overview displays live presence and recent login/logout events when presence is available',
+      (tester) async {
+        tester.view.physicalSize = const Size(540, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final auth = _StubAuthProvider(
+          UserModel(id: 'sa1', email: 'sa@example.com', role: 'SUPER_ADMIN'),
+        );
+        final fakeApi = _FakeAdminApiService()..stubPresenceEnabled = true;
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(value: auth),
+              ChangeNotifierProvider(create: (_) => ThemeProvider()),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: AdminDashboardScreen(
+                enableAutoRefresh: false,
+                apiService: fakeApi,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.text('Live Presence & Sessions'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.text('Live Presence & Sessions'), findsOneWidget);
+        expect(find.text('Online: 1'), findsOneWidget);
+        expect(find.text('Active Sessions: 1'), findsOneWidget);
+
+        await tester.scrollUntilVisible(
+          find.text('Recent Login / Logout Events'),
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Recent Login / Logout Events'), findsOneWidget);
+        expect(find.text('LOGOUT'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Admin can create announcements, reply to support tickets, and edit admin details',
+      (tester) async {
+        tester.view.physicalSize = const Size(540, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final auth = _StubAuthProvider(
+          UserModel(id: 'sa1', email: 'sa@example.com', role: 'SUPER_ADMIN'),
+        );
+        final fakeApi = _FakeAdminApiService();
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(value: auth),
+              ChangeNotifierProvider(create: (_) => ThemeProvider()),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: AdminDashboardScreen(
+                enableAutoRefresh: false,
+                apiService: fakeApi,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Notifications: Create Announcement dialog
+        await tester.tap(find.byTooltip('Open navigation menu'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Notifications'));
+        await tester.pumpAndSettle();
+        expect(find.text('Create Announcement'), findsOneWidget);
+        await tester.tap(find.text('Create Announcement'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).at(0), 'Security Patch');
+        await tester.enterText(
+          find.byType(TextField).at(1),
+          'Please restart app to apply latest update.',
+        );
+        await tester.tap(find.text('Save Draft'));
+        await tester.pumpAndSettle();
+        expect(fakeApi.createAnnouncementCalled, isTrue);
+
+        // Support: Open ticket conversation & send reply
+        await tester.tap(find.byTooltip('Open navigation menu'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Support Tickets'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('PDF Export Help'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).last, 'Try Save as PDF.');
+        await tester.tap(find.text('Reply'));
+        await tester.pumpAndSettle();
+        expect(fakeApi.supportReplyCalled, isTrue);
+        Navigator.of(tester.element(find.text('Reply'))).pop();
+        await tester.pumpAndSettle();
+
+        // Roles: Edit admin details
+        await tester.tap(find.byTooltip('Open navigation menu'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Roles & Permissions'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Edit').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save Details'));
+        await tester.pumpAndSettle();
+        expect(fakeApi.updateAdminDetailsCalled, isTrue);
+      },
+    );
+
+    testWidgets(
+      'NotificationsSheet loads announcements from backend loader instead of hardcoded dummy data',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: NotificationsSheet(
+                loader: () async => [
+                  {
+                    'id': 'ann_1',
+                    'title': 'Live Maintenance Notice',
+                    'message': 'Real server announcement delivered.',
+                    'category': 'MAINTENANCE',
+                    'severity': 'WARNING',
+                    'publishedAt': '2026-12-09T09:00:00Z',
+                  },
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Live Maintenance Notice'), findsOneWidget);
+        expect(
+          find.text('Real server announcement delivered.'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    test('AuthProvider lifecycle pauses heartbeat on paused without throwing', () {
+      final auth = AuthProvider();
+      auth.setCurrentUserForTesting(
+        UserModel(id: 'u1', email: 'u1@example.com', role: 'USER'),
+      );
+      auth.handleAppLifecycleState(AppLifecycleState.paused);
+      auth.handleAppLifecycleState(AppLifecycleState.detached);
+      auth.dispose();
+    });
+
+    testWidgets(
+      'DashboardHeader displays Profile & Settings for all roles instead of Admin shortcut',
+      (tester) async {
+        tester.view.physicalSize = const Size(540, 1280);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        Future<void> pumpHeader(UserModel user, {VoidCallback? onProfileTap}) async {
+          final auth = _StubAuthProvider(user);
+          await tester.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<AuthProvider>.value(value: auth),
+                ChangeNotifierProvider(create: (_) => ThemeProvider()),
+                ChangeNotifierProvider(create: (_) => LocaleProvider()),
+              ],
+              child: MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: Scaffold(
+                  body: DashboardHeader(onProfileTap: onProfileTap),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        for (final role in ['USER', 'ADMIN', 'SUPER_ADMIN']) {
+          bool tapped = false;
+          await pumpHeader(
+            UserModel(id: 'id_$role', email: '$role@example.com', role: role),
+            onProfileTap: () => tapped = true,
+          );
+          expect(find.byKey(const Key('header_admin_dashboard_button')), findsNothing);
+          final profileBtn = find.byKey(const Key('header_profile_settings_button'));
+          expect(profileBtn, findsOneWidget);
+          await tester.tap(profileBtn);
+          await tester.pumpAndSettle();
+          expect(tapped, isTrue);
+        }
+      },
+    );
+
+    testWidgets(
+      'ProfileScreen renders profile info, account/app settings, and role-gated Administrative Access',
+      (tester) async {
+        tester.view.physicalSize = const Size(540, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        Future<void> pumpProfile(UserModel user) async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          final auth = _StubAuthProvider(user);
+          await tester.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<AuthProvider>.value(value: auth),
+                ChangeNotifierProvider(create: (_) => ThemeProvider()),
+                ChangeNotifierProvider(create: (_) => LocaleProvider()),
+                ChangeNotifierProvider(create: (_) => DocumentProvider()),
+              ],
+              child: MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: ProfileScreen(
+                  profileFetcher: () async => UserProfileModel(
+                    id: user.id,
+                    email: user.email,
+                    fullName: user.fullName,
+                    role: user.role,
+                    preferences: const {
+                      'notifications': {'push': true, 'email': false},
+                    },
+                    storagePlan: 'FREE',
+                    subscriptionStatus: 'FREE',
+                    storageQuotaBytes: 104857600,
+                    storageUsedBytes: 0,
+                    hasCloudAccess: false,
+                    createdAt: DateTime(2026, 12, 1),
+                  ),
+                ),
+                routes: {
+                  '/admin': (_) => const Scaffold(body: Text('Admin Dashboard Screen')),
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        // 1. Normal USER sees profile info & settings, NO Administrative Access
+        await pumpProfile(
+          UserModel(
+            id: 'usr_900',
+            email: 'normal.user@example.com',
+            fullName: 'Normal User',
+            role: 'USER',
+          ),
+        );
+        expect(find.text('Profile & Settings'), findsOneWidget);
+        expect(find.text('usr_900'), findsOneWidget);
+        expect(find.text('USER'), findsOneWidget);
+        expect(find.text('2026-12-01'), findsOneWidget);
+        expect(find.text('Account Management'), findsOneWidget);
+        expect(find.text('Application Settings'), findsOneWidget);
+        expect(find.text('Dark'), findsNothing);
+        expect(find.byKey(const Key('profile_admin_access_section')), findsNothing);
+        expect(find.text('Admin Dashboard'), findsNothing);
+
+        // 2. ADMIN sees Administrative Access -> Admin Dashboard (without Super Admin mgmt label)
+        await pumpProfile(
+          UserModel(
+            id: 'adm_200',
+            email: 'ops.admin@example.com',
+            fullName: 'Ops Admin',
+            role: 'ADMIN',
+          ),
+        );
+        expect(find.byKey(const Key('profile_admin_access_section')), findsOneWidget);
+        expect(find.textContaining('User & Administrator Management'), findsNothing);
+        final adminItem = find.byKey(const Key('profile_screen_admin_dashboard_item'));
+        expect(adminItem, findsOneWidget);
+        await tester.ensureVisible(adminItem);
+        await tester.tap(adminItem);
+        await tester.pumpAndSettle();
+        expect(find.text('Admin Dashboard Screen'), findsOneWidget);
+
+        // 3. SUPER_ADMIN sees Administrative Access with full User & Administrator Management scope
+        await pumpProfile(
+          UserModel(
+            id: 'sa_100',
+            email: 'super@example.com',
+            fullName: 'Super Admin',
+            role: 'SUPER_ADMIN',
+          ),
+        );
+        expect(find.byKey(const Key('profile_admin_access_section')), findsOneWidget);
+        expect(find.textContaining('User & Administrator Management'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'AdminDashboardScreen switches back to User Dashboard without logging out',
+      (tester) async {
+        tester.view.physicalSize = const Size(540, 1280);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final auth = _StubAuthProvider(
+          UserModel(
+            id: 'sa1',
+            email: 'sa@example.com',
+            role: 'SUPER_ADMIN',
+            adminPermissions: const ['DASHBOARD_VIEW', 'USERS_VIEW', 'ROLES_VIEW'],
+          ),
+        );
+        final fakeApi = _FakeAdminApiService();
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(value: auth),
+              ChangeNotifierProvider(create: (_) => ThemeProvider()),
+              ChangeNotifierProvider(create: (_) => LocaleProvider()),
+            ],
+            child: MaterialApp(
+              initialRoute: '/admin',
+              routes: {
+                '/dashboard': (_) => const Scaffold(body: Text('Normal User Workspace')),
+                '/admin': (_) => AdminDashboardScreen(
+                  enableAutoRefresh: false,
+                  apiService: fakeApi,
+                ),
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('admin_header_user_dashboard_btn')));
+        await tester.pumpAndSettle();
+        expect(find.text('Normal User Workspace'), findsOneWidget);
+        expect(auth.isAuthenticated, isTrue);
+      },
+    );
+
+    testWidgets(
+      'SUPER_ADMIN can promote existing USER to ADMIN and revoke ADMIN back to USER',
+      (tester) async {
+        tester.view.physicalSize = const Size(540, 1280);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final auth = _StubAuthProvider(
+          UserModel(
+            id: 'sa1',
+            email: 'sa@example.com',
+            role: 'SUPER_ADMIN',
+            adminPermissions: const [
+              'DASHBOARD_VIEW',
+              'USERS_VIEW',
+              'USERS_MANAGE',
+              'ROLES_VIEW',
+              'ROLES_MANAGE',
+            ],
+          ),
+        );
+        final fakeApi = _FakeAdminApiService();
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(value: auth),
+              ChangeNotifierProvider(create: (_) => ThemeProvider()),
+              ChangeNotifierProvider(create: (_) => LocaleProvider()),
+            ],
+            child: MaterialApp(
+              home: AdminDashboardScreen(
+                enableAutoRefresh: false,
+                apiService: fakeApi,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Open navigation menu'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Roles & Permissions'));
+        await tester.pumpAndSettle();
+
+        // Promote existing USER -> ADMIN
+        await tester.tap(find.byKey(const Key('promote_user_to_admin_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('Regular User'), findsOneWidget);
+        await tester.tap(find.text('Regular User'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('confirm_promote_user_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Confirm'));
+        await tester.pumpAndSettle();
+        expect(fakeApi.updatedUserRoleId, 'user_1');
+        expect(fakeApi.updatedUserRoleValue, 'ADMIN');
+
+        // Revoke existing admin -> USER
+        await tester.tap(find.byKey(const Key('revoke_admin_ops_1')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Confirm'));
+        await tester.pumpAndSettle();
+        expect(fakeApi.updatedUserRoleId, 'ops_1');
+        expect(fakeApi.updatedUserRoleValue, 'USER');
+      },
+    );
+
+    testWidgets(
+      'AdminDashboardHeader fits cleanly without overflow on narrow 360dp phones',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final auth = _StubAuthProvider(
+          UserModel(
+            id: 'sup_jj',
+            email: 'jj@example.com',
+            fullName: 'Jay J',
+            role: 'SUPER_ADMIN',
+            adminPermissions: const [
+              'DASHBOARD_VIEW',
+              'USERS_VIEW',
+              'DOCUMENTS_VIEW',
+              'NOTIFICATIONS_VIEW',
+              'AUDIT_LOGS_VIEW',
+              'SETTINGS_SELF_MANAGE',
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(value: auth),
+              ChangeNotifierProvider(create: (_) => ThemeProvider()),
+              ChangeNotifierProvider(create: (_) => LocaleProvider()),
+            ],
+            child: MaterialApp(
+              home: AdminDashboardScreen(
+                enableAutoRefresh: false,
+                apiService: _FakeAdminApiService(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('SUPER ADMIN'), findsOneWidget);
+        expect(find.text('JJ'), findsOneWidget);
+        expect(tester.takeException(), isNull);
       },
     );
   });

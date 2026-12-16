@@ -311,6 +311,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   icon: const Icon(Icons.person_outline_rounded),
                   activeIcon: const Icon(Icons.person_rounded),
                   label: context.l10n.tabProfile,
+                  tooltip: context.l10n.profileSettings,
                 ),
               ],
             ),

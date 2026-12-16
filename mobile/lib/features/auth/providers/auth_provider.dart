@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../../core/config/api_config.dart';
@@ -16,6 +17,7 @@ class AuthProvider extends ChangeNotifier {
   bool _isLoading = false;
   String? _errorMessage;
   bool _isInitialized = false;
+  Timer? _heartbeatTimer;
 
   UserModel? get currentUser => _currentUser;
   UserModel? get user => _currentUser;
@@ -31,7 +33,47 @@ class AuthProvider extends ChangeNotifier {
     ApiClient.onAuthenticationLost = _handleAuthLost;
   }
 
+  void _startHeartbeat() {
+    _heartbeatTimer?.cancel();
+    if (_currentUser == null) return;
+    unawaited(AuthApiService.sendHeartbeat());
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (_currentUser != null) {
+        unawaited(AuthApiService.sendHeartbeat());
+      } else {
+        _stopHeartbeat();
+      }
+    });
+  }
+
+  void _stopHeartbeat() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+  }
+
+  /// Pause presence heartbeats when the app moves to the background and
+  /// immediately resume + ping when returning to the foreground.
+  void handleAppLifecycleState(AppLifecycleState state) {
+    if (_currentUser == null) {
+      _stopHeartbeat();
+      return;
+    }
+    if (state == AppLifecycleState.resumed) {
+      _startHeartbeat();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _stopHeartbeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopHeartbeat();
+    super.dispose();
+  }
+
   void _handleAuthLost() {
+    _stopHeartbeat();
     _currentUser = null;
     TokenStorage.clearTokens();
     PreferenceStorage.clearUserCache();
@@ -70,6 +112,7 @@ class AuthProvider extends ChangeNotifier {
         _currentUser = UserModel.fromJson(cached);
         _isInitialized = true;
         _isLoading = false;
+        _startHeartbeat();
         notifyListeners();
 
         // Background session verification & profile refresh
@@ -93,6 +136,9 @@ class AuthProvider extends ChangeNotifier {
 
       _isInitialized = true;
       _isLoading = false;
+      if (_currentUser != null) {
+        _startHeartbeat();
+      }
       notifyListeners();
       return _currentUser != null;
     } catch (_) {
@@ -140,6 +186,7 @@ class AuthProvider extends ChangeNotifier {
       }
 
       _isLoading = false;
+      _startHeartbeat();
       notifyListeners();
       return true;
     } on ApiException catch (e) {
@@ -227,6 +274,7 @@ class AuthProvider extends ChangeNotifier {
       await PreferenceStorage.saveUserCache(_currentUser!.toJson());
 
       _isLoading = false;
+      _startHeartbeat();
       notifyListeners();
       return true;
     } on ApiException catch (e) {
@@ -305,6 +353,7 @@ class AuthProvider extends ChangeNotifier {
         _currentUser = UserModel.fromJson(userJson);
         await PreferenceStorage.saveUserCache(_currentUser!.toJson());
         _isLoading = false;
+        _startHeartbeat();
         notifyListeners();
         return true;
       }
@@ -350,6 +399,7 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _stopHeartbeat();
     _isLoading = true;
     notifyListeners();
 

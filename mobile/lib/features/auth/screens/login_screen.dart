@@ -66,9 +66,7 @@ class _LoginScreenState extends State<LoginScreen> {
         );
         docProvider.loadDocuments(user.id);
       }
-      final targetRoute = (user != null && user.isAdmin)
-          ? '/admin'
-          : '/dashboard';
+      final targetRoute = '/dashboard';
       Navigator.of(context).pushReplacementNamed(targetRoute);
       final pendingExternal = ExternalPdfIntentService.instance
           .consumePendingSaveAfterLogin();
@@ -151,9 +149,7 @@ class _LoginScreenState extends State<LoginScreen> {
         );
         docProvider.loadDocuments(user.id);
       }
-      final targetRoute = (user != null && user.isAdmin)
-          ? '/admin'
-          : '/dashboard';
+      final targetRoute = '/dashboard';
       Navigator.of(context).pushReplacementNamed(targetRoute);
       final pendingExternal = ExternalPdfIntentService.instance
           .consumePendingSaveAfterLogin();

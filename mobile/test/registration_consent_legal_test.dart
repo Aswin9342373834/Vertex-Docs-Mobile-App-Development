@@ -167,5 +167,37 @@ void main() {
         findsNothing,
       );
     });
+
+    testWidgets('RegisterScreen enforces 8-character minimum password matching backend schema',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => AuthProvider()),
+            ChangeNotifierProvider(create: (_) => DocumentProvider()),
+          ],
+          child: const MaterialApp(
+            home: RegisterScreen(),
+          ),
+        ),
+      );
+
+      final textFields = find.byType(TextFormField);
+      await tester.enterText(textFields.at(0), 'Test User');
+      await tester.enterText(textFields.at(1), 'test@example.com');
+      await tester.enterText(textFields.at(2), '1234567');
+      await tester.enterText(textFields.at(3), '1234567');
+      await tester.pump();
+
+      final submitButton = find.text('Create Account');
+      await tester.ensureVisible(submitButton);
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Password must be at least 8 characters'),
+        findsOneWidget,
+      );
+    });
   });
 }

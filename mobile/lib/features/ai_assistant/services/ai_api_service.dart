@@ -1,6 +1,7 @@
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exceptions.dart';
+import '../../../core/services/tool_activity_tracker.dart';
 import '../models/ai_conversation_model.dart';
 import '../models/ai_message_model.dart';
 import '../models/assistant_usage_model.dart';
@@ -25,7 +26,12 @@ class AiApiService {
     int? voiceDurationSeconds,
     String inputType = 'text',
     String? language,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'ai-assistant',
+      toolName: 'AI Assistant',
+      metadata: {'inputType': inputType},
+      action: () async {
     final body = <String, dynamic>{
       'message': message,
       'inputType': inputType,
@@ -52,6 +58,8 @@ class AiApiService {
       }
       rethrow;
     }
+      },
+    );
   }
 
   /// Lists verified available tools and recommendations
@@ -133,7 +141,11 @@ class AiApiService {
   static Future<Map<String, dynamic>> sendMessage(
     String conversationId,
     String content,
-  ) async {
+  ) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'ai-chat',
+      toolName: 'Chat with PDF',
+      action: () async {
     final response = await ApiClient.post(
       ApiEndpoints.aiMessages(conversationId),
       body: {'content': content},
@@ -156,6 +168,8 @@ class AiApiService {
       'aiStatus': data['aiStatus'] as String? ?? 'PENDING_AI_SERVICE',
       'message': data['message'] as String? ?? '',
     };
+      },
+    );
   }
 
   /// Queries the status of an asynchronous background AI job

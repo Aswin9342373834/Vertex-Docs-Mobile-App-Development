@@ -7,6 +7,7 @@ import 'package:image/image.dart' as img;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import '../../../core/network/api_client.dart';
+import '../../../core/services/tool_activity_tracker.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../documents/models/document_model.dart';
 import '../models/compress_pdf_config.dart';
@@ -631,7 +632,12 @@ class CompressPdfEngine {
     required CompressPdfConfig config,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'compress-pdf',
+      toolName: 'PDF Compress',
+      metadata: {'preset': config.preset.name},
+      action: () async {
     final startTime = DateTime.now();
 
     // Step 1: Pre-flight validation
@@ -750,6 +756,8 @@ class CompressPdfEngine {
       preset: workerResult.preset,
       targetExplanation: workerResult.targetExplanation,
     );
+      },
+    );
   }
 
   /// Compresses a standalone raster image file (JPG, PNG, WEBP)
@@ -758,7 +766,12 @@ class CompressPdfEngine {
     required CompressPdfConfig config,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'compress-pdf',
+      toolName: 'PDF Compress',
+      metadata: {'kind': 'image', 'preset': config.preset.name},
+      action: () async {
     final startTime = DateTime.now();
     onProgress?.call(0.1, 'Reading image file...');
 
@@ -868,6 +881,8 @@ class CompressPdfEngine {
       preset: config.preset,
       targetExplanation: targetExplanation,
     );
+      },
+    );
   }
 
   /// Backward-compatible processing endpoint
@@ -876,7 +891,12 @@ class CompressPdfEngine {
     required String level,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
-  }) async {
+  }) {
+    return ToolActivityTracker.trackOperation(
+      toolId: 'compress-pdf',
+      toolName: 'PDF Compress',
+      metadata: {'level': level},
+      action: () async {
     final title = outputTitle ?? '${file.path.split(RegExp(r'[\\/]')).last.replaceAll('.pdf', '')}_compressed';
 
     // 1. Try Backend Adaptive Compression (Tier 2/3) if authenticated & online
@@ -962,6 +982,8 @@ class CompressPdfEngine {
       config: config,
       outputTitle: title,
       onProgress: onProgress,
+    );
+      },
     );
   }
 }

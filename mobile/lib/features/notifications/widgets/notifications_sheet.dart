@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import '../../../core/constants/api_endpoints.dart';
 import '../../../core/constants/app_colors.dart';
+import '../../../core/network/api_client.dart';
 import '../models/app_notification_model.dart';
 
 class NotificationsSheet extends StatefulWidget {
-  const NotificationsSheet({super.key});
+  final Future<List<Map<String, dynamic>>> Function()? loader;
+
+  const NotificationsSheet({super.key, this.loader});
 
   static Future<void> show(BuildContext context) {
     return showModalBottomSheet(
@@ -19,41 +23,80 @@ class NotificationsSheet extends StatefulWidget {
 }
 
 class _NotificationsSheetState extends State<NotificationsSheet> {
-  late List<AppNotificationModel> _notifications;
+  List<AppNotificationModel> _notifications = [];
+  bool _loading = true;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _notifications = [
-      AppNotificationModel(
-        id: '1',
-        title: 'Local Vault Initialized',
-        message: 'Your 100 MiB app-private device vault is active with zero cloud quota impact.',
-        timestamp: DateTime.now().subtract(const Duration(minutes: 5)),
-        type: NotificationType.storage,
-      ),
-      AppNotificationModel(
-        id: '2',
-        title: 'Document Tools Ready',
-        message: 'All 7 PDF tools categories (Merge, Split, Protect, OCR, AI) are ready for use.',
-        timestamp: DateTime.now().subtract(const Duration(hours: 1)),
-        type: NotificationType.success,
-      ),
-      AppNotificationModel(
-        id: '3',
-        title: 'Security Encryption Active',
-        message: 'Client-side AES-256 password protection & SHA-256 tokens are actively protecting your files.',
-        timestamp: DateTime.now().subtract(const Duration(hours: 3)),
-        type: NotificationType.security,
-      ),
-      AppNotificationModel(
-        id: '4',
-        title: 'Vertex AI Document Assistant',
-        message: 'Ask any question or query your documents with exact page-level provenance citations.',
-        timestamp: DateTime.now().subtract(const Duration(days: 1)),
-        type: NotificationType.info,
-      ),
-    ];
+    _loadNotifications();
+  }
+
+  NotificationType _mapCategory(String? category, String? severity) {
+    final sev = (severity ?? '').toUpperCase();
+    final cat = (category ?? '').toUpperCase();
+    if (sev == 'CRITICAL' || cat == 'SECURITY') {
+      return NotificationType.security;
+    }
+    if (sev == 'WARNING' || cat == 'MAINTENANCE') {
+      return NotificationType.storage;
+    }
+    if (cat == 'FEATURE') {
+      return NotificationType.success;
+    }
+    return NotificationType.info;
+  }
+
+  Future<void> _loadNotifications() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      List<Map<String, dynamic>> rawItems;
+      if (widget.loader != null) {
+        rawItems = await widget.loader!();
+      } else {
+        final res = await ApiClient.get(ApiEndpoints.notificationsAnnouncements);
+        final data = res is Map ? (res['data'] as Map<String, dynamic>? ?? res) : {};
+        rawItems = (data['items'] as List<dynamic>? ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _notifications = rawItems
+            .map(
+              (item) => AppNotificationModel(
+                id: item['id']?.toString() ?? '',
+                title: item['title']?.toString() ?? 'Announcement',
+                message: item['message']?.toString() ?? '',
+                timestamp: DateTime.tryParse(
+                      item['publishedAt']?.toString() ??
+                          item['createdAt']?.toString() ??
+                          '',
+                    ) ??
+                    DateTime.now(),
+                type: _mapCategory(
+                  item['category']?.toString(),
+                  item['severity']?.toString(),
+                ),
+              ),
+            )
+            .toList();
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Unable to load notifications from server.';
+        _loading = false;
+      });
+    }
   }
 
   void _markAllAsRead() {
@@ -137,6 +180,11 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                     ],
                   ),
                 ),
+                IconButton(
+                  tooltip: 'Refresh notifications',
+                  icon: const Icon(Icons.refresh_rounded, color: AppColors.textSecondary),
+                  onPressed: _loading ? null : _loadNotifications,
+                ),
                 if (_notifications.isNotEmpty)
                   PopupMenuButton<String>(
                     icon: const Icon(Icons.more_vert_rounded, color: AppColors.textSecondary),
@@ -162,8 +210,33 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
 
           // Notification List
           Expanded(
-            child: _notifications.isEmpty
-                ? Center(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24.0),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.cloud_off_rounded, size: 48, color: AppColors.textMuted),
+                              const SizedBox(height: 12),
+                              Text(
+                                _error!,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                              ),
+                              const SizedBox(height: 12),
+                              ElevatedButton(
+                                onPressed: _loadNotifications,
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : _notifications.isEmpty
+                        ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(32.0),
                       child: Column(
@@ -185,7 +258,7 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                           ),
                           const SizedBox(height: 6),
                           const Text(
-                            'All document processing activities are up to date.',
+                            'All announcements and notices are up to date.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 13,
@@ -202,8 +275,15 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                     separatorBuilder: (context, index) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
                       final item = _notifications[index];
-                      return Container(
-                        padding: const EdgeInsets.all(14),
+                      return InkWell(
+                        onTap: () {
+                          if (!item.isRead) {
+                            setState(() => item.isRead = true);
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: item.isRead
                               ? AppColors.surface
@@ -268,6 +348,7 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                               ),
                             ),
                           ],
+                        ),
                         ),
                       );
                     },
