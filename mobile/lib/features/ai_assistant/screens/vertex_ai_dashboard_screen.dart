@@ -717,14 +717,14 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
       bottomNavigationBar: widget.onBackToHome == null
           ? _DashboardBottomNav(
               onHome: () => Navigator.of(context).maybePop(),
-              onDocuments: _navigateToAllTools,
+              onTools: _navigateToAllTools,
               onChatbot: () => _navigateToChat(),
-              onImages: () {
+              onHistory: () {
                 Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const ImageHistoryScreen()),
+                  MaterialPageRoute(builder: (_) => const ChatHistoryScreen()),
                 );
               },
-              onMore: () {
+              onSettings: () {
                 Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const ChatbotSettingsScreen()),
                 );
@@ -1214,17 +1214,17 @@ class _DashboardFeatureCard extends StatelessWidget {
 
 class _DashboardBottomNav extends StatelessWidget {
   final VoidCallback onHome;
-  final VoidCallback onDocuments;
+  final VoidCallback onTools;
   final VoidCallback onChatbot;
-  final VoidCallback onImages;
-  final VoidCallback onMore;
+  final VoidCallback onHistory;
+  final VoidCallback onSettings;
 
   const _DashboardBottomNav({
     required this.onHome,
-    required this.onDocuments,
+    required this.onTools,
     required this.onChatbot,
-    required this.onImages,
-    required this.onMore,
+    required this.onHistory,
+    required this.onSettings,
   });
 
   @override
@@ -1245,38 +1245,38 @@ class _DashboardBottomNav extends StatelessWidget {
             children: [
               Expanded(
                 child: _NavItem(
-                  icon: Icons.home_rounded,
+                  icon: Icons.home_outlined,
                   label: 'Home',
-                  isActive: true,
                   onTap: onHome,
                 ),
               ),
               Expanded(
                 child: _NavItem(
-                  icon: Icons.description_outlined,
-                  label: 'Documents',
-                  onTap: onDocuments,
+                  icon: Icons.build_outlined,
+                  label: 'Tools',
+                  onTap: onTools,
                 ),
               ),
               Expanded(
                 child: _NavItem(
-                  icon: Icons.auto_awesome_outlined,
-                  label: 'AI Chatbot',
+                  icon: Icons.smart_toy_outlined,
+                  label: 'AI Chat',
+                  isActive: true,
                   onTap: onChatbot,
                 ),
               ),
               Expanded(
                 child: _NavItem(
-                  icon: Icons.image_outlined,
-                  label: 'Images',
-                  onTap: onImages,
+                  icon: Icons.history_rounded,
+                  label: 'History',
+                  onTap: onHistory,
                 ),
               ),
               Expanded(
                 child: _NavItem(
-                  icon: Icons.more_horiz_rounded,
-                  label: 'More',
-                  onTap: onMore,
+                  icon: Icons.settings_outlined,
+                  label: 'Settings',
+                  onTap: onSettings,
                 ),
               ),
             ],

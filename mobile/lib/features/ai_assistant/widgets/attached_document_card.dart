@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/theme/ai_agent_theme.dart';
 
 class AttachedDocumentCard extends StatelessWidget {
   final String title;
@@ -30,10 +31,10 @@ class AttachedDocumentCard extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: AppColors.royalBlueSoft,
+        color: AiAgentTheme.chipBgLight,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: AppColors.accentViolet.withValues(alpha: 0.25),
+          color: AiAgentTheme.actionGreen.withValues(alpha: 0.28),
         ),
       ),
       child: Row(

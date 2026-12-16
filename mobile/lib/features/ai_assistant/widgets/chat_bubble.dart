@@ -115,7 +115,7 @@ class ChatBubble extends StatelessWidget {
                               decoration: BoxDecoration(
                                 color: isPdf
                                     ? const Color(0xFFDC2626)
-                                    : const Color(0xFF2563EB),
+                                    : AiAgentTheme.actionGreen,
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Icon(
@@ -606,7 +606,7 @@ class ChatBubble extends StatelessWidget {
                       style: ElevatedButton.styleFrom(
                         backgroundColor:
                             message.navigationRoute == '/subscription/upgrade'
-                            ? const Color(0xFF6C35E8)
+                            ? AiAgentTheme.actionGreen
                             : AiAgentTheme.primaryGreen,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10),

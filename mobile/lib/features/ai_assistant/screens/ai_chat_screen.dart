@@ -833,12 +833,12 @@ class _AiChatScreenState extends State<AiChatScreen>
                 leading: Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: AppColors.royalBlueSoft,
+                    color: AiAgentTheme.chipBgLight,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: const Icon(
                     Icons.cloud_outlined,
-                    color: AppColors.accentViolet,
+                    color: AiAgentTheme.actionGreen,
                   ),
                 ),
                 title: const Text(
@@ -859,12 +859,12 @@ class _AiChatScreenState extends State<AiChatScreen>
                 leading: Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF3E8FF),
+                    color: AiAgentTheme.chipBgLight,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: const Icon(
                     Icons.shield_outlined,
-                    color: Color(0xFF9333EA),
+                    color: AiAgentTheme.actionGreen,
                   ),
                 ),
                 title: const Text(
@@ -941,7 +941,7 @@ class _AiChatScreenState extends State<AiChatScreen>
                     children: [
                       const Icon(
                         Icons.cloud_done_rounded,
-                        color: AppColors.accentViolet,
+                        color: AiAgentTheme.actionGreen,
                       ),
                       const SizedBox(width: 8),
                       const Text(
@@ -1747,7 +1747,7 @@ class _AiChatScreenState extends State<AiChatScreen>
           ElevatedButton(
             onPressed: _navigateToUpgrade,
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF6C35E8),
+              backgroundColor: AiAgentTheme.actionGreen,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1816,10 +1816,10 @@ class _AiChatScreenState extends State<AiChatScreen>
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFFEFF6FF),
+        color: AiAgentTheme.chipBgLight,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: AppColors.accentViolet.withValues(alpha: 0.3),
+          color: AiAgentTheme.actionGreen.withValues(alpha: 0.3),
         ),
       ),
       child: Row(
@@ -1828,7 +1828,7 @@ class _AiChatScreenState extends State<AiChatScreen>
           const Icon(
             Icons.info_outline_rounded,
             size: 18,
-            color: AppColors.accentViolet,
+            color: AiAgentTheme.actionGreen,
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -1859,7 +1859,7 @@ class _AiChatScreenState extends State<AiChatScreen>
             icon: const Icon(
               Icons.close_rounded,
               size: 16,
-              color: AppColors.accentViolet,
+              color: AiAgentTheme.actionGreen,
             ),
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(),
@@ -1938,7 +1938,7 @@ class _AiChatScreenState extends State<AiChatScreen>
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
-              'Ask a question, upload a document or image, or generate something with AI.',
+              'Ask a question, upload a document or image, or use any of the 74+ tools with AI.',
               textAlign: TextAlign.center,
               style: AiAgentTheme.cleanText(
                 context,
