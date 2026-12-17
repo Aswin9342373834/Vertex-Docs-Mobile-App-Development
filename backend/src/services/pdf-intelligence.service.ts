@@ -154,6 +154,55 @@ export interface MarkdownResultDto {
 
 export class PdfIntelligenceService {
   /**
+   * Removes overlapping-layer duplicate lines and immediately repeated tokens/phrases
+   * from extracted PDF or translated text.
+   */
+  public static deduplicateExtractedText(rawText: string): string {
+    if (!rawText || !rawText.trim()) return "";
+    const lines = rawText.split(/\r?\n/);
+    const cleaned: string[] = [];
+    let prevLine: string | null = null;
+
+    for (const line of lines) {
+      let trimmed = line.replace(/[ \t]+/g, " ").trim();
+      if (!trimmed) {
+        if (cleaned.length > 0 && cleaned[cleaned.length - 1] !== "") {
+          cleaned.push("");
+        }
+        continue;
+      }
+
+      const words = trimmed.split(" ");
+      if (words.length >= 2) {
+        for (let unitLen = 1; unitLen <= Math.floor(words.length / 2); unitLen++) {
+          if (words.length % unitLen === 0) {
+            const firstUnit = words.slice(0, unitLen).join(" ");
+            let allMatch = true;
+            for (let pos = unitLen; pos < words.length; pos += unitLen) {
+              if (words.slice(pos, pos + unitLen).join(" ") !== firstUnit) {
+                allMatch = false;
+                break;
+              }
+            }
+            if (allMatch) {
+              trimmed = firstUnit;
+              break;
+            }
+          }
+        }
+      }
+
+      if (prevLine !== null && prevLine === trimmed) {
+        continue;
+      }
+      cleaned.push(trimmed);
+      prevLine = trimmed;
+    }
+
+    return cleaned.join("\n").trim();
+  }
+
+  /**
    * Extracts text, page structure, and scanned page detection from PDF buffer.
    */
   public static async extractDocumentContent(
@@ -335,26 +384,43 @@ Respond in valid JSON format with this exact structure:
   "pageReferences": [{"page": 1, "topic": "Brief topic"}]
 }`;
 
-    // Map-reduce chunking for very large documents so content is never silently truncated
-    const CHUNK_SIZE = 60000;
+    // Map-reduce chunking for very large documents with bounded concurrency so long PDFs
+    // complete well within HTTP gateway timeouts without silent truncation.
+    const CHUNK_SIZE = 75000;
     let combinedContext = fullText;
     if (fullText.length > CHUNK_SIZE) {
       const chunks: string[] = [];
-      for (let i = 0; i < fullText.length; i += CHUNK_SIZE) {
+      for (let i = 0; i < fullText.length && chunks.length < 6; i += CHUNK_SIZE) {
         chunks.push(fullText.slice(i, i + CHUNK_SIZE));
       }
       const chunkNotes: string[] = [];
-      for (let idx = 0; idx < chunks.length; idx++) {
-        const chunkPrompt = `Extract all key facts, headings, page markers, and section details from part ${idx + 1} of ${chunks.length} of the document "${options.fileName}". Preserve [Page X] references and do not omit important details.\n\nPART ${idx + 1}:\n${chunks[idx]}`;
-        const chunkCompletion = await AiProviderManager.generateCompletion(
-          chunkPrompt,
-          {
-            systemPrompt: `You are Vertex AI Document Analyzer. Extract faithful, structured notes in ${targetLangName} without hallucinating.`,
-            temperature: 0.1,
-            maxTokens: 1500,
-          }
+      const batchSize = 2;
+      for (let start = 0; start < chunks.length; start += batchSize) {
+        const batch = chunks.slice(start, start + batchSize);
+        const batchResults = await Promise.allSettled(
+          batch.map((chunk, offset) => {
+            const idx = start + offset;
+            const chunkPrompt = `Extract all key facts, headings, page markers, and section details from part ${idx + 1} of ${chunks.length} of the document "${options.fileName}". Preserve [Page X] references and do not omit important details.\n\nPART ${idx + 1}:\n${chunk}`;
+            return AiProviderManager.generateCompletion(chunkPrompt, {
+              systemPrompt: `You are Vertex AI Document Analyzer. Extract faithful, structured notes in ${targetLangName} without hallucinating.`,
+              temperature: 0.1,
+              maxTokens: 1500,
+              timeoutMs: 45000,
+            });
+          })
         );
-        chunkNotes.push(`--- PART ${idx + 1}/${chunks.length} ---\n${chunkCompletion.text}`);
+        batchResults.forEach((res, offset) => {
+          if (res.status === "fulfilled" && res.value.text?.trim()) {
+            chunkNotes.push(`--- PART ${start + offset + 1}/${chunks.length} ---\n${res.value.text.trim()}`);
+          }
+        });
+      }
+      if (chunkNotes.length === 0) {
+        throw new AppError(
+          504,
+          "AiSummaryTimeout",
+          "AI summarization timed out while analyzing document chunks. Please try again or summarize a smaller page range."
+        );
       }
       combinedContext = chunkNotes.join("\n\n");
     }
@@ -366,7 +432,16 @@ Respond in valid JSON format with this exact structure:
       responseFormat: "json",
       temperature: 0.2,
       maxTokens: 2500,
+      timeoutMs: 60000,
     });
+
+    if (!completion.text || completion.text.trim().length === 0) {
+      throw new AppError(
+        502,
+        "EmptySummaryResponse",
+        "AI provider returned an empty summary. Please try again."
+      );
+    }
 
     let parsedResponse: any = {};
     try {
@@ -485,10 +560,12 @@ Respond in valid JSON format with this exact structure:
       }
 
       sourceText = targetPages
-        .map((p) => `--- Page ${p.pageNumber} ---\n${p.text}`)
+        .map((p) => `--- Page ${p.pageNumber} ---\n${this.deduplicateExtractedText(p.text)}`)
         .join("\n\n");
       pageRefs = targetPages.map((p) => p.pageNumber);
     }
+
+    sourceText = this.deduplicateExtractedText(sourceText);
 
     if (!sourceText.trim()) {
       throw new AppError(
@@ -506,14 +583,21 @@ Respond in valid JSON format with this exact structure:
       );
     }
 
+    const rawSource = (options.sourceLanguage || "auto").trim().toLowerCase();
+    const sourceLangName =
+      rawSource === "auto"
+        ? "the detected source language"
+        : SUPPORTED_LANGUAGES[rawSource] || options.sourceLanguage;
+
     const systemPrompt = `You are a professional multilingual document translator for Vertex Docs.
-Translate text accurately from ${options.sourceLanguage === "auto" ? "the detected source language" : options.sourceLanguage} into ${targetLangName}.
+Translate text accurately from ${sourceLangName} into ${targetLangName}.
 CRITICAL RULES:
-1. Preserve all Unicode formatting, numbers, bullet points, and headings.
-2. If translating to Indian languages (Tamil, Hindi, Telugu, etc.), use natural, grammatically correct script with zero character corruption.
-3. Preserve page marker lines (e.g. --- Page X ---) intact.
-4. If mode is SIMPLIFIED, provide the translation followed by a brief simplified explanatory summary in ${targetLangName}.
-5. Do not omit text.`;
+1. Preserve all Unicode formatting, numbers, dates, identification numbers, email addresses, URLs, bullet points, and headings verbatim without altering or inventing personal data.
+2. If translating to Indian languages (Tamil, Hindi, Telugu, etc.), use natural, grammatically correct script with zero character corruption or unnatural literal word-by-word repetition.
+3. Never duplicate or repeat words, phrases, or paragraphs that appear once in the source text.
+4. Preserve page marker lines (e.g. --- Page X ---) intact and maintain paragraph breaks.
+5. If mode is SIMPLIFIED, provide the translation followed by a brief simplified explanatory summary in ${targetLangName}.
+6. Do not omit text or truncate sentences.`;
 
     const maxChunkChars = 3500;
     const chunks: string[] = [];
@@ -550,7 +634,7 @@ CRITICAL RULES:
     }
 
     const durationMs = Date.now() - startTime;
-    const translatedText = translatedChunks.join("\n\n").trim();
+    const translatedText = this.deduplicateExtractedText(translatedChunks.join("\n\n"));
 
     if (!translatedText) {
       throw new AppError(
