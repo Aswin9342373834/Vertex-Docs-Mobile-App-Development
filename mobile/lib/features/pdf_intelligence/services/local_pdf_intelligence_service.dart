@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
-import 'dart:ui';
+import 'dart:ui' show Offset, Rect;
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show FontLoader;
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
@@ -157,10 +159,61 @@ class LocalPdfIntelligenceService {
 
       final extractor = sf.PdfTextExtractor(document);
       for (final pageNum in targetPageNumbers) {
-        final text = extractor
-            .extractText(startPageIndex: pageNum - 1, endPageIndex: pageNum - 1)
-            .trim();
-        pagesMap[pageNum] = text;
+        String text = '';
+        try {
+          final lines = extractor.extractTextLines(
+            startPageIndex: pageNum - 1,
+            endPageIndex: pageNum - 1,
+          );
+          if (lines.isNotEmpty) {
+            // Sort by top Y (with 3pt tolerance for same-line columns) then left X
+            lines.sort((a, b) {
+              final dy = a.bounds.top - b.bounds.top;
+              if (dy.abs() > 3.0) return dy.compareTo(0);
+              return a.bounds.left.compareTo(b.bounds.left);
+            });
+            // Deduplicate overlapping text/OCR layers at nearly identical bounds
+            final kept = <sf.TextLine>[];
+            for (final line in lines) {
+              final t = line.text.trim();
+              if (t.isEmpty) continue;
+              final isOverlappingDup = kept.any((prev) =>
+                  prev.text.trim() == t &&
+                  (prev.bounds.top - line.bounds.top).abs() < 6.0 &&
+                  (prev.bounds.left - line.bounds.left).abs() < 12.0);
+              if (!isOverlappingDup) {
+                kept.add(line);
+              }
+            }
+            // Group lines on the same visual row
+            final rowBuffers = <String>[];
+            double? currentRowY;
+            final currentRowParts = <String>[];
+            for (final line in kept) {
+              if (currentRowY == null || (line.bounds.top - currentRowY).abs() <= 4.0) {
+                currentRowY ??= line.bounds.top;
+                currentRowParts.add(line.text.trim());
+              } else {
+                rowBuffers.add(currentRowParts.join('  '));
+                currentRowParts
+                  ..clear()
+                  ..add(line.text.trim());
+                currentRowY = line.bounds.top;
+              }
+            }
+            if (currentRowParts.isNotEmpty) {
+              rowBuffers.add(currentRowParts.join('  '));
+            }
+            text = rowBuffers.join('\n');
+          }
+        } catch (_) {}
+
+        if (text.trim().isEmpty) {
+          text = extractor
+              .extractText(startPageIndex: pageNum - 1, endPageIndex: pageNum - 1)
+              .trim();
+        }
+        pagesMap[pageNum] = deduplicateExtractedText(text);
       }
     } finally {
       document.dispose();
@@ -194,6 +247,55 @@ class LocalPdfIntelligenceService {
       combinedText: combined,
       usedOcr: usedOcr,
     );
+  }
+
+  /// Cleans extracted PDF text by removing overlapping-layer duplicate lines
+  /// and repeated adjacent tokens/phrases (e.g., "Word Word Word" from stroke/shadow layers).
+  static String deduplicateExtractedText(String rawText) {
+    if (rawText.trim().isEmpty) return '';
+    final lines = rawText.split(RegExp(r'\r?\n'));
+    final cleanedLines = <String>[];
+    String? prevLine;
+
+    for (var line in lines) {
+      var trimmed = line.replaceAll(RegExp(r'[ \t]+'), ' ').trim();
+      if (trimmed.isEmpty) {
+        if (cleanedLines.isNotEmpty && cleanedLines.last.isNotEmpty) {
+          cleanedLines.add('');
+        }
+        continue;
+      }
+
+      // Collapse immediate 2x/3x+ repeated phrase on the same line (e.g., "Name Name Name")
+      final words = trimmed.split(' ');
+      if (words.length >= 2) {
+        for (int unitLen = 1; unitLen <= words.length ~/ 2; unitLen++) {
+          if (words.length % unitLen == 0) {
+            final firstUnit = words.sublist(0, unitLen).join(' ');
+            bool allMatch = true;
+            for (int pos = unitLen; pos < words.length; pos += unitLen) {
+              if (words.sublist(pos, pos + unitLen).join(' ') != firstUnit) {
+                allMatch = false;
+                break;
+              }
+            }
+            if (allMatch) {
+              trimmed = firstUnit;
+              break;
+            }
+          }
+        }
+      }
+
+      // Skip consecutive identical lines (duplicate OCR/text layers)
+      if (prevLine != null && prevLine == trimmed) {
+        continue;
+      }
+      cleanedLines.add(trimmed);
+      prevLine = trimmed;
+    }
+
+    return cleanedLines.join('\n').trim();
   }
 
   static Future<Map<int, String>> _extractTextViaOcr(
@@ -557,6 +659,19 @@ class LocalPdfIntelligenceService {
     final pageSize = page.getClientSize();
 
     final bool effectiveRtl = isRtl || RegExp(r'[\u0600-\u06FF]').hasMatch(textContent);
+    final bool hasComplexIndic = RegExp(r'[\u0900-\u0DFF]').hasMatch(textContent) ||
+        RegExp(r'[\u0900-\u0DFF]').hasMatch(title) ||
+        RegExp(r'[\u0900-\u0DFF]').hasMatch(subtitle ?? '');
+
+    if (hasComplexIndic) {
+      return _exportComplexScriptPdfWithShaping(
+        title: title,
+        textContent: textContent,
+        subtitle: subtitle,
+        keyTopics: keyTopics,
+        isRtl: effectiveRtl,
+      );
+    }
 
     // Fonts with dynamic Unicode TrueType detection
     final titleFont = _resolvePdfFont(18, isBold: true, textSample: title);
@@ -663,6 +778,318 @@ class LocalPdfIntelligenceService {
             currentY = 16.0;
           }
         }
+      }
+    }
+
+    final List<int> savedBytes = await pdfDocument.save();
+    pdfDocument.dispose();
+
+    final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final safeFileName =
+        '${title.replaceAll(RegExp(r'[^a-zA-Z0-9_\-\.]'), '_')}_$timestamp.pdf';
+    final targetFile = File('${vaultDir.path}/$safeFileName');
+    await targetFile.writeAsBytes(savedBytes, flush: true);
+
+    return DocumentModel(
+      id: 'local-intel-$timestamp',
+      title: title,
+      fileName: safeFileName,
+      fileSizeBytes: savedBytes.length,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+      mimeType: 'application/pdf',
+      syncStatus: SyncStatus.localOnly,
+      storagePath: targetFile.path,
+    );
+  }
+
+  static bool _shapingFontsRegistered = false;
+
+  static Future<void> _ensureShapingFontsRegistered() async {
+    if (_shapingFontsRegistered) return;
+    _shapingFontsRegistered = true;
+    await UnicodePdfFontHelper.ensureLoaded();
+    Future<void> register(String family, Uint8List? bytes) async {
+      if (bytes == null || bytes.isEmpty) return;
+      try {
+        final loader = FontLoader(family);
+        loader.addFont(Future.value(ByteData.sublistView(bytes)));
+        await loader.load();
+      } catch (_) {}
+    }
+
+    await register('VertexNotoSans', UnicodePdfFontHelper.regularBytes);
+    await register('VertexNotoSansBold', UnicodePdfFontHelper.boldBytes);
+    await register('VertexNotoSansTamil', UnicodePdfFontHelper.tamilBytes);
+  }
+
+  /// Renders complex-script text (e.g., Tamil, Hindi, Telugu, Malayalam, Kannada)
+  /// using Flutter's Skia/HarfBuzz ParagraphBuilder so vowel signs, ligatures,
+  /// headings, tables, margins, and multi-page pagination render accurately,
+  /// while embedding a hidden searchable Unicode text layer beneath each page.
+  static Future<DocumentModel> _exportComplexScriptPdfWithShaping({
+    required String title,
+    required String textContent,
+    String? subtitle,
+    List<String>? keyTopics,
+    bool isRtl = false,
+  }) async {
+    await _ensureShapingFontsRegistered();
+
+    // A4 logical dimensions in PDF points (72 DPI) and 2x raster scale (144 DPI)
+    const double pageWidthPt = 595.0;
+    const double pageHeightPt = 842.0;
+    const double marginPt = 40.0;
+    const double contentWidthPt = pageWidthPt - marginPt * 2;
+    const double scale = 2.0;
+
+    final pdfDocument = sf.PdfDocument();
+    pdfDocument.pageSettings.size = const ui.Size(pageWidthPt, pageHeightPt);
+    pdfDocument.pageSettings.margins.all = 0;
+
+    ui.Paragraph buildStyledParagraph(
+      String text, {
+      required double fontSize,
+      bool bold = false,
+      bool italic = false,
+      ui.Color color = const ui.Color(0xFF020B07),
+      ui.TextAlign align = ui.TextAlign.left,
+      double heightMultiplier = 1.4,
+    }) {
+      final hasTamil = RegExp(r'[\u0B80-\u0BFF]').hasMatch(text);
+      final primaryFamily = hasTamil
+          ? 'VertexNotoSansTamil'
+          : (bold ? 'VertexNotoSansBold' : 'VertexNotoSans');
+      final style = ui.ParagraphStyle(
+        textAlign: isRtl ? ui.TextAlign.right : align,
+        textDirection: isRtl ? ui.TextDirection.rtl : ui.TextDirection.ltr,
+        fontFamily: primaryFamily,
+        fontSize: fontSize,
+        fontWeight: bold ? ui.FontWeight.w700 : ui.FontWeight.w400,
+        fontStyle: italic ? ui.FontStyle.italic : ui.FontStyle.normal,
+        height: heightMultiplier,
+      );
+      final builder = ui.ParagraphBuilder(style)
+        ..pushStyle(
+          ui.TextStyle(
+            color: color,
+            fontFamily: primaryFamily,
+            fontFamilyFallback: const [
+              'VertexNotoSansTamil',
+              'VertexNotoSans',
+              'Noto Sans Tamil',
+              'Noto Sans',
+              'sans-serif',
+            ],
+            fontSize: fontSize,
+            fontWeight: bold ? ui.FontWeight.w700 : ui.FontWeight.w400,
+            fontStyle: italic ? ui.FontStyle.italic : ui.FontStyle.normal,
+            height: heightMultiplier,
+          ),
+        )
+        ..addText(text);
+      final paragraph = builder.build();
+      paragraph.layout(const ui.ParagraphConstraints(width: contentWidthPt));
+      return paragraph;
+    }
+
+    // Build structured blocks from textContent (headings, tables, bullets, paragraphs)
+    final rawLines = textContent.split('\n');
+    final blocks = <({String text, double fontSize, bool bold, bool isTableRow, double spaceAfter})>[];
+    for (final rawLine in rawLines) {
+      final trimmed = rawLine.trim();
+      if (trimmed.isEmpty) {
+        if (blocks.isNotEmpty) {
+          final last = blocks.last;
+          blocks[blocks.length - 1] = (
+            text: last.text,
+            fontSize: last.fontSize,
+            bold: last.bold,
+            isTableRow: last.isTableRow,
+            spaceAfter: 10.0,
+          );
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('--- Page ') && trimmed.endsWith('---')) {
+        blocks.add((text: trimmed, fontSize: 10.5, bold: true, isTableRow: false, spaceAfter: 6.0));
+      } else if (trimmed.startsWith('# ')) {
+        blocks.add((text: trimmed.substring(2).trim(), fontSize: 14.5, bold: true, isTableRow: false, spaceAfter: 8.0));
+      } else if (trimmed.startsWith('## ')) {
+        blocks.add((text: trimmed.substring(3).trim(), fontSize: 12.5, bold: true, isTableRow: false, spaceAfter: 6.0));
+      } else if (trimmed.startsWith('### ')) {
+        blocks.add((text: trimmed.substring(4).trim(), fontSize: 11.5, bold: true, isTableRow: false, spaceAfter: 5.0));
+      } else if (trimmed.contains('|') && trimmed.split('|').where((c) => c.trim().isNotEmpty).length >= 2) {
+        final cells = trimmed.split('|').map((c) => c.trim()).where((c) => c.isNotEmpty).toList();
+        blocks.add((text: cells.join('   |   '), fontSize: 10.0, bold: false, isTableRow: true, spaceAfter: 4.0));
+      } else {
+        blocks.add((text: trimmed, fontSize: 10.5, bold: false, isTableRow: false, spaceAfter: 5.0));
+      }
+    }
+
+    // Paginate shaped blocks across A4 pages
+    final pagesCommands = <List<({ui.Paragraph? para, double y, bool isDivider, bool isHeaderBar, String rawText})>>[];
+    var currentCommands = <({ui.Paragraph? para, double y, bool isDivider, bool isHeaderBar, String rawText})>[];
+    double y = marginPt;
+
+    // Header bar
+    currentCommands.add((para: null, y: 0, isDivider: false, isHeaderBar: true, rawText: ''));
+
+    final titlePara = buildStyledParagraph(title, fontSize: 16, bold: true);
+    currentCommands.add((para: titlePara, y: y, isDivider: false, isHeaderBar: false, rawText: title));
+    y += titlePara.height + 6;
+
+    if (subtitle != null && subtitle.trim().isNotEmpty) {
+      final subPara = buildStyledParagraph(
+        subtitle.trim(),
+        fontSize: 10.5,
+        italic: true,
+        color: const ui.Color(0xFF00A844),
+      );
+      currentCommands.add((para: subPara, y: y, isDivider: false, isHeaderBar: false, rawText: subtitle.trim()));
+      y += subPara.height + 6;
+    }
+
+    if (keyTopics != null && keyTopics.isNotEmpty) {
+      final topicText = 'SCOPE & TOPICS: ${keyTopics.join('  •  ')}';
+      final topicPara = buildStyledParagraph(
+        topicText,
+        fontSize: 9.0,
+        bold: true,
+        color: const ui.Color(0xFF003B20),
+      );
+      currentCommands.add((para: topicPara, y: y, isDivider: false, isHeaderBar: false, rawText: topicText));
+      y += topicPara.height + 6;
+    }
+
+    currentCommands.add((para: null, y: y, isDivider: true, isHeaderBar: false, rawText: ''));
+    y += 12;
+
+    // Split any overly long paragraph at sentence boundaries so it never overflows a page
+    final safeBlocks = <({String text, double fontSize, bool bold, bool isTableRow, double spaceAfter})>[];
+    for (final b in blocks) {
+      if (b.text.length <= 900) {
+        safeBlocks.add(b);
+      } else {
+        final sentences = b.text.split(RegExp(r'(?<=[.!?।])\s+'));
+        final buf = StringBuffer();
+        for (final s in sentences) {
+          if (buf.length + s.length + 1 > 800 && buf.isNotEmpty) {
+            safeBlocks.add((
+              text: buf.toString().trim(),
+              fontSize: b.fontSize,
+              bold: b.bold,
+              isTableRow: b.isTableRow,
+              spaceAfter: 4.0,
+            ));
+            buf.clear();
+          }
+          if (buf.isNotEmpty) buf.write(' ');
+          buf.write(s);
+        }
+        if (buf.isNotEmpty) {
+          safeBlocks.add((
+            text: buf.toString().trim(),
+            fontSize: b.fontSize,
+            bold: b.bold,
+            isTableRow: b.isTableRow,
+            spaceAfter: b.spaceAfter,
+          ));
+        }
+      }
+    }
+
+    for (final block in safeBlocks) {
+      final para = buildStyledParagraph(
+        block.text,
+        fontSize: block.fontSize,
+        bold: block.bold,
+        heightMultiplier: 1.48,
+        color: block.isTableRow ? const ui.Color(0xFF1E293B) : const ui.Color(0xFF020B07),
+      );
+
+      if (y + para.height > pageHeightPt - marginPt) {
+        pagesCommands.add(currentCommands);
+        currentCommands = [];
+        y = marginPt;
+      }
+
+      currentCommands.add((para: para, y: y, isDivider: false, isHeaderBar: false, rawText: block.text));
+      y += para.height + block.spaceAfter;
+    }
+    if (currentCommands.isNotEmpty) {
+      pagesCommands.add(currentCommands);
+    }
+
+    final bodyFont = _resolvePdfFont(10, textSample: textContent);
+
+    for (final cmds in pagesCommands) {
+      final page = pdfDocument.pages.add();
+
+      // 1. Draw hidden searchable Unicode text layer first so PDF text extraction & search work
+      final pageText = cmds.map((c) => c.rawText).where((s) => s.isNotEmpty).join('\n');
+      if (pageText.isNotEmpty) {
+        page.graphics.save();
+        page.graphics.setTransparency(0.01);
+        sf.PdfTextElement(
+          text: pageText,
+          font: bodyFont,
+          brush: sf.PdfSolidBrush(sf.PdfColor(255, 255, 255)),
+        ).draw(
+          page: page,
+          bounds: const ui.Rect.fromLTWH(marginPt, marginPt, contentWidthPt, pageHeightPt - marginPt * 2),
+        );
+        page.graphics.restore();
+      }
+
+      // 2. Render HarfBuzz-shaped page image at 2x resolution
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(
+        recorder,
+        const ui.Rect.fromLTWH(0, 0, pageWidthPt * scale, pageHeightPt * scale),
+      );
+      canvas.scale(scale, scale);
+      canvas.drawRect(
+        const ui.Rect.fromLTWH(0, 0, pageWidthPt, pageHeightPt),
+        ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+      );
+
+      for (final cmd in cmds) {
+        if (cmd.isHeaderBar) {
+          canvas.drawRect(
+            const ui.Rect.fromLTWH(0, 0, pageWidthPt, 5),
+            ui.Paint()..color = const ui.Color(0xFF003B20),
+          );
+        } else if (cmd.isDivider) {
+          canvas.drawLine(
+            ui.Offset(marginPt, cmd.y),
+            ui.Offset(pageWidthPt - marginPt, cmd.y),
+            ui.Paint()
+              ..color = const ui.Color(0xFFE2E8F0)
+              ..strokeWidth = 1.0,
+          );
+        } else if (cmd.para != null) {
+          canvas.drawParagraph(cmd.para!, ui.Offset(marginPt, cmd.y));
+        }
+      }
+
+      final picture = recorder.endRecording();
+      final uiImage = await picture.toImage(
+        (pageWidthPt * scale).round(),
+        (pageHeightPt * scale).round(),
+      );
+      final byteData = await uiImage.toByteData(format: ui.ImageByteFormat.png);
+      uiImage.dispose();
+      picture.dispose();
+
+      if (byteData != null) {
+        final pngBytes = byteData.buffer.asUint8List();
+        page.graphics.drawImage(
+          sf.PdfBitmap(pngBytes),
+          const ui.Rect.fromLTWH(0, 0, pageWidthPt, pageHeightPt),
+        );
       }
     }
 

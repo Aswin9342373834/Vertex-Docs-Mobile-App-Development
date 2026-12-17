@@ -213,14 +213,32 @@ class AiIntelligenceApiService {
             : 'Summarizing section ${i + 1} of ${chunks.length} with Gemini AI',
       );
       final compactPdf = await _buildCompactTextPdfBytes(chunks[i]);
-      final res = await summarize(
-        fileBytes: compactPdf,
-        fileName: '${fileName}_part${i + 1}.pdf',
-        mode: mode,
-        customInstruction: customInstruction,
-        language: language,
-        summaryLength: summaryLength,
-      );
+      AiSummaryResult? res;
+      Object? lastErr;
+      for (int attempt = 1; attempt <= 2; attempt++) {
+        try {
+          res = await summarize(
+            fileBytes: compactPdf,
+            fileName: '${fileName}_part${i + 1}.pdf',
+            mode: mode,
+            customInstruction: customInstruction,
+            language: language,
+            summaryLength: summaryLength,
+          );
+          break;
+        } catch (err) {
+          lastErr = err;
+          final low = err.toString().toLowerCase();
+          final isTransient = low.contains('timeout') ||
+              low.contains('timed out') ||
+              low.contains('504') ||
+              low.contains('503') ||
+              low.contains('502');
+          if (!isTransient || attempt == 2) rethrow;
+          await Future<void>.delayed(const Duration(seconds: 2));
+        }
+      }
+      if (res == null) throw lastErr!;
       chunkResults.add(res);
     }
 
@@ -308,6 +326,23 @@ class AiIntelligenceApiService {
       );
     } on ApiException catch (e) {
       final lower = e.message.toLowerCase();
+      final isTimeoutOrGateway = e.statusCode == 504 ||
+          e.statusCode == 502 ||
+          e.statusCode == 408 ||
+          lower.contains('timeout') ||
+          lower.contains('timed out');
+      if (isTimeoutOrGateway && summarizeOverride == null) {
+        onStageChange?.call('Switching to chunked summarization for large PDF');
+        return _summarizeViaLocalExtraction(
+          file: file,
+          fileName: fileName,
+          mode: mode,
+          customInstruction: customInstruction,
+          language: language,
+          summaryLength: summaryLength,
+          onStageChange: onStageChange,
+        );
+      }
       if (lower.contains('file size exceeds') || lower.contains('allowed limit')) {
         return _summarizeViaLocalExtraction(
           file: file,

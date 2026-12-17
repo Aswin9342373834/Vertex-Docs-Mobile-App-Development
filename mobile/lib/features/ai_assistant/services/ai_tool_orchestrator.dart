@@ -2540,18 +2540,38 @@ class AiToolOrchestrator {
           );
 
         case 'pdf_to_pdfa':
-          onStageChange?.call('Converting PDF to archival PDF/A-1b standard');
-          final res = await LocalPdfService.pdfToPdfA(inputFile);
+          final conformance = (params['conformance'] ?? 'PDF/A-2b').toString();
+          onStageChange?.call('Converting PDF to archival $conformance standard');
+          final res = await LocalPdfService.pdfToPdfA(
+            inputFile,
+            conformance: conformance,
+          );
           final outPath = _requireOutputPath(res.document.storagePath, 'PDF to PDF/A');
+          final outBytes = await File(outPath).readAsBytes();
+          final outLatin = String.fromCharCodes(outBytes);
+          final hasOutputIntent = outLatin.contains('/OutputIntents');
+          final hasXmpPart = outLatin.contains('pdfaid:part');
+          final isUnencrypted = !outLatin.contains('/Encrypt');
+          final isCompliant = hasOutputIntent && hasXmpPart && isUnencrypted;
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
             toolName: 'PDF to PDF/A',
             outputFilePath: outPath,
             outputFileName: outPath.split(RegExp(r'[/\\]')).last,
-            outputFileSize: File(outPath).lengthSync(),
+            outputFileSize: outBytes.length,
+            originalFileSize: inputFile.lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'PDF converted to ISO-archival PDF/A-1b successfully.',
+            extraData: {
+              'conformance': conformance,
+              'isCompliant': isCompliant,
+              'hasOutputIntent': hasOutputIntent,
+              'hasXmpPart': hasXmpPart,
+              'isUnencrypted': isUnencrypted,
+            },
+            completionMessage: isCompliant
+                ? 'Converted to $conformance (Verified: OutputIntent + XMP metadata embedded, unencrypted, ${res.pageCount} page(s)).'
+                : 'Converted to $conformance (${res.pageCount} page(s)).',
           );
 
         case 'pdf_to_png':
@@ -2879,7 +2899,7 @@ class AiToolOrchestrator {
             );
           }
           final targetSizeBytes = (params['targetSizeBytes'] as num?)?.toInt();
-          if (targetSizeBytes == null || targetSizeBytes <= 0) {
+          if (targetSizeBytes != null && targetSizeBytes <= 0) {
             return ToolExecutionResult.failure(
               toolId: toolId,
               toolName: 'Compress PDF',
@@ -2887,7 +2907,7 @@ class AiToolOrchestrator {
             );
           }
           final origFileSize = inputFile.lengthSync();
-          if (targetSizeBytes >= origFileSize) {
+          if (targetSizeBytes != null && targetSizeBytes >= origFileSize) {
             return ToolExecutionResult(
               success: true,
               toolId: toolId,
@@ -2918,6 +2938,7 @@ class AiToolOrchestrator {
             config: CompressPdfConfig(
               preset: preset,
               targetSizeBytes: targetSizeBytes,
+              advanced: AdvancedCompressionSettings.fromPreset(preset),
             ),
             outputTitle: '${cleanBaseName}_Compressed_${DateTime.now().millisecondsSinceEpoch % 10000}',
           );
@@ -2929,6 +2950,9 @@ class AiToolOrchestrator {
               errorMessage: 'Compression failed to produce a valid output PDF file.',
             );
           }
+          final spaceSaved = res.originalSizeBytes > res.compressedSizeBytes
+              ? res.originalSizeBytes - res.compressedSizeBytes
+              : 0;
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -2942,9 +2966,18 @@ class AiToolOrchestrator {
             targetMet: res.targetMet,
             targetExplanation: res.targetExplanation,
             requestedTargetSizeBytes: targetSizeBytes,
-            completionMessage: res.targetMet
-                ? 'Compressed from ${FileUtils.formatBytes(res.originalSizeBytes)} to ${FileUtils.formatBytes(res.compressedSizeBytes)} (${res.reductionPercentage.toStringAsFixed(1)}% saved).'
-                : 'Requested ${FileUtils.formatBytes(targetSizeBytes)} could not be reached; actual compressed size is ${FileUtils.formatBytes(res.compressedSizeBytes)} (${res.reductionPercentage.toStringAsFixed(1)}% saved).',
+            extraData: {
+              'preset': preset.name,
+              'spaceSavedBytes': spaceSaved,
+              'isReduced': res.isReduced,
+            },
+            completionMessage: targetSizeBytes == null
+                ? (res.isReduced
+                    ? 'Compressed (${preset.name}) from ${FileUtils.formatBytes(res.originalSizeBytes)} to ${FileUtils.formatBytes(res.compressedSizeBytes)} (${res.reductionPercentage.toStringAsFixed(1)}% saved, ${FileUtils.formatBytes(spaceSaved)} reduced).'
+                    : 'Document is already maximally optimized at ${FileUtils.formatBytes(res.originalSizeBytes)} (0.0% saved).')
+                : (res.targetMet
+                    ? 'Compressed from ${FileUtils.formatBytes(res.originalSizeBytes)} to ${FileUtils.formatBytes(res.compressedSizeBytes)} (${res.reductionPercentage.toStringAsFixed(1)}% saved).'
+                    : 'Requested ${FileUtils.formatBytes(targetSizeBytes)} could not be reached; actual compressed size is ${FileUtils.formatBytes(res.compressedSizeBytes)} (${res.reductionPercentage.toStringAsFixed(1)}% saved).'),
           );
 
         case 'pdf_grayscale':
@@ -3477,7 +3510,14 @@ class AiToolOrchestrator {
 
         case 'pdf_unlock':
           final unlockPass = params['password']?.toString() ?? '';
-          onStageChange?.call('Removing password restrictions');
+          if (unlockPass.isEmpty) {
+            return ToolExecutionResult.failure(
+              toolId: toolId,
+              toolName: 'Unlock PDF',
+              errorMessage: 'Please enter the PDF password to unlock this document.',
+            );
+          }
+          onStageChange?.call('Verifying password and removing encryption');
           final res = await LocalPdfService.unlockPdf(file: inputFile, password: unlockPass);
           final outPath = _requireOutputPath(res.document.storagePath, 'Unlock PDF');
           return ToolExecutionResult(
@@ -3488,7 +3528,8 @@ class AiToolOrchestrator {
             outputFileName: outPath.split(RegExp(r'[/\\]')).last,
             outputFileSize: File(outPath).lengthSync(),
             outputMimeType: 'application/pdf',
-            completionMessage: 'Password protection removed.',
+            extraData: {'pageCount': res.pageCount},
+            completionMessage: 'PDF unlocked successfully (${res.pageCount} page(s) preserved).',
           );
 
         case 'pdf_watermark':
@@ -5493,13 +5534,32 @@ class AiToolOrchestrator {
           }
           onStageChange?.call('Embedding visual electronic signature');
           final signPage = (params['pageNumber'] as num?)?.toInt() ?? 1;
+          final applyToAllPages = params['applyToAllPages'] == true;
+          final rawTargetPages = params['targetPages'];
+          List<int>? targetPages;
+          if (rawTargetPages is List) {
+            targetPages = rawTargetPages
+                .map((e) => (e as num).toInt())
+                .where((p) => p > 0)
+                .toList();
+          } else if (params['pageRange'] is String &&
+              params['pageRange'].toString().trim().isNotEmpty &&
+              !applyToAllPages) {
+            final checkDoc = sf.PdfDocument(inputBytes: await inputFile.readAsBytes());
+            final maxP = checkDoc.pages.count;
+            checkDoc.dispose();
+            targetPages = PageRangeParser.parse(params['pageRange'].toString(), maxP).toList()..sort();
+          }
           final sigModel = PdfSignatureModel(
             type: 'visual',
             pageNumber: signPage,
+            applyToAllPages: applyToAllPages,
+            targetPages: targetPages,
             x: (params['x'] as num?)?.toDouble() ?? 340,
             y: (params['y'] as num?)?.toDouble() ?? 680,
             width: (params['width'] as num?)?.toDouble() ?? 180,
             height: (params['height'] as num?)?.toDouble() ?? 60,
+            rotation: (params['rotation'] as num?)?.toDouble() ?? 0.0,
             signatureBytes: sigBytes,
             initials: typedInitials,
           );
@@ -5508,6 +5568,11 @@ class AiToolOrchestrator {
             signature: sigModel,
           );
           final signOutPath = _requireOutputPath(signRes.document.storagePath, 'Sign PDF');
+          final scopeLabel = applyToAllPages
+              ? 'all ${signRes.pageCount} page(s)'
+              : (targetPages != null && targetPages.isNotEmpty
+                  ? 'pages ${targetPages.join(', ')}'
+                  : 'page $signPage');
           return ToolExecutionResult(
             success: true,
             toolId: toolId,
@@ -5522,8 +5587,10 @@ class AiToolOrchestrator {
               'inputFilePath': inputFile.path,
               'fileName': originalName,
               'signatureType': 'Visual Electronic Signature',
+              'applyToAllPages': applyToAllPages,
+              'targetPages': targetPages,
             },
-            completionMessage: 'Visual electronic signature embedded on page $signPage of "$originalName".',
+            completionMessage: 'Visual electronic signature embedded on $scopeLabel of "$originalName" (not a certificate-based cryptographic signature).',
           );
 
         case 'pdf_bates_numbering':
@@ -5821,8 +5888,12 @@ class AiToolOrchestrator {
             );
             final pageNum = ((item['pageNumber'] as num?)?.toInt() ?? 1).clamp(1, shapeTotalPages);
             final pSize = shapePageSizes[pageNum - 1];
-            final width = ((item['width'] as num?)?.toDouble() ?? 120.0).clamp(16.0, pSize.width);
-            final height = ((item['height'] as num?)?.toDouble() ?? 80.0).clamp(16.0, pSize.height);
+            final width = ((item['normW'] as num?)?.toDouble() ?? -1.0) > 0
+                ? ((item['normW'] as num).toDouble().clamp(0.02, 1.0) * pSize.width)
+                : ((item['width'] as num?)?.toDouble() ?? 120.0).clamp(16.0, pSize.width);
+            final height = ((item['normH'] as num?)?.toDouble() ?? -1.0) > 0
+                ? ((item['normH'] as num).toDouble().clamp(0.02, 1.0) * pSize.height)
+                : ((item['height'] as num?)?.toDouble() ?? 80.0).clamp(16.0, pSize.height);
             final x = ((item['normX'] as num?)?.toDouble() ?? -1.0) >= 0
                 ? ((item['normX'] as num).toDouble().clamp(0.0, 1.0) * pSize.width)
                 : ((item['x'] as num?)?.toDouble() ?? 80.0);
@@ -5847,6 +5918,17 @@ class AiToolOrchestrator {
               targetPages = PageRangeParser.parse(item['pageRange'] as String, shapeTotalPages);
             }
 
+            List<Offset>? freehandPoints;
+            if (item['freehandPoints'] is List) {
+              freehandPoints = (item['freehandPoints'] as List)
+                  .whereType<Map>()
+                  .map((pt) => Offset(
+                        ((pt['x'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+                        ((pt['y'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+                      ))
+                  .toList();
+            }
+
             shapeModels.add(
               PdfShapeOverlayModel(
                 id: item['id']?.toString() ?? 'shape_$i',
@@ -5864,6 +5946,7 @@ class AiToolOrchestrator {
                 rotation: (item['rotation'] as num?)?.toDouble() ?? 0.0,
                 applyToAllPages: applyAll,
                 targetPages: targetPages,
+                freehandPoints: freehandPoints,
               ),
             );
           }
