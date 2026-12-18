@@ -44,6 +44,11 @@ class UnicodePdfFontHelper {
     }
   }
 
+  static Uint8List? get regularBytes => _regularBytes;
+  static Uint8List? get boldBytes => _boldBytes;
+  static Uint8List? get tamilBytes => _tamilBytes;
+  static Uint8List? get symbolBytes => _symbolBytes;
+
   /// Returns true if embedded Unicode fonts are available.
   static bool get hasUnicodeFonts =>
       _regularBytes != null || _tamilBytes != null || _symbolBytes != null;

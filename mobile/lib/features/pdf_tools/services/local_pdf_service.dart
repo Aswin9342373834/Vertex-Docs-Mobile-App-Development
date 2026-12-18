@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:archive/archive.dart';
+import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import 'package:xml/xml.dart';
 
@@ -1639,27 +1640,55 @@ class LocalPdfService {
       );
     }
 
-    final sf.PdfDocument unlockedDoc = sf.PdfDocument();
-    unlockedDoc.pageSettings.margins.all = 0;
+    final count = doc.pages.count;
+    List<int> savedBytes;
 
-    for (int i = 0; i < doc.pages.count; i++) {
-      final sourcePage = doc.pages[i];
-      final template = sourcePage.createTemplate();
-
-      final section = unlockedDoc.sections!.add();
-      section.pageSettings.margins.all = 0;
-      section.pageSettings.size = sourcePage.size;
-
-      final page = section.pages.add();
-      page.graphics
-          .drawPdfTemplate(template, const Offset(0, 0), sourcePage.size);
+    // Primary unlock: clear security passwords directly on the decrypted PdfDocument
+    // to preserve all pages, forms, bookmarks, annotations, and vector content.
+    bool directUnlockSucceeded = false;
+    try {
+      doc.security.userPassword = '';
+      doc.security.ownerPassword = '';
+      final directBytes = await doc.save();
+      final verifyDoc = sf.PdfDocument(inputBytes: directBytes);
+      if (verifyDoc.pages.count == count) {
+        savedBytes = directBytes;
+        directUnlockSucceeded = true;
+      } else {
+        savedBytes = const [];
+      }
+      verifyDoc.dispose();
+    } catch (_) {
+      savedBytes = const [];
     }
 
-    final count = doc.pages.count;
-    doc.dispose();
+    if (!directUnlockSucceeded) {
+      // Fallback: copy decrypted pages via templates into a fresh unencrypted PdfDocument
+      final sf.PdfDocument unlockedDoc = sf.PdfDocument();
+      unlockedDoc.pageSettings.margins.all = 0;
 
-    final savedBytes = await unlockedDoc.save();
-    unlockedDoc.dispose();
+      for (int i = 0; i < count; i++) {
+        final sourcePage = doc.pages[i];
+        final template = sourcePage.createTemplate();
+
+        final section = unlockedDoc.sections!.add();
+        section.pageSettings.margins.all = 0;
+        section.pageSettings.size = sourcePage.size;
+
+        final page = section.pages.add();
+        page.graphics
+            .drawPdfTemplate(template, const Offset(0, 0), sourcePage.size);
+      }
+
+      savedBytes = await unlockedDoc.save();
+      unlockedDoc.dispose();
+
+      // Verify unlocked PDF opens without password
+      final verifyDoc = sf.PdfDocument(inputBytes: savedBytes);
+      verifyDoc.dispose();
+    }
+
+    doc.dispose();
 
     final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
@@ -1955,7 +1984,9 @@ class LocalPdfService {
   }
 
   /// 8. HTML TO PDF
-  /// Renders sanitized HTML content directly into a clean PDF in Local Vault.
+  /// Renders sanitized HTML content directly into a clean, multi-page PDF in Local Vault.
+  /// Supports headings, paragraphs, lists, tables, data-URI images, basic CSS styling,
+  /// alignment, margins, page breaks, and Unicode text while blocking scripts and external SSRF.
   static Future<LocalPdfResult> htmlToPdf(
     String htmlOrPath, {
     bool isRawHtml = false,
@@ -1975,56 +2006,236 @@ class LocalPdfService {
       htmlText = await file.readAsString();
     }
 
-    if (htmlText.contains('file://')) {
+    if (htmlText.toLowerCase().contains('file://')) {
       throw Exception('Unsafe protocol: local file access is strictly blocked.');
     }
+
+    // Extract <title> if outputTitle not provided
+    String? extractedTitle;
+    final titleMatch = RegExp(
+      r'<title[^>]*>([\s\S]*?)<\/title>',
+      caseSensitive: false,
+    ).firstMatch(htmlText);
+    if (titleMatch != null) {
+      final t = _decodeHtmlEntities(titleMatch.group(1) ?? '').trim();
+      if (t.isNotEmpty) extractedTitle = t;
+    }
+
+    // Extract <style> rules before stripping tags
+    final cssRules = _parseSimpleCssRules(htmlText);
+
+    // Strip unsafe tags and scripts
+    final sanitized = _sanitizeHtmlForPdf(htmlText);
+
+    // Parse HTML into structured renderable blocks
+    final blocks = _parseHtmlBlocks(sanitized, cssRules);
 
     final sf.PdfDocument doc = sf.PdfDocument();
     final section = doc.sections!.add();
     section.pageSettings.margins.all = 36;
-    section.pageSettings.size = pageSize == 'letter' ? sf.PdfPageSize.letter : sf.PdfPageSize.a4;
-    section.pageSettings.orientation =
-        orientation == 'landscape' ? sf.PdfPageOrientation.landscape : sf.PdfPageOrientation.portrait;
+    section.pageSettings.size =
+        pageSize == 'letter' ? sf.PdfPageSize.letter : sf.PdfPageSize.a4;
+    section.pageSettings.orientation = orientation == 'landscape'
+        ? sf.PdfPageOrientation.landscape
+        : sf.PdfPageOrientation.portrait;
 
-    final page = section.pages.add();
+    // Check if document contains non-ASCII characters (e.g. Tamil, accented Unicode)
+    final allText = blocks.map((b) => b.text).join('\n');
+    final needsUnicode = allText.runes.any((r) => r > 127);
+    if (needsUnicode) {
+      await UnicodePdfFontHelper.ensureLoaded();
+    }
 
-    // Clean tags
-    final plainText = htmlText
-        .replaceAll(RegExp(r'<style[^>]*>[\s\S]*?<\/style>', caseSensitive: false), '')
-        .replaceAll(RegExp(r'<script[^>]*>[\s\S]*?<\/script>', caseSensitive: false), '')
-        .replaceAll(RegExp(r'<[^>]+>'), ' ')
-        .replaceAll('&nbsp;', ' ')
-        .trim();
+    sf.PdfFont makeFont(double size, {bool bold = false, bool italic = false, bool mono = false}) {
+      if (needsUnicode) {
+        return UnicodePdfFontHelper.selectFont(
+          text: allText,
+          size: size,
+          bold: bold,
+        );
+      }
+      final family = mono ? sf.PdfFontFamily.courier : sf.PdfFontFamily.helvetica;
+      final style = bold
+          ? sf.PdfFontStyle.bold
+          : (italic ? sf.PdfFontStyle.italic : sf.PdfFontStyle.regular);
+      return sf.PdfStandardFont(family, size, style: style);
+    }
 
-    final fontBold = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 18, style: sf.PdfFontStyle.bold);
-    final fontBody = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 11);
+    var page = section.pages.add();
+    var clientSize = page.getClientSize();
+    double currentY = 0;
 
-    page.graphics.drawString(
-      outputTitle ?? 'HTML Document',
-      fontBold,
-      brush: sf.PdfSolidBrush(sf.PdfColor(84, 37, 232)),
-      bounds: const Rect.fromLTWH(0, 0, 500, 30),
-    );
+    if (blocks.isEmpty) {
+      final fallbackText = extractedTitle ?? outputTitle ?? 'HTML Document';
+      final font = makeFont(14, bold: true);
+      page.graphics.drawString(
+        fallbackText,
+        font,
+        brush: sf.PdfSolidBrush(sf.PdfColor(30, 41, 59)),
+        bounds: Rect.fromLTWH(0, 0, clientSize.width, 40),
+      );
+    } else {
+      for (final block in blocks) {
+        if (block.pageBreakBefore && currentY > 0) {
+          page = section.pages.add();
+          clientSize = page.getClientSize();
+          currentY = 0;
+        }
 
-    page.graphics.drawString(
-      plainText,
-      fontBody,
-      bounds: const Rect.fromLTWH(0, 40, 500, 700),
-    );
+        currentY += block.marginTop;
 
+        if (block.kind == _HtmlBlockKind.hr) {
+          if (currentY + 12 > clientSize.height) {
+            page = section.pages.add();
+            clientSize = page.getClientSize();
+            currentY = 0;
+          }
+          page.graphics.drawLine(
+            sf.PdfPen(sf.PdfColor(203, 213, 225), width: 1),
+            Offset(0, currentY + 4),
+            Offset(clientSize.width, currentY + 4),
+          );
+          currentY += 14;
+        } else if (block.kind == _HtmlBlockKind.image && block.imageBytes != null) {
+          try {
+            final bitmap = sf.PdfBitmap(block.imageBytes!);
+            final double maxW = clientSize.width;
+            final double maxH = clientSize.height - 20;
+            double drawW = bitmap.width.toDouble();
+            double drawH = bitmap.height.toDouble();
+            if (drawW > maxW) {
+              final ratio = maxW / drawW;
+              drawW = maxW;
+              drawH *= ratio;
+            }
+            if (drawH > maxH) {
+              final ratio = maxH / drawH;
+              drawH = maxH;
+              drawW *= ratio;
+            }
+            if (currentY + drawH > clientSize.height) {
+              page = section.pages.add();
+              clientSize = page.getClientSize();
+              currentY = 0;
+            }
+            double drawX = 0;
+            if (block.align == sf.PdfTextAlignment.center) {
+              drawX = (clientSize.width - drawW) / 2;
+            } else if (block.align == sf.PdfTextAlignment.right) {
+              drawX = clientSize.width - drawW;
+            }
+            page.graphics.drawImage(bitmap, Rect.fromLTWH(drawX, currentY, drawW, drawH));
+            currentY += drawH + 8;
+          } catch (_) {
+            // Skip invalid image bytes without crashing
+          }
+        } else if (block.kind == _HtmlBlockKind.table && block.tableRows.isNotEmpty) {
+          final colCount = block.tableRows.fold<int>(
+            0,
+            (maxCols, r) => r.cells.length > maxCols ? r.cells.length : maxCols,
+          );
+          if (colCount > 0) {
+            final grid = sf.PdfGrid();
+            grid.columns.add(count: colCount);
+            grid.style = sf.PdfGridStyle(
+              font: makeFont(10),
+              cellPadding: sf.PdfPaddings(left: 6, right: 6, top: 5, bottom: 5),
+            );
+            for (final rowData in block.tableRows) {
+              final row = grid.rows.add();
+              for (int c = 0; c < colCount; c++) {
+                final cellText = c < rowData.cells.length ? rowData.cells[c] : '';
+                row.cells[c].value = cellText;
+                if (rowData.isHeader) {
+                  row.cells[c].style = sf.PdfGridCellStyle(
+                    backgroundBrush: sf.PdfSolidBrush(sf.PdfColor(241, 245, 249)),
+                    font: makeFont(10, bold: true),
+                    textBrush: sf.PdfSolidBrush(sf.PdfColor(15, 23, 42)),
+                  );
+                }
+              }
+            }
+            if (currentY + 40 > clientSize.height) {
+              page = section.pages.add();
+              clientSize = page.getClientSize();
+              currentY = 0;
+            }
+            final gridResult = grid.draw(
+              page: page,
+              bounds: Rect.fromLTWH(0, currentY, clientSize.width, 0),
+              format: sf.PdfLayoutFormat(layoutType: sf.PdfLayoutType.paginate),
+            );
+            if (gridResult != null) {
+              page = gridResult.page;
+              clientSize = page.getClientSize();
+              currentY = gridResult.bounds.bottom + 8;
+            }
+          }
+        } else if (block.text.trim().isNotEmpty) {
+          final font = makeFont(
+            block.fontSize,
+            bold: block.bold,
+            italic: block.italic,
+            mono: block.mono,
+          );
+          final format = sf.PdfStringFormat(
+            alignment: block.align,
+            lineSpacing: block.fontSize * 0.35,
+          );
+          final element = sf.PdfTextElement(
+            text: block.text,
+            font: font,
+            brush: sf.PdfSolidBrush(block.color),
+            format: format,
+          );
+
+          if (currentY + block.fontSize + 8 > clientSize.height) {
+            page = section.pages.add();
+            clientSize = page.getClientSize();
+            currentY = 0;
+          }
+
+          final double leftIndent = block.indent;
+          final double availWidth =
+              (clientSize.width - leftIndent).clamp(80.0, clientSize.width);
+          final layoutResult = element.draw(
+            page: page,
+            bounds: Rect.fromLTWH(leftIndent, currentY, availWidth, 0),
+            format: sf.PdfLayoutFormat(layoutType: sf.PdfLayoutType.paginate),
+          );
+          if (layoutResult != null) {
+            page = layoutResult.page;
+            clientSize = page.getClientSize();
+            currentY = layoutResult.bounds.bottom;
+          }
+        }
+
+        currentY += block.marginBottom;
+
+        if (block.pageBreakAfter) {
+          page = section.pages.add();
+          clientSize = page.getClientSize();
+          currentY = 0;
+        }
+      }
+    }
+
+    final actualPageCount = doc.pages.count;
     final savedBytes = await doc.save();
     doc.dispose();
 
     final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final title = outputTitle ?? 'HTML_to_PDF_${timestamp % 10000}';
-    final targetFile = File('${vaultDir.path}/$title.pdf');
+    final rawTitle = outputTitle ?? extractedTitle ?? 'HTML_to_PDF_${timestamp % 10000}';
+    final title = rawTitle.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+    final safeTitle = title.isEmpty ? 'HTML_to_PDF_${timestamp % 10000}' : title;
+    final targetFile = File('${vaultDir.path}/$safeTitle.pdf');
     await targetFile.writeAsBytes(savedBytes, flush: true);
 
     final docModel = DocumentModel(
       id: 'local-html2pdf-$timestamp',
-      title: title,
-      fileName: '$title.pdf',
+      title: safeTitle,
+      fileName: '$safeTitle.pdf',
       mimeType: 'application/pdf',
       fileSizeBytes: await targetFile.length(),
       storagePath: targetFile.path,
@@ -2035,11 +2246,406 @@ class LocalPdfService {
 
     return LocalPdfResult(
       document: docModel,
-      pageCount: 1,
+      pageCount: actualPageCount,
       sizeBytes: await targetFile.length(),
     );
       },
     );
+  }
+
+  static String _sanitizeHtmlForPdf(String html) {
+    var out = html
+        .replaceAll(RegExp(r'<script[^>]*>[\s\S]*?<\/script>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<noscript[^>]*>[\s\S]*?<\/noscript>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<style[^>]*>[\s\S]*?<\/style>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<head[^>]*>[\s\S]*?<\/head>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<iframe[^>]*>[\s\S]*?<\/iframe>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<object[^>]*>[\s\S]*?<\/object>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<embed[^>]*\/?>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<link[^>]*\/?>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s+on[a-z]+\s*=\s*"[^"]*"', caseSensitive: false), '')
+        .replaceAll(RegExp(r"\s+on[a-z]+\s*=\s*'[^']*'", caseSensitive: false), '')
+        .replaceAll(RegExp(r'javascript:', caseSensitive: false), '');
+    return out;
+  }
+
+  static Map<String, Map<String, String>> _parseSimpleCssRules(String html) {
+    final rules = <String, Map<String, String>>{};
+    final styleMatches = RegExp(
+      r'<style[^>]*>([\s\S]*?)<\/style>',
+      caseSensitive: false,
+    ).allMatches(html);
+    for (final m in styleMatches) {
+      final css = (m.group(1) ?? '').replaceAll(RegExp(r'\/\*[\s\S]*?\*\/'), '');
+      final ruleMatches = RegExp(r'([^{}]+)\{([^{}]*)\}').allMatches(css);
+      for (final rm in ruleMatches) {
+        final selectors = (rm.group(1) ?? '').split(',');
+        final props = _parseInlineCss(rm.group(2) ?? '');
+        for (final sel in selectors) {
+          final key = sel.trim().toLowerCase();
+          if (key.isNotEmpty) {
+            rules[key] = {...?rules[key], ...props};
+          }
+        }
+      }
+    }
+    return rules;
+  }
+
+  static Map<String, String> _parseInlineCss(String cssText) {
+    final map = <String, String>{};
+    for (final part in cssText.split(';')) {
+      final idx = part.indexOf(':');
+      if (idx <= 0) continue;
+      final k = part.substring(0, idx).trim().toLowerCase();
+      final v = part.substring(idx + 1).trim();
+      if (k.isNotEmpty && v.isNotEmpty) {
+        map[k] = v;
+      }
+    }
+    return map;
+  }
+
+  static sf.PdfColor? _parseCssColor(String? raw) {
+    if (raw == null) return null;
+    final c = raw.trim().toLowerCase();
+    if (c.startsWith('#')) {
+      final hex = c.substring(1);
+      if (hex.length == 6) {
+        final r = int.tryParse(hex.substring(0, 2), radix: 16);
+        final g = int.tryParse(hex.substring(2, 4), radix: 16);
+        final b = int.tryParse(hex.substring(4, 6), radix: 16);
+        if (r != null && g != null && b != null) return sf.PdfColor(r, g, b);
+      } else if (hex.length == 3) {
+        final r = int.tryParse(hex[0] * 2, radix: 16);
+        final g = int.tryParse(hex[1] * 2, radix: 16);
+        final b = int.tryParse(hex[2] * 2, radix: 16);
+        if (r != null && g != null && b != null) return sf.PdfColor(r, g, b);
+      }
+    }
+    final rgbMatch = RegExp(r'rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)').firstMatch(c);
+    if (rgbMatch != null) {
+      return sf.PdfColor(
+        int.parse(rgbMatch.group(1)!).clamp(0, 255),
+        int.parse(rgbMatch.group(2)!).clamp(0, 255),
+        int.parse(rgbMatch.group(3)!).clamp(0, 255),
+      );
+    }
+    switch (c) {
+      case 'black':
+        return sf.PdfColor(0, 0, 0);
+      case 'white':
+        return sf.PdfColor(255, 255, 255);
+      case 'red':
+        return sf.PdfColor(220, 38, 38);
+      case 'green':
+        return sf.PdfColor(22, 163, 74);
+      case 'blue':
+        return sf.PdfColor(37, 99, 235);
+      case 'gray':
+      case 'grey':
+        return sf.PdfColor(100, 116, 139);
+      default:
+        return null;
+    }
+  }
+
+  static String _decodeHtmlEntities(String input) {
+    return input
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'")
+        .replaceAll('&mdash;', '—')
+        .replaceAll('&ndash;', '–')
+        .replaceAll('&bull;', '•');
+  }
+
+  static String _stripTagsPreserveBreaks(String html) {
+    var t = html
+        .replaceAll(RegExp(r'<br\s*\/?>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'<[^>]+>'), '');
+    t = _decodeHtmlEntities(t);
+    return t.replaceAll(RegExp(r'[ \t]+'), ' ').replaceAll(RegExp(r'\n\s+'), '\n').trim();
+  }
+
+  static List<_HtmlPdfBlock> _parseHtmlBlocks(
+    String html,
+    Map<String, Map<String, String>> cssRules,
+  ) {
+    final blocks = <_HtmlPdfBlock>[];
+    final bodyMatch = RegExp(r'<body[^>]*>([\s\S]*?)<\/body>', caseSensitive: false).firstMatch(html);
+    final working = bodyMatch != null ? (bodyMatch.group(1) ?? html) : html;
+
+    // Match major block-level elements in document order
+    final tokenRegex = RegExp(
+      r'<(h[1-6]|p|div|blockquote|pre|ul|ol|table|hr|img)([^>]*)>(?:([\s\S]*?)<\/\1>)?',
+      caseSensitive: false,
+    );
+
+    int lastEnd = 0;
+    for (final match in tokenRegex.allMatches(working)) {
+      if (match.start > lastEnd) {
+        final looseText = _stripTagsPreserveBreaks(working.substring(lastEnd, match.start));
+        if (looseText.isNotEmpty) {
+          blocks.add(_HtmlPdfBlock(
+            kind: _HtmlBlockKind.paragraph,
+            text: looseText,
+            fontSize: 11,
+            marginBottom: 6,
+            color: sf.PdfColor(30, 41, 59),
+          ));
+        }
+      }
+      lastEnd = match.end;
+
+      final tag = (match.group(1) ?? '').toLowerCase();
+      final attrs = match.group(2) ?? '';
+      final inner = match.group(3) ?? '';
+
+      // Merge CSS rules: tag -> .class -> inline style
+      final mergedCss = <String, String>{...?cssRules[tag]};
+      final classMatch = RegExp(r'class\s*=\s*"([^"]*)"', caseSensitive: false).firstMatch(attrs);
+      if (classMatch != null) {
+        for (final cls in (classMatch.group(1) ?? '').split(RegExp(r'\s+'))) {
+          if (cls.trim().isNotEmpty && cssRules.containsKey('.${cls.trim().toLowerCase()}')) {
+            mergedCss.addAll(cssRules['.${cls.trim().toLowerCase()}']!);
+          }
+        }
+      }
+      final styleMatch = RegExp(r'style\s*=\s*"([^"]*)"', caseSensitive: false).firstMatch(attrs);
+      if (styleMatch != null) {
+        mergedCss.addAll(_parseInlineCss(styleMatch.group(1) ?? ''));
+      }
+
+      final pageBreakBefore = (mergedCss['page-break-before'] ?? '').toLowerCase() == 'always' ||
+          (mergedCss['break-before'] ?? '').toLowerCase() == 'page';
+      final pageBreakAfter = (mergedCss['page-break-after'] ?? '').toLowerCase() == 'always' ||
+          (mergedCss['break-after'] ?? '').toLowerCase() == 'page';
+
+      var align = sf.PdfTextAlignment.left;
+      final textAlign = (mergedCss['text-align'] ?? '').toLowerCase();
+      if (textAlign == 'center') align = sf.PdfTextAlignment.center;
+      if (textAlign == 'right') align = sf.PdfTextAlignment.right;
+      if (textAlign == 'justify') align = sf.PdfTextAlignment.justify;
+
+      final color = _parseCssColor(mergedCss['color']) ?? sf.PdfColor(30, 41, 59);
+      final boldCss = (mergedCss['font-weight'] ?? '').toLowerCase().contains('bold');
+      final italicCss = (mergedCss['font-style'] ?? '').toLowerCase().contains('italic');
+
+      if (tag == 'hr') {
+        blocks.add(_HtmlPdfBlock(
+          kind: _HtmlBlockKind.hr,
+          text: '',
+          pageBreakBefore: pageBreakBefore,
+          pageBreakAfter: pageBreakAfter,
+          color: color,
+        ));
+        continue;
+      }
+
+      if (tag == 'img') {
+        final srcMatch = RegExp(r'''src\s*=\s*["']([^"']+)["']''', caseSensitive: false).firstMatch(attrs);
+        final altMatch = RegExp(r'''alt\s*=\s*["']([^"']+)["']''', caseSensitive: false).firstMatch(attrs);
+        final src = srcMatch?.group(1) ?? '';
+        if (src.startsWith('data:image/')) {
+          final commaIdx = src.indexOf(',');
+          if (commaIdx != -1) {
+            try {
+              final b64 = src.substring(commaIdx + 1).replaceAll(RegExp(r'\s+'), '');
+              final bytes = base64Decode(b64);
+              blocks.add(_HtmlPdfBlock(
+                kind: _HtmlBlockKind.image,
+                text: '',
+                imageBytes: bytes,
+                align: align,
+                pageBreakBefore: pageBreakBefore,
+                pageBreakAfter: pageBreakAfter,
+                color: color,
+              ));
+              continue;
+            } catch (_) {}
+          }
+        }
+        // External image URLs are intentionally blocked for security; show alt fallback if present
+        final altText = _decodeHtmlEntities(altMatch?.group(1) ?? '').trim();
+        if (altText.isNotEmpty) {
+          blocks.add(_HtmlPdfBlock(
+            kind: _HtmlBlockKind.paragraph,
+            text: '[Image: $altText]',
+            fontSize: 10,
+            italic: true,
+            color: sf.PdfColor(100, 116, 139),
+            marginBottom: 6,
+          ));
+        }
+        continue;
+      }
+
+      if (tag == 'table') {
+        final rows = <_HtmlTableRow>[];
+        final trMatches = RegExp(r'<tr[^>]*>([\s\S]*?)<\/tr>', caseSensitive: false).allMatches(inner);
+        for (final tr in trMatches) {
+          final rowHtml = tr.group(1) ?? '';
+          final cells = <String>[];
+          bool isHeader = false;
+          final cellMatches = RegExp(
+            r'<(th|td)[^>]*>([\s\S]*?)<\/\1>',
+            caseSensitive: false,
+          ).allMatches(rowHtml);
+          for (final cell in cellMatches) {
+            if ((cell.group(1) ?? '').toLowerCase() == 'th') isHeader = true;
+            cells.add(_stripTagsPreserveBreaks(cell.group(2) ?? ''));
+          }
+          if (cells.isNotEmpty) {
+            rows.add(_HtmlTableRow(cells: cells, isHeader: isHeader));
+          }
+        }
+        if (rows.isNotEmpty) {
+          blocks.add(_HtmlPdfBlock(
+            kind: _HtmlBlockKind.table,
+            text: '',
+            tableRows: rows,
+            marginTop: 4,
+            marginBottom: 8,
+            pageBreakBefore: pageBreakBefore,
+            pageBreakAfter: pageBreakAfter,
+            color: color,
+          ));
+        }
+        continue;
+      }
+
+      if (tag == 'ul' || tag == 'ol') {
+        final liMatches = RegExp(r'<li[^>]*>([\s\S]*?)<\/li>', caseSensitive: false).allMatches(inner);
+        int idx = 1;
+        for (final li in liMatches) {
+          final itemText = _stripTagsPreserveBreaks(li.group(1) ?? '');
+          if (itemText.isNotEmpty) {
+            final prefix = tag == 'ol' ? '${idx++}. ' : '• ';
+            blocks.add(_HtmlPdfBlock(
+              kind: _HtmlBlockKind.paragraph,
+              text: '$prefix$itemText',
+              fontSize: 11,
+              indent: 14,
+              marginBottom: 4,
+              align: align,
+              color: color,
+            ));
+          }
+        }
+        continue;
+      }
+
+      if (tag == 'div' && RegExp(r'<(h[1-6]|p|table|ul|ol|div|img|hr)\b', caseSensitive: false).hasMatch(inner)) {
+        // Nested blocks inside div: recursively parse
+        if (pageBreakBefore) {
+          blocks.add(_HtmlPdfBlock(
+            kind: _HtmlBlockKind.paragraph,
+            text: '',
+            pageBreakBefore: true,
+            color: color,
+          ));
+        }
+        blocks.addAll(_parseHtmlBlocks(inner, cssRules));
+        if (pageBreakAfter) {
+          blocks.add(_HtmlPdfBlock(
+            kind: _HtmlBlockKind.paragraph,
+            text: '',
+            pageBreakAfter: true,
+            color: color,
+          ));
+        }
+        continue;
+      }
+
+      // Headings, paragraphs, blockquote, pre
+      double fontSize = 11;
+      bool bold = boldCss;
+      bool italic = italicCss;
+      bool mono = tag == 'pre';
+      double indent = 0;
+      double marginTop = 0;
+      double marginBottom = 6;
+
+      switch (tag) {
+        case 'h1':
+          fontSize = 20;
+          bold = true;
+          marginTop = 8;
+          marginBottom = 8;
+          break;
+        case 'h2':
+          fontSize = 17;
+          bold = true;
+          marginTop = 6;
+          marginBottom = 6;
+          break;
+        case 'h3':
+          fontSize = 14;
+          bold = true;
+          marginTop = 5;
+          marginBottom = 5;
+          break;
+        case 'h4':
+        case 'h5':
+        case 'h6':
+          fontSize = 12;
+          bold = true;
+          marginTop = 4;
+          marginBottom = 4;
+          break;
+        case 'blockquote':
+          italic = true;
+          indent = 16;
+          marginTop = 4;
+          marginBottom = 6;
+          break;
+        case 'pre':
+          fontSize = 9.5;
+          indent = 8;
+          marginTop = 4;
+          marginBottom = 6;
+          break;
+      }
+
+      final text = _stripTagsPreserveBreaks(inner);
+      if (text.isNotEmpty || pageBreakBefore || pageBreakAfter) {
+        blocks.add(_HtmlPdfBlock(
+          kind: _HtmlBlockKind.paragraph,
+          text: text,
+          fontSize: fontSize,
+          bold: bold,
+          italic: italic,
+          mono: mono,
+          indent: indent,
+          marginTop: marginTop,
+          marginBottom: marginBottom,
+          align: align,
+          color: color,
+          pageBreakBefore: pageBreakBefore,
+          pageBreakAfter: pageBreakAfter,
+        ));
+      }
+    }
+
+    if (lastEnd < working.length) {
+      final trailing = _stripTagsPreserveBreaks(working.substring(lastEnd));
+      if (trailing.isNotEmpty) {
+        blocks.add(_HtmlPdfBlock(
+          kind: _HtmlBlockKind.paragraph,
+          text: trailing,
+          fontSize: 11,
+          marginBottom: 6,
+          color: sf.PdfColor(30, 41, 59),
+        ));
+      }
+    }
+
+    return blocks;
   }
 
   /// 9. PDF TO JPG
@@ -2103,10 +2709,10 @@ class LocalPdfService {
   }
 
   /// 13. PDF TO PDF/A
-  /// Converts PDF to ISO 19005 archival standard (PDF/A-1b).
+  /// Converts PDF to ISO 19005 archival standard (PDF/A-1b, PDF/A-2b, PDF/A-3b).
   static Future<LocalPdfResult> pdfToPdfA(
     File file, {
-    String conformance = 'PDF/A-1b',
+    String conformance = 'PDF/A-2b',
     String? outputTitle,
   }) {
     return ToolActivityTracker.trackOperation(
@@ -2114,27 +2720,89 @@ class LocalPdfService {
       toolName: 'PDF to PDF/A',
       metadata: {'conformance': conformance},
       action: () async {
+    await UnicodePdfFontHelper.ensureLoaded();
     final bytes = await file.readAsBytes();
-    final sourceDoc = sf.PdfDocument(inputBytes: bytes);
+    final sourceDoc = _loadPdf(bytes, file.path.split(RegExp(r'[\\/]')).last);
     final count = sourceDoc.pages.count;
 
-    final sf.PdfDocument pdfaDoc = sf.PdfDocument();
+    final normalizedConf = conformance.toUpperCase().replaceAll(' ', '');
+    final sf.PdfConformanceLevel level;
+    final String resolvedLabel;
+    if (normalizedConf.contains('1B')) {
+      level = sf.PdfConformanceLevel.a1b;
+      resolvedLabel = 'PDF/A-1b';
+    } else if (normalizedConf.contains('3B')) {
+      level = sf.PdfConformanceLevel.a3b;
+      resolvedLabel = 'PDF/A-3b';
+    } else {
+      level = sf.PdfConformanceLevel.a2b;
+      resolvedLabel = 'PDF/A-2b';
+    }
 
+    final sf.PdfDocument pdfaDoc = sf.PdfDocument(conformanceLevel: level);
+    pdfaDoc.documentInformation.title =
+        outputTitle ?? file.path.split(RegExp(r'[\\/]')).last.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    pdfaDoc.documentInformation.producer = 'Vertex Docs Mobile ($resolvedLabel)';
+    pdfaDoc.documentInformation.creator = 'VertexAI Archival Engine';
+
+    final extractor = sf.PdfTextExtractor(sourceDoc);
     for (int i = 0; i < count; i++) {
       final sourcePage = sourceDoc.pages[i];
-      final template = sourcePage.createTemplate();
       final section = pdfaDoc.sections!.add();
       section.pageSettings.size = sourcePage.size;
       section.pageSettings.margins.all = 0;
-
       final page = section.pages.add();
-      page.graphics.drawPdfTemplate(template, const Offset(0, 0), sourcePage.size);
+
+      bool pageRendered = false;
+      try {
+        final template = sourcePage.createTemplate();
+        page.graphics.drawPdfTemplate(template, const Offset(0, 0), sourcePage.size);
+        pageRendered = true;
+      } catch (_) {
+        // Source page uses non-embedded standard fonts or features incompatible with
+        // direct template embedding in PDF/A mode; rasterize or embed TrueType text.
+      }
+
+      if (!pageRendered) {
+        Uint8List? rasterPng;
+        if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+          try {
+            await for (final r in Printing.raster(bytes, pages: [i], dpi: 150)
+                .timeout(const Duration(seconds: 4))) {
+              rasterPng = await r.toPng();
+              break;
+            }
+          } catch (_) {}
+        }
+
+        if (rasterPng != null && rasterPng.isNotEmpty) {
+          page.graphics.drawImage(
+            sf.PdfBitmap(rasterPng),
+            Rect.fromLTWH(0, 0, sourcePage.size.width, sourcePage.size.height),
+          );
+        } else {
+          final pageText = extractor.extractText(startPageIndex: i, endPageIndex: i).trim();
+          final safeText = pageText.isNotEmpty ? pageText : 'Archived Page ${i + 1}';
+          final ttFont = UnicodePdfFontHelper.selectFont(text: safeText, size: 11);
+          sf.PdfTextElement(text: safeText, font: ttFont).draw(
+            page: page,
+            bounds: Rect.fromLTWH(36, 36, sourcePage.size.width - 72, sourcePage.size.height - 72),
+          );
+        }
+      }
     }
 
     sourceDoc.dispose();
 
     final savedBytes = await pdfaDoc.save();
     pdfaDoc.dispose();
+
+    final verifyDoc = sf.PdfDocument(inputBytes: savedBytes);
+    final verifiedPages = verifyDoc.pages.count;
+    verifyDoc.dispose();
+    if (verifiedPages != count) {
+      throw Exception('PDF/A validation failed: page count mismatch ($verifiedPages vs $count).');
+    }
 
     final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
@@ -2182,6 +2850,7 @@ class LocalPdfService {
       throw Exception('File "$fileName" is empty or invalid.');
     }
     final sf.PdfDocument doc = _loadPdf(bytes, fileName);
+    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
 
     sf.PdfPageRotateAngle degreesToAngle(int deg) {
@@ -2262,6 +2931,7 @@ class LocalPdfService {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
     final bytes = await file.readAsBytes();
     final doc = _loadPdf(bytes, fileName);
+    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
 
     final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, config.fontSize);
@@ -2365,6 +3035,7 @@ class LocalPdfService {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
     final bytes = await file.readAsBytes();
     final doc = _loadPdf(bytes, fileName);
+    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
 
     final targetPages = config.pages != null && config.pages!.isNotEmpty
@@ -3146,6 +3817,7 @@ class LocalPdfService {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
     final bytes = await file.readAsBytes();
     final doc = _loadPdf(bytes, fileName);
+    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
 
     if (newFields != null && newFields.isNotEmpty) {
@@ -3285,6 +3957,7 @@ class LocalPdfService {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
     final bytes = await file.readAsBytes();
     final doc = _loadPdf(bytes, fileName);
+    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
 
     if (doc.form.fields.count > 0) {
@@ -3373,17 +4046,25 @@ class LocalPdfService {
         case 'text_field':
         case 'multiline_text':
         case 'date':
+          final alignStr = (spec['alignment']?.toString() ?? 'left').toLowerCase();
+          final sfAlign = alignStr == 'center'
+              ? sf.PdfTextAlignment.center
+              : (alignStr == 'right'
+                  ? sf.PdfTextAlignment.right
+                  : sf.PdfTextAlignment.left);
           final tb = sf.PdfTextBoxField(
             page,
             fieldName,
             bounds,
             font: font,
-            text: defaultValue.isNotEmpty ? defaultValue : placeholder,
+            text: defaultValue,
             multiline: isMultiline || type == 'multiline_text',
             foreColor: textColor,
             borderColor: borderColor,
             backColor: backColor,
-          )..readOnly = isReadOnly;
+          )
+            ..readOnly = isReadOnly
+            ..textAlignment = sfAlign;
           doc.form.fields.add(tb);
           break;
         case 'checkbox':
@@ -3528,6 +4209,7 @@ class LocalPdfService {
       throw Exception('File "$fileName" is empty or invalid.');
     }
     final sf.PdfDocument doc = _loadPdf(bytes, fileName);
+    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
     if (count == 0) {
       doc.dispose();
@@ -3598,38 +4280,112 @@ class LocalPdfService {
 
       for (final pIdx in targetPageIndices) {
         final target = doc.pages[pIdx];
+        final pageSize = target.getClientSize();
+        final safeW = signature.width.clamp(24.0, (pageSize.width - 16.0).clamp(24.0, pageSize.width));
+        final safeH = signature.height.clamp(16.0, (pageSize.height - 16.0).clamp(16.0, pageSize.height));
+        final maxX = (pageSize.width - safeW - 8.0).clamp(8.0, pageSize.width);
+        final maxY = (pageSize.height - safeH - 8.0).clamp(8.0, pageSize.height);
+        final safeX = signature.x.clamp(8.0, maxX);
+        final safeY = signature.y.clamp(8.0, maxY);
+
         if (signature.signatureBytes != null && signature.signatureBytes!.isNotEmpty) {
           final image = sf.PdfBitmap(signature.signatureBytes!);
+          // Preserve image aspect ratio inside the target signature box
+          final imgW = image.width > 0 ? image.width.toDouble() : safeW;
+          final imgH = image.height > 0 ? image.height.toDouble() : safeH;
+          final imgAspect = imgW / imgH;
+          double drawW = safeW;
+          double drawH = drawW / imgAspect;
+          if (drawH > safeH) {
+            drawH = safeH;
+            drawW = drawH * imgAspect;
+          }
+          final drawX = safeX + (safeW - drawW) / 2;
+          final drawY = safeY + (safeH - drawH) / 2;
+
           target.graphics.save();
           final normalizedRotation = (signature.rotation % 360 + 360) % 360;
           if (normalizedRotation != 0) {
-            final cx = signature.x + signature.width / 2;
-            final cy = signature.y + signature.height / 2;
+            final cx = safeX + safeW / 2;
+            final cy = safeY + safeH / 2;
             target.graphics.translateTransform(cx, cy);
             target.graphics.rotateTransform(normalizedRotation);
             target.graphics.drawImage(
               image,
-              Rect.fromLTWH(-signature.width / 2, -signature.height / 2, signature.width, signature.height),
+              Rect.fromLTWH(-drawW / 2, -drawH / 2, drawW, drawH),
             );
           } else {
             target.graphics.drawImage(
               image,
-              Rect.fromLTWH(signature.x, signature.y, signature.width, signature.height),
+              Rect.fromLTWH(drawX, drawY, drawW, drawH),
             );
           }
           target.graphics.restore();
-        }
 
-        if (signature.initials != null && signature.initials!.trim().isNotEmpty) {
-          final initialsFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 12, style: sf.PdfFontStyle.bold);
-          final initialsX = signature.x + signature.width + 8;
-          final initialsY = signature.y + (signature.height / 2) - 6;
-          target.graphics.drawString(
-            signature.initials!.trim(),
-            initialsFont,
-            bounds: Rect.fromLTWH(initialsX, initialsY, 60, 20),
-            brush: sf.PdfSolidBrush(sf.PdfColor(84, 37, 232)),
+          if (signature.initials != null && signature.initials!.trim().isNotEmpty) {
+            final initialsFont = sf.PdfStandardFont(
+              sf.PdfFontFamily.helvetica,
+              10,
+              style: sf.PdfFontStyle.bold,
+            );
+            final labelX = safeX.clamp(8.0, (pageSize.width - 68.0).clamp(8.0, pageSize.width));
+            final labelY = (safeY + safeH + 2).clamp(8.0, (pageSize.height - 16.0).clamp(8.0, pageSize.height));
+            target.graphics.drawString(
+              signature.initials!.trim(),
+              initialsFont,
+              bounds: Rect.fromLTWH(labelX, labelY, safeW, 14),
+              brush: sf.PdfSolidBrush(sf.PdfColor(17, 24, 39)),
+            );
+          }
+        } else if (signature.initials != null && signature.initials!.trim().isNotEmpty) {
+          // Typed visual signature: draw centered inside the signature bounds so it is never clipped
+          final typedText = signature.initials!.trim();
+          final fontSize = (safeH * 0.48).clamp(12.0, 26.0);
+          final sigFont = sf.PdfStandardFont(
+            sf.PdfFontFamily.timesRoman,
+            fontSize,
+            style: sf.PdfFontStyle.italic,
           );
+          target.graphics.save();
+          final normalizedRotation = (signature.rotation % 360 + 360) % 360;
+          if (normalizedRotation != 0) {
+            final cx = safeX + safeW / 2;
+            final cy = safeY + safeH / 2;
+            target.graphics.translateTransform(cx, cy);
+            target.graphics.rotateTransform(normalizedRotation);
+            target.graphics.drawString(
+              typedText,
+              sigFont,
+              bounds: Rect.fromLTWH(-safeW / 2, -safeH / 2, safeW, safeH),
+              brush: sf.PdfSolidBrush(sf.PdfColor(17, 24, 39)),
+              format: sf.PdfStringFormat(
+                alignment: sf.PdfTextAlignment.center,
+                lineAlignment: sf.PdfVerticalAlignment.middle,
+              ),
+            );
+            target.graphics.drawLine(
+              sf.PdfPen(sf.PdfColor(17, 24, 39), width: 1.0),
+              Offset(-safeW / 2 + 6, safeH / 2 - 4),
+              Offset(safeW / 2 - 6, safeH / 2 - 4),
+            );
+          } else {
+            target.graphics.drawString(
+              typedText,
+              sigFont,
+              bounds: Rect.fromLTWH(safeX, safeY, safeW, safeH),
+              brush: sf.PdfSolidBrush(sf.PdfColor(17, 24, 39)),
+              format: sf.PdfStringFormat(
+                alignment: sf.PdfTextAlignment.center,
+                lineAlignment: sf.PdfVerticalAlignment.middle,
+              ),
+            );
+            target.graphics.drawLine(
+              sf.PdfPen(sf.PdfColor(17, 24, 39), width: 1.0),
+              Offset(safeX + 6, safeY + safeH - 4),
+              Offset(safeX + safeW - 6, safeY + safeH - 4),
+            );
+          }
+          target.graphics.restore();
         }
       }
     }
@@ -3678,6 +4434,7 @@ class LocalPdfService {
       throw Exception('File "$fileName" is empty or invalid.');
     }
     final sf.PdfDocument doc = _loadPdf(bytes, fileName);
+    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
     if (count == 0) {
       doc.dispose();
@@ -3771,6 +4528,7 @@ class LocalPdfService {
       throw Exception('File "$fileName" is empty or invalid.');
     }
     final sf.PdfDocument doc = _loadPdf(bytes, fileName);
+    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
     if (count == 0) {
       doc.dispose();
@@ -3833,6 +4591,49 @@ class LocalPdfService {
         switch (shape.type) {
           case ShapeType.rectangle:
             g.drawRectangle(pen: pen, brush: brush, bounds: rect);
+            break;
+
+          case ShapeType.square:
+            final side = min(shape.width, shape.height);
+            final sqRect = Rect.fromLTWH(
+              shape.x + (shape.width - side) / 2,
+              shape.y + (shape.height - side) / 2,
+              side,
+              side,
+            );
+            g.drawRectangle(pen: pen, brush: brush, bounds: sqRect);
+            break;
+
+          case ShapeType.freehand:
+            final pts = shape.freehandPoints;
+            if (pts != null && pts.length >= 2) {
+              final freePen = sf.PdfPen(
+                sf.PdfColor(red, green, blue),
+                width: shape.strokeWidth,
+              )
+                ..lineCap = sf.PdfLineCap.round
+                ..lineJoin = sf.PdfLineJoin.round;
+              for (int k = 0; k < pts.length - 1; k++) {
+                final pA = Offset(
+                  shape.x + pts[k].dx.clamp(0.0, 1.0) * shape.width,
+                  shape.y + pts[k].dy.clamp(0.0, 1.0) * shape.height,
+                );
+                final pB = Offset(
+                  shape.x + pts[k + 1].dx.clamp(0.0, 1.0) * shape.width,
+                  shape.y + pts[k + 1].dy.clamp(0.0, 1.0) * shape.height,
+                );
+                g.drawLine(freePen, pA, pB);
+              }
+            } else {
+              // Fallback freehand curve inside bounds
+              g.drawBezier(
+                Offset(shape.x, shape.y + shape.height * 0.7),
+                Offset(shape.x + shape.width * 0.35, shape.y),
+                Offset(shape.x + shape.width * 0.65, shape.y + shape.height),
+                Offset(shape.x + shape.width, shape.y + shape.height * 0.3),
+                pen: pen,
+              );
+            }
             break;
 
           case ShapeType.circle:
@@ -5115,6 +5916,17 @@ class LocalPdfService {
 
   /// 11. PDF TO EXCEL (XLSX) ON-DEVICE
   /// Genuine OpenXML packaging (.xlsx) with detected rows and tabular cells.
+  static String _excelColumnName(int zeroBasedIndex) {
+    int n = zeroBasedIndex + 1;
+    final sb = StringBuffer();
+    while (n > 0) {
+      final rem = (n - 1) % 26;
+      sb.writeCharCode(65 + rem);
+      n = (n - 1) ~/ 26;
+    }
+    return sb.toString().split('').reversed.join();
+  }
+
   static Future<PdfConversionResult> convertPdfToExcelOnDevice({
     required File file,
     String? outputTitle,
@@ -5125,40 +5937,164 @@ class LocalPdfService {
     final extractor = sf.PdfTextExtractor(doc);
 
     final title = outputTitle ?? file.path.split(RegExp(r'[\\/]')).last.replaceAll('.pdf', '');
-    final sheetDataXml = StringBuffer();
-    int rowIndex = 1;
+    final allRows = <List<String>>[];
 
     for (int i = 0; i < count; i++) {
-      final pageText = extractor.extractText(startPageIndex: i, endPageIndex: i).trim();
-      if (pageText.isEmpty) continue;
+      final textLines = extractor.extractTextLines(startPageIndex: i, endPageIndex: i);
+      if (textLines.isEmpty) {
+        final fallbackText = extractor.extractText(startPageIndex: i, endPageIndex: i).trim();
+        if (fallbackText.isNotEmpty) {
+          for (final l in fallbackText.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty)) {
+            final cols = l.contains('\t')
+                ? l.split('\t').map((c) => c.trim()).toList()
+                : (l.contains('|')
+                    ? l.split('|').map((c) => c.trim()).where((c) => c.isNotEmpty).toList()
+                    : l.split(RegExp(r'\s{2,}')).map((c) => c.trim()).toList());
+            allRows.add(cols);
+          }
+        }
+        continue;
+      }
 
-      final lines = pageText.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty);
-      for (final line in lines) {
-        List<String> cells;
-        if (line.contains('\t')) {
-          cells = line.split('\t');
-        } else if (line.contains('|')) {
-          cells = line.split('|').map((c) => c.trim()).where((c) => c.isNotEmpty).toList();
-        } else if (line.contains(RegExp(r'\s{2,}'))) {
-          cells = line.split(RegExp(r'\s{2,}'));
+      // Group words by visual Y-coordinate (row) so multi-column tables on the same line align
+      final words = <({String text, double left, double right, double top})>[];
+      for (final line in textLines) {
+        if (line.wordCollection.isNotEmpty) {
+          for (final w in line.wordCollection) {
+            final t = w.text.trim();
+            if (t.isNotEmpty) {
+              words.add((text: t, left: w.bounds.left, right: w.bounds.right, top: w.bounds.top));
+            }
+          }
         } else {
-          cells = [line];
+          final t = line.text.trim();
+          if (t.isNotEmpty) {
+            words.add((text: t, left: line.bounds.left, right: line.bounds.right, top: line.bounds.top));
+          }
         }
+      }
+      if (words.isEmpty) continue;
 
-        sheetDataXml.write('<row r="$rowIndex">');
-        for (int c = 0; c < cells.length; c++) {
-          final colLetter = String.fromCharCode(65 + (c % 26));
-          final cellRef = '$colLetter$rowIndex';
-          final cellValue = _xmlEscape(cells[c].trim());
-          sheetDataXml.write(
-            '<c r="$cellRef" t="inlineStr"><is><t>$cellValue</t></is></c>',
-          );
+      words.sort((a, b) {
+        final dy = a.top - b.top;
+        if (dy.abs() > 4.5) return dy.compareTo(0);
+        return a.left.compareTo(b.left);
+      });
+
+      final visualRows = <List<({String text, double left, double right, double top})>>[];
+      for (final w in words) {
+        if (visualRows.isEmpty || (w.top - visualRows.last.first.top).abs() > 4.5) {
+          visualRows.add([w]);
+        } else {
+          visualRows.last.add(w);
         }
-        sheetDataXml.write('</row>');
-        rowIndex++;
+      }
+
+      // Merge adjacent words into cell segments (gap > 10pt starts a new cell)
+      final rowSegments = <List<({String text, double left})>>[];
+      for (final r in visualRows) {
+        r.sort((a, b) => a.left.compareTo(b.left));
+        final segs = <({String text, double left})>[];
+        String curText = r.first.text;
+        double curLeft = r.first.left;
+        double prevRight = r.first.right;
+
+        for (int k = 1; k < r.length; k++) {
+          final w = r[k];
+          final gap = w.left - prevRight;
+          if (gap > 10.0) {
+            segs.add((text: curText, left: curLeft));
+            curText = w.text;
+            curLeft = w.left;
+          } else {
+            curText = '$curText ${w.text}';
+          }
+          prevRight = w.right;
+        }
+        segs.add((text: curText, left: curLeft));
+        rowSegments.add(segs);
+      }
+
+      // Cluster X-positions across the page to build consistent column anchors
+      final allX = rowSegments.expand((r) => r.map((s) => s.left)).toList()..sort();
+      final colAnchors = <double>[];
+      for (final x in allX) {
+        if (colAnchors.isEmpty || (x - colAnchors.last).abs() > 16.0) {
+          colAnchors.add(x);
+        }
+      }
+
+      for (final segs in rowSegments) {
+        if (colAnchors.length <= 1 || segs.length == 1) {
+          final raw = segs.first.text;
+          if (raw.contains('|')) {
+            allRows.add(raw.split('|').map((c) => c.trim()).where((c) => c.isNotEmpty).toList());
+          } else {
+            allRows.add(segs.map((s) => s.text).toList());
+          }
+          continue;
+        }
+        final rowCells = List<String>.filled(colAnchors.length, '');
+        for (final s in segs) {
+          int bestCol = 0;
+          double bestDist = double.infinity;
+          for (int c = 0; c < colAnchors.length; c++) {
+            final d = (s.left - colAnchors[c]).abs();
+            if (d < bestDist) {
+              bestDist = d;
+              bestCol = c;
+            }
+          }
+          rowCells[bestCol] = rowCells[bestCol].isEmpty ? s.text : '${rowCells[bestCol]} ${s.text}';
+        }
+        allRows.add(rowCells);
       }
     }
     doc.dispose();
+
+    if (allRows.isEmpty) {
+      allRows.add(['Document', 'Status']);
+      allRows.add([title, 'No structured text detected (scanned or image-only PDF)']);
+    }
+
+    final maxCols = allRows.map((r) => r.length).fold<int>(1, (a, b) => a > b ? a : b);
+    final colWidths = List<double>.filled(maxCols, 14.0);
+    final sheetDataXml = StringBuffer();
+
+    for (int rIdx = 0; rIdx < allRows.length; rIdx++) {
+      final rowNum = rIdx + 1;
+      final row = allRows[rIdx];
+      final isHeader = rIdx == 0;
+      int maxLinesInRow = 1;
+      for (int c = 0; c < row.length; c++) {
+        final val = row[c].trim();
+        final w = (val.length + 4).toDouble().clamp(12.0, 48.0);
+        if (w > colWidths[c]) colWidths[c] = w;
+        final linesEst = (val.length / 40.0).ceil().clamp(1, 6);
+        if (linesEst > maxLinesInRow) maxLinesInRow = linesEst;
+      }
+      final rowHeight = (isHeader ? 24.0 : 18.0 * maxLinesInRow).clamp(18.0, 120.0);
+      sheetDataXml.write('<row r="$rowNum" ht="$rowHeight" customHeight="1">');
+      for (int c = 0; c < maxCols; c++) {
+        final colLetter = _excelColumnName(c);
+        final cellRef = '$colLetter$rowNum';
+        final rawVal = c < row.length ? row[c].trim() : '';
+        final cellValue = _xmlEscape(rawVal);
+        final styleIdx = isHeader ? 1 : 2;
+        sheetDataXml.write(
+          '<c r="$cellRef" s="$styleIdx" t="inlineStr"><is><t>$cellValue</t></is></c>',
+        );
+      }
+      sheetDataXml.write('</row>');
+    }
+
+    final colsXml = StringBuffer('<cols>');
+    for (int c = 0; c < maxCols; c++) {
+      colsXml.write(
+        '<col min="${c + 1}" max="${c + 1}" width="${colWidths[c].toStringAsFixed(1)}" customWidth="1"/>',
+      );
+    }
+    colsXml.write('</cols>');
 
     // Package OpenXML Archive
     final archive = Archive();
@@ -5170,6 +6106,7 @@ class LocalPdfService {
         '<Default Extension="xml" ContentType="application/xml"/>'
         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
         '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
         '</Types>';
     archive.addFile(ArchiveFile('[Content_Types].xml', contentTypesXml.length, Uint8List.fromList(contentTypesXml.codeUnits)));
 
@@ -5184,20 +6121,47 @@ class LocalPdfService {
     const wbRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
         '</Relationships>';
     archive.addFile(ArchiveFile('xl/_rels/workbook.xml.rels', wbRelsXml.length, Uint8List.fromList(wbRelsXml.codeUnits)));
 
-    // 4. xl/workbook.xml
+    // 4. xl/styles.xml
+    const stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="2">'
+        '<font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+        '</fonts>'
+        '<fills count="3">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF003B20"/></patternFill></fill>'
+        '</fills>'
+        '<borders count="2">'
+        '<border><left/><right/><top/><bottom/><diagonal/></border>'
+        '<border><left style="thin"><color rgb="FFD1D5DB"/></left><right style="thin"><color rgb="FFD1D5DB"/></right><top style="thin"><color rgb="FFD1D5DB"/></top><bottom style="thin"><color rgb="FFD1D5DB"/></bottom><diagonal/></border>'
+        '</borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="3">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'
+        '</cellXfs>'
+        '</styleSheet>';
+    archive.addFile(ArchiveFile('xl/styles.xml', stylesXml.length, Uint8List.fromList(stylesXml.codeUnits)));
+
+    // 5. xl/workbook.xml
     const wbXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
         '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>';
     archive.addFile(ArchiveFile('xl/workbook.xml', wbXml.length, Uint8List.fromList(wbXml.codeUnits)));
 
-    // 5. xl/worksheets/sheet1.xml
+    // 6. xl/worksheets/sheet1.xml
     final wsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<sheetData>$sheetDataXml</sheetData></worksheet>';
-    archive.addFile(ArchiveFile('xl/worksheets/sheet1.xml', wsXml.length, Uint8List.fromList(wsXml.codeUnits)));
+        '${colsXml.toString()}<sheetData>$sheetDataXml</sheetData></worksheet>';
+    final wsXmlBytes = utf8.encode(wsXml);
+    archive.addFile(ArchiveFile('xl/worksheets/sheet1.xml', wsXmlBytes.length, wsXmlBytes));
 
     final zipBytes = ZipEncoder().encode(archive);
     final vaultDir = await getLocalVaultDirectory();
@@ -5221,21 +6185,29 @@ class LocalPdfService {
       outputFile: outputFile,
       document: docModel,
       format: 'xlsx',
-      metricCount: rowIndex - 1,
+      metricCount: allRows.length,
       isBackendGenerated: false,
     );
   }
 
   /// 12. PDF TO POWERPOINT (PPTX) ON-DEVICE
-  /// Genuine OpenXML packaging (.pptx) with mapped 16:9 slides.
+  /// Genuine OpenXML packaging (.pptx) with complete slideMaster/slideLayout/theme,
+  /// explicit text boxes, and page-image fallback for scanned/image-only pages.
   static Future<PdfConversionResult> convertPdfToPowerpointOnDevice({
     required File file,
     String? outputTitle,
+    bool highFidelityPageImage = false,
   }) async {
     final bytes = await file.readAsBytes();
     final doc = sf.PdfDocument(inputBytes: bytes);
     final count = doc.pages.count;
     final extractor = sf.PdfTextExtractor(doc);
+
+    final firstPageSize = count > 0 ? doc.pages[0].getClientSize() : const Size(595, 842);
+    final bool isPortraitDeck = firstPageSize.height > firstPageSize.width;
+    final int slideCx = isPortraitDeck ? 6858000 : 9144000;
+    final int slideCy = isPortraitDeck ? 9144000 : 5143500;
+    final String slideSzType = isPortraitDeck ? 'custom' : 'screen16x9';
 
     final title = outputTitle ?? file.path.split(RegExp(r'[\\/]')).last.replaceAll('.pdf', '');
     final archive = Archive();
@@ -5243,62 +6215,216 @@ class LocalPdfService {
     final sheetTypesXml = StringBuffer();
     final presentationRelsXml = StringBuffer();
     final slideIdListXml = StringBuffer();
+    bool hasPngMedia = false;
+    bool usedImageMode = false;
+    bool usedEditableMode = false;
+    final warnings = <String>[];
+    int slideCounter = 0;
 
-    for (int i = 0; i < count; i++) {
-      final slideNum = i + 1;
-      final pageText = extractor.extractText(startPageIndex: i, endPageIndex: i).trim();
-      final lines = pageText.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
-
-      final slideTitle = lines.isNotEmpty ? lines.first : 'Slide $slideNum';
-      final bullets = lines.length > 1 ? lines.sublist(1, lines.length.clamp(1, 8)) : <String>[];
-
+    void registerSlide(String shapesXml, String relsExtra) {
+      slideCounter++;
       sheetTypesXml.write(
-        '<Override PartName="/ppt/slides/slide$slideNum.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>',
+        '<Override PartName="/ppt/slides/slide$slideCounter.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>',
       );
       presentationRelsXml.write(
-        '<Relationship Id="rId$slideNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide$slideNum.xml"/>',
+        '<Relationship Id="rId$slideCounter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide$slideCounter.xml"/>',
       );
       slideIdListXml.write(
-        '<p:sldId id="${255 + slideNum}" r:id="rId$slideNum"/>',
+        '<p:sldId id="${255 + slideCounter}" r:id="rId$slideCounter"/>',
       );
 
-      // Slide XML
-      final bulletXml = StringBuffer();
-      for (final b in bullets) {
-        bulletXml.write(
-          '<a:p><a:pPr lvl="0"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>'
-          '<a:r><a:rPr lang="en-US" sz="1600"/><a:t>${_xmlEscape(b)}</a:t></a:r></a:p>',
-        );
-      }
+      final slideRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+          '$relsExtra'
+          '</Relationships>';
+      final slideRelsBytes = utf8.encode(slideRels);
+      archive.addFile(
+        ArchiveFile('ppt/slides/_rels/slide$slideCounter.xml.rels', slideRelsBytes.length, slideRelsBytes),
+      );
 
       final slideXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-          '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+          '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+          'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+          'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
           '<p:cSld><p:spTree>'
           '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
           '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
-          // Title Shape
-          '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
-          '<p:spPr><a:xfrm><a:off x="457200" y="274320"/><a:ext cx="8229600" cy="1143000"/></a:xfrm></p:spPr>'
-          '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2800" b="1"><a:solidFill><a:srgbClr val="7138F0"/></a:solidFill></a:rPr><a:t>${_xmlEscape(slideTitle)}</a:t></a:r></a:p></p:txBody></p:sp>'
-          // Body Shape
-          '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>'
-          '<p:spPr><a:xfrm><a:off x="457200" y="1600200"/><a:ext cx="8229600" cy="4525963"/></a:xfrm></p:spPr>'
-          '<p:txBody><a:bodyPr/><a:lstStyle/>$bulletXml</p:txBody></p:sp>'
-          '</p:spTree></p:cSld></p:sld>';
-
+          '$shapesXml'
+          '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>';
       final slideXmlBytes = utf8.encode(slideXml);
       archive.addFile(
-        ArchiveFile('ppt/slides/slide$slideNum.xml', slideXmlBytes.length, slideXmlBytes),
+        ArchiveFile('ppt/slides/slide$slideCounter.xml', slideXmlBytes.length, slideXmlBytes),
       );
+    }
+
+    for (int i = 0; i < count; i++) {
+      final pageNum = i + 1;
+      final pageSize = doc.pages[i].getClientSize();
+      final pageText = highFidelityPageImage
+          ? ''
+          : extractor.extractText(startPageIndex: i, endPageIndex: i).trim();
+      final lines = pageText.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+
+      if (lines.isNotEmpty && !highFidelityPageImage) {
+        usedEditableMode = true;
+        final slideTitle = lines.first;
+        final remaining = lines.length > 1 ? lines.sublist(1) : <String>[];
+        final int maxLinesPerSlide = isPortraitDeck ? 22 : 13;
+        const int marginX = 457200;
+        final int contentW = slideCx - marginX * 2;
+        final int bodyH = slideCy - 1500000;
+
+        if (remaining.isEmpty) {
+          final shapesXml =
+              '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+              '<p:spPr><a:xfrm><a:off x="$marginX" y="365760"/><a:ext cx="$contentW" cy="914400"/></a:xfrm>'
+              '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+              '<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2200" b="1">'
+              '<a:solidFill><a:srgbClr val="003B20"/></a:solidFill></a:rPr><a:t>${_xmlEscape(slideTitle)}</a:t></a:r></a:p></p:txBody></p:sp>';
+          registerSlide(shapesXml, '');
+        } else {
+          for (int offset = 0; offset < remaining.length; offset += maxLinesPerSlide) {
+            final endIdx = (offset + maxLinesPerSlide).clamp(0, remaining.length);
+            final chunk = remaining.sublist(offset, endIdx);
+            final partSuffix = remaining.length > maxLinesPerSlide
+                ? ' (${(offset ~/ maxLinesPerSlide) + 1})'
+                : '';
+            final bulletXml = StringBuffer();
+            for (final b in chunk) {
+              bulletXml.write(
+                '<a:p><a:pPr lvl="0"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>'
+                '<a:r><a:rPr lang="en-US" sz="1400"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill></a:rPr>'
+                '<a:t>${_xmlEscape(b)}</a:t></a:r></a:p>',
+              );
+            }
+            final shapesXml =
+                '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+                '<p:spPr><a:xfrm><a:off x="$marginX" y="274320"/><a:ext cx="$contentW" cy="762000"/></a:xfrm>'
+                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+                '<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2000" b="1">'
+                '<a:solidFill><a:srgbClr val="003B20"/></a:solidFill></a:rPr><a:t>${_xmlEscape(slideTitle + partSuffix)}</a:t></a:r></a:p></p:txBody></p:sp>'
+                '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+                '<p:spPr><a:xfrm><a:off x="$marginX" y="1120000"/><a:ext cx="$contentW" cy="$bodyH"/></a:xfrm>'
+                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+                '<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>$bulletXml</p:txBody></p:sp>';
+            registerSlide(shapesXml, '');
+          }
+        }
+      } else {
+        usedImageMode = true;
+        Uint8List? pagePng;
+        try {
+          await for (final raster in Printing.raster(bytes, pages: [i], dpi: 150)) {
+            pagePng = await raster.toPng();
+            break;
+          }
+        } catch (_) {}
+
+        if (pagePng != null && pagePng.isNotEmpty) {
+          hasPngMedia = true;
+          final mediaName = 'page$pageNum.png';
+          archive.addFile(ArchiveFile('ppt/media/$mediaName', pagePng.length, pagePng));
+          final double availW = slideCx - 365760.0;
+          final double availH = slideCy - 365760.0;
+          final double pageAspect = pageSize.width / (pageSize.height <= 0 ? 1.0 : pageSize.height);
+          double picW = availW;
+          double picH = picW / pageAspect;
+          if (picH > availH) {
+            picH = availH;
+            picW = picH * pageAspect;
+          }
+          final int offX = ((slideCx - picW) / 2).round();
+          final int offY = ((slideCy - picH) / 2).round();
+          final shapesXml =
+              '<p:pic><p:nvPicPr><p:cNvPr id="2" name="Page $pageNum"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+              '<p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+              '<p:spPr><a:xfrm><a:off x="$offX" y="$offY"/><a:ext cx="${picW.round()}" cy="${picH.round()}"/></a:xfrm>'
+              '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
+          registerSlide(
+            shapesXml,
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/$mediaName"/>',
+          );
+          if (warnings.isEmpty) {
+            warnings.add(
+              highFidelityPageImage
+                  ? 'High-fidelity page-image mode: slides preserve exact visual layout (non-editable images).'
+                  : 'Page-image fallback was used for scanned or image-only PDF pages (non-editable images).',
+            );
+          }
+        } else {
+          final shapesXml =
+              '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Page Notice"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+              '<p:spPr><a:xfrm><a:off x="457200" y="1371600"/><a:ext cx="${slideCx - 914400}" cy="1828800"/></a:xfrm>'
+              '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+              '<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2000" b="1">'
+              '<a:solidFill><a:srgbClr val="003B20"/></a:solidFill></a:rPr>'
+              '<a:t>Page $pageNum (Image-only PDF page)</a:t></a:r></a:p></p:txBody></p:sp>';
+          registerSlide(shapesXml, '');
+        }
+      }
     }
     doc.dispose();
 
+    // Slide Master, Slide Layout, and Theme required by PowerPoint / Office / Google Slides
+    const themeXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="VertexTheme">'
+        '<a:themeElements>'
+        '<a:clrScheme name="Vertex"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>'
+        '<a:dk2><a:srgbClr val="003B20"/></a:dk2><a:lt2><a:srgbClr val="F8FAFC"/></a:lt2>'
+        '<a:accent1><a:srgbClr val="00A844"/></a:accent1><a:accent2><a:srgbClr val="10B981"/></a:accent2>'
+        '<a:accent3><a:srgbClr val="059669"/></a:accent3><a:accent4><a:srgbClr val="34D399"/></a:accent4>'
+        '<a:accent5><a:srgbClr val="047857"/></a:accent5><a:accent6><a:srgbClr val="6EE7B7"/></a:accent6>'
+        '<a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme>'
+        '<a:fontScheme name="Vertex"><a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>'
+        '<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>'
+        '<a:fmtScheme name="Vertex"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+        '<a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+        '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>'
+        '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>'
+        '</a:themeElements></a:theme>';
+    archive.addFile(ArchiveFile('ppt/theme/theme1.xml', themeXml.length, Uint8List.fromList(themeXml.codeUnits)));
+
+    const slideMasterXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        '<p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>'
+        '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+        '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld>'
+        '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+        '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>';
+    archive.addFile(ArchiveFile('ppt/slideMasters/slideMaster1.xml', slideMasterXml.length, Uint8List.fromList(slideMasterXml.codeUnits)));
+
+    const slideMasterRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
+        '</Relationships>';
+    archive.addFile(ArchiveFile('ppt/slideMasters/_rels/slideMaster1.xml.rels', slideMasterRelsXml.length, Uint8List.fromList(slideMasterRelsXml.codeUnits)));
+
+    const slideLayoutXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1">'
+        '<p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+        '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld>'
+        '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>';
+    archive.addFile(ArchiveFile('ppt/slideLayouts/slideLayout1.xml', slideLayoutXml.length, Uint8List.fromList(slideLayoutXml.codeUnits)));
+
+    const slideLayoutRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
+        '</Relationships>';
+    archive.addFile(ArchiveFile('ppt/slideLayouts/_rels/slideLayout1.xml.rels', slideLayoutRelsXml.length, Uint8List.fromList(slideLayoutRelsXml.codeUnits)));
+
     // 1. [Content_Types].xml
+    final pngDefault = hasPngMedia ? '<Default Extension="png" ContentType="image/png"/>' : '';
     final contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
+        '$pngDefault'
         '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+        '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
+        '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
+        '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
         '$sheetTypesXml'
         '</Types>';
     archive.addFile(ArchiveFile('[Content_Types].xml', contentTypesXml.length, Uint8List.fromList(contentTypesXml.codeUnits)));
@@ -5313,6 +6439,8 @@ class LocalPdfService {
     // 3. ppt/_rels/presentation.xml.rels
     final presRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rIdMaster" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>'
+        '<Relationship Id="rIdTheme" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>'
         '$presentationRelsXml'
         '</Relationships>';
     archive.addFile(ArchiveFile('ppt/_rels/presentation.xml.rels', presRelsXml.length, Uint8List.fromList(presRelsXml.codeUnits)));
@@ -5320,7 +6448,8 @@ class LocalPdfService {
     // 4. ppt/presentation.xml
     final presXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        '<p:sldMasterIdLst/><p:sldIdLst>$slideIdListXml</p:sldIdLst><p:sldSz cx="9144000" cy="5143500" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>';
+        '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdMaster"/></p:sldMasterIdLst>'
+        '<p:sldIdLst>$slideIdListXml</p:sldIdLst><p:sldSz cx="$slideCx" cy="$slideCy" type="$slideSzType"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>';
     archive.addFile(ArchiveFile('ppt/presentation.xml', presXml.length, Uint8List.fromList(presXml.codeUnits)));
 
     final zipBytes = ZipEncoder().encode(archive);
@@ -5345,8 +6474,10 @@ class LocalPdfService {
       outputFile: outputFile,
       document: docModel,
       format: 'pptx',
-      metricCount: count,
+      metricCount: slideCounter,
       isBackendGenerated: false,
+      mode: (usedImageMode && !usedEditableMode) ? 'layout-preserving' : 'editable-content',
+      warnings: warnings,
     );
   }
 
@@ -5409,39 +6540,151 @@ class LocalPdfService {
 
     final parsed = await Isolate.run(() async {
       final bytes = await file.readAsBytes();
-      final paragraphs = <_WordParagraph>[];
-      final tables = <List<List<String>>>[];
+      final elements = <_WordBlock>[];
+      final mediaMap = <String, Uint8List>{};
+      double pageW = 595.28;
+      double pageH = 841.89;
+      bool isLandscape = false;
+      double mTop = 40, mBottom = 40, mLeft = 40, mRight = 40;
+      String headerText = '';
+      String footerText = '';
 
       final isDocx = bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4b;
       if (isDocx) {
         try {
           final archive = ZipDecoder().decodeBytes(bytes);
+
+          // Parse optional header1.xml and footer1.xml
+          final hdrEntry = archive.findFile('word/header1.xml');
+          if (hdrEntry != null) {
+            final hdrXml = XmlDocument.parse(utf8.decode(hdrEntry.content as List<int>, allowMalformed: true));
+            headerText = hdrXml.findAllElements('w:t').map((e) => e.innerText).join(' ').trim();
+          }
+          final ftrEntry = archive.findFile('word/footer1.xml');
+          if (ftrEntry != null) {
+            final ftrXml = XmlDocument.parse(utf8.decode(ftrEntry.content as List<int>, allowMalformed: true));
+            footerText = ftrXml.findAllElements('w:t').map((e) => e.innerText).join(' ').trim();
+          }
+
+          // Map rId -> media target path from word/_rels/document.xml.rels
+          final relsEntry = archive.findFile('word/_rels/document.xml.rels');
+          final rIdToTarget = <String, String>{};
+          if (relsEntry != null) {
+            final relsXml = XmlDocument.parse(
+              utf8.decode(relsEntry.content as List<int>, allowMalformed: true),
+            );
+            for (final rel in relsXml.findAllElements('Relationship')) {
+              final id = rel.getAttribute('Id');
+              final target = rel.getAttribute('Target');
+              if (id != null && target != null) {
+                rIdToTarget[id] = target.startsWith('/') ? target.substring(1) : 'word/$target';
+              }
+            }
+          }
+          for (final entry in archive) {
+            if (entry.isFile && entry.name.startsWith('word/media/')) {
+              mediaMap[entry.name] = Uint8List.fromList(entry.content as List<int>);
+            }
+          }
+
           final docEntry = archive.findFile('word/document.xml');
           if (docEntry != null) {
             final content =
                 utf8.decode(docEntry.content as List<int>, allowMalformed: true);
             final xmlDoc = XmlDocument.parse(content);
 
+            // Parse section properties (page size, orientation, margins)
+            final sectPr = xmlDoc.findAllElements('w:sectPr').lastOrNull;
+            if (sectPr != null) {
+              final pgSz = sectPr.findAllElements('w:pgSz').firstOrNull;
+              if (pgSz != null) {
+                final wTwips = double.tryParse(pgSz.getAttribute('w:w') ?? '');
+                final hTwips = double.tryParse(pgSz.getAttribute('w:h') ?? '');
+                final orient = (pgSz.getAttribute('w:orient') ?? '').toLowerCase();
+                if (wTwips != null && wTwips > 0) pageW = (wTwips / 20.0).clamp(200.0, 2000.0);
+                if (hTwips != null && hTwips > 0) pageH = (hTwips / 20.0).clamp(200.0, 2000.0);
+                isLandscape = orient == 'landscape' || pageW > pageH;
+              }
+              final pgMar = sectPr.findAllElements('w:pgMar').firstOrNull;
+              if (pgMar != null) {
+                final t = double.tryParse(pgMar.getAttribute('w:top') ?? '');
+                final b = double.tryParse(pgMar.getAttribute('w:bottom') ?? '');
+                final l = double.tryParse(pgMar.getAttribute('w:left') ?? '');
+                final r = double.tryParse(pgMar.getAttribute('w:right') ?? '');
+                if (t != null) mTop = (t / 20.0).clamp(12.0, 144.0);
+                if (b != null) mBottom = (b / 20.0).clamp(12.0, 144.0);
+                if (l != null) mLeft = (l / 20.0).clamp(12.0, 144.0);
+                if (r != null) mRight = (r / 20.0).clamp(12.0, 144.0);
+              }
+            }
+
             final body = xmlDoc.findAllElements('w:body').firstOrNull;
             if (body != null) {
               for (final child in body.children) {
                 if (child is! XmlElement) continue;
                 if (child.name.local == 'p') {
+                  final hasPageBreak = child.descendants
+                      .whereType<XmlElement>()
+                      .any((el) =>
+                          el.name.local == 'br' &&
+                          el.attributes.any((a) => a.name.local == 'type' && a.value == 'page'));
+                  if (hasPageBreak) {
+                    elements.add(const _WordBlock(isPageBreak: true));
+                  }
+
+                  for (final blip in child.findAllElements('a:blip')) {
+                    final rId = blip.getAttribute('r:embed') ??
+                        blip.attributes
+                            .where((a) => a.name.local == 'embed')
+                            .firstOrNull
+                            ?.value;
+                    if (rId != null) {
+                      final targetPath = rIdToTarget[rId];
+                      final imgBytes = targetPath != null ? mediaMap[targetPath] : null;
+                      if (imgBytes != null && imgBytes.isNotEmpty) {
+                        elements.add(_WordBlock(imageBytes: imgBytes));
+                      }
+                    }
+                  }
+
                   final pStyle = child
                           .findAllElements('w:pStyle')
                           .firstOrNull
                           ?.getAttribute('w:val') ??
                       '';
+                  final jcVal = child
+                          .findAllElements('w:jc')
+                          .firstOrNull
+                          ?.getAttribute('w:val') ??
+                      'left';
+                  final szVal = child
+                      .findAllElements('w:sz')
+                      .firstOrNull
+                      ?.getAttribute('w:val');
+                  final parsedPt = szVal != null ? (double.tryParse(szVal) ?? 0) / 2.0 : 0.0;
+                  final isItalic = child.findAllElements('w:i').isNotEmpty;
+                  final isBoldRun = child.findAllElements('w:b').isNotEmpty;
+                  final spacingEl = child.findAllElements('w:spacing').firstOrNull;
+                  final afterTwips = double.tryParse(spacingEl?.getAttribute('w:after') ?? '');
+                  final afterPt = afterTwips != null ? (afterTwips / 20.0).clamp(2.0, 36.0) : null;
+
                   final isTitle = pStyle.toLowerCase().contains('title');
                   final isHeading = pStyle.toLowerCase().contains('heading') ||
-                      child.findAllElements('w:b').isNotEmpty;
+                      pStyle.toLowerCase().contains('subtitle') ||
+                      (isBoldRun &&
+                          child.findAllElements('w:t').map((e) => e.innerText).join('').trim().length < 80);
                   final textRuns =
                       child.findAllElements('w:t').map((e) => e.innerText).join('');
                   if (textRuns.trim().isNotEmpty) {
-                    paragraphs.add(_WordParagraph(
+                    elements.add(_WordBlock(
                       text: textRuns.trim(),
                       isTitle: isTitle,
                       isHeading: isHeading,
+                      isBold: isBoldRun,
+                      isItalic: isItalic,
+                      fontSize: parsedPt > 6 ? parsedPt : null,
+                      spaceAfter: afterPt,
+                      alignment: jcVal,
                     ));
                   }
                 } else if (child.name.local == 'tbl') {
@@ -5449,16 +6692,19 @@ class LocalPdfService {
                   for (final tr in child.findAllElements('w:tr')) {
                     final rowCells = <String>[];
                     for (final tc in tr.findAllElements('w:tc')) {
-                      final cellText =
-                          tc.findAllElements('w:t').map((e) => e.innerText).join(' ');
-                      rowCells.add(cellText.trim());
+                      final parasInCell = tc
+                          .findAllElements('w:p')
+                          .map((p) => p.findAllElements('w:t').map((e) => e.innerText).join(''))
+                          .where((s) => s.trim().isNotEmpty)
+                          .join('\n');
+                      rowCells.add(parasInCell.trim());
                     }
                     if (rowCells.isNotEmpty) {
                       tableRows.add(rowCells);
                     }
                   }
                   if (tableRows.isNotEmpty) {
-                    tables.add(tableRows);
+                    elements.add(_WordBlock(tableRows: tableRows));
                   }
                 }
               }
@@ -5467,7 +6713,7 @@ class LocalPdfService {
         } catch (_) {}
       }
 
-      if (paragraphs.isEmpty && tables.isEmpty) {
+      if (elements.isEmpty) {
         final rawText = utf8.decode(bytes, allowMalformed: true);
         final cleanLines = rawText
             .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), ' ')
@@ -5480,22 +6726,30 @@ class LocalPdfService {
         for (final line in cleanLines) {
           final isHead = line.length < 50 &&
               (line.endsWith(':') || RegExp(r'^[A-Z0-9\s.-]+$').hasMatch(line));
-          paragraphs.add(_WordParagraph(text: line, isHeading: isHead));
+          elements.add(_WordBlock(text: line, isHeading: isHead));
         }
       }
 
-      if (paragraphs.isEmpty && tables.isEmpty) {
-        paragraphs.add(_WordParagraph(text: title, isTitle: true));
-        paragraphs.add(_WordParagraph(
+      if (elements.isEmpty) {
+        elements.add(_WordBlock(text: title, isTitle: true));
+        elements.add(_WordBlock(
             text:
                 'Converted from Word document: ${file.path.split(RegExp(r"[\\/]")).last}'));
       }
 
-      return (paragraphs: paragraphs, tables: tables);
+      return (
+        elements: elements,
+        pageW: pageW,
+        pageH: pageH,
+        isLandscape: isLandscape,
+        mTop: mTop,
+        mBottom: mBottom,
+        mLeft: mLeft,
+        mRight: mRight,
+        headerText: headerText,
+        footerText: footerText,
+      );
     });
-
-    final paragraphs = parsed.paragraphs;
-    final tables = parsed.tables;
 
     await UnicodePdfFontHelper.ensureLoaded();
     final useUnicodeFonts = UnicodePdfFontHelper.hasUnicodeFonts;
@@ -5508,9 +6762,29 @@ class LocalPdfService {
       return useUnicodeFonts ? cleaned : _sanitizeWinAnsi(cleaned);
     }
 
+    sf.PdfTextAlignment resolveAlignment(String jc) {
+      switch (jc.toLowerCase()) {
+        case 'center':
+          return sf.PdfTextAlignment.center;
+        case 'right':
+          return sf.PdfTextAlignment.right;
+        case 'both':
+        case 'justify':
+          return sf.PdfTextAlignment.justify;
+        default:
+          return sf.PdfTextAlignment.left;
+      }
+    }
+
     final sf.PdfDocument doc = sf.PdfDocument();
-    doc.pageSettings.margins.all = 40;
-    doc.pageSettings.size = sf.PdfPageSize.a4;
+    doc.pageSettings.margins.top = parsed.mTop;
+    doc.pageSettings.margins.bottom = parsed.mBottom;
+    doc.pageSettings.margins.left = parsed.mLeft;
+    doc.pageSettings.margins.right = parsed.mRight;
+    doc.pageSettings.size = Size(parsed.pageW, parsed.pageH);
+    doc.pageSettings.orientation = parsed.isLandscape
+        ? sf.PdfPageOrientation.landscape
+        : sf.PdfPageOrientation.portrait;
 
     late final List<int> outBytes;
     late final int totalPages;
@@ -5518,178 +6792,184 @@ class LocalPdfService {
       sf.PdfPage currentPage = doc.pages.add();
       final pageWidth = currentPage.getClientSize().width;
       final pageHeight = currentPage.getClientSize().height;
+      final usableBottom = pageHeight - 28.0;
 
-      final titleBrush = sf.PdfSolidBrush(sf.PdfColor(0x71, 0x38, 0xF0));
-      final headingBrush = sf.PdfSolidBrush(sf.PdfColor(0x49, 0x20, 0xB9));
+      if (parsed.headerText.isNotEmpty) {
+        final hdrElement = sf.PdfPageTemplateElement(Rect.fromLTWH(0, 0, pageWidth, 24));
+        hdrElement.graphics.drawString(
+          prepareText(parsed.headerText),
+          sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8.5),
+          brush: sf.PdfSolidBrush(sf.PdfColor(100, 116, 139)),
+          bounds: Rect.fromLTWH(0, 4, pageWidth, 18),
+        );
+        doc.template.top = hdrElement;
+      }
+      if (parsed.footerText.isNotEmpty) {
+        final ftrElement = sf.PdfPageTemplateElement(Rect.fromLTWH(0, 0, pageWidth, 24));
+        ftrElement.graphics.drawString(
+          prepareText(parsed.footerText),
+          sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8.5),
+          brush: sf.PdfSolidBrush(sf.PdfColor(100, 116, 139)),
+          bounds: Rect.fromLTWH(0, 4, pageWidth, 18),
+        );
+        doc.template.bottom = ftrElement;
+      }
+
+      final titleBrush = sf.PdfSolidBrush(sf.PdfColor(0x00, 0x3B, 0x20));
+      final headingBrush = sf.PdfSolidBrush(sf.PdfColor(0x00, 0x6B, 0x3C));
       final bodyBrush = sf.PdfSolidBrush(sf.PdfColor(0x17, 0x14, 0x2D));
 
       double currentY = 0;
 
-      final safeTitle = prepareText(title);
-      final titleFont = useUnicodeFonts
-          ? UnicodePdfFontHelper.selectFont(text: safeTitle, size: 18, bold: true)
-          : sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 18,
-              style: sf.PdfFontStyle.bold);
+      for (final block in parsed.elements) {
+        if (block.isPageBreak) {
+          currentPage = doc.pages.add();
+          currentY = 0;
+          continue;
+        }
 
-      currentPage.graphics.drawString(safeTitle, titleFont,
-          brush: titleBrush, bounds: Rect.fromLTWH(0, currentY, pageWidth, 28));
-      currentY += 28;
-      currentPage.graphics.drawLine(
-        sf.PdfPen(sf.PdfColor(0x71, 0x38, 0xF0), width: 1.5),
-        Offset(0, currentY),
-        Offset(pageWidth, currentY),
-      );
-      currentY += 16;
+        if (block.imageBytes != null) {
+          try {
+            final bitmap = sf.PdfBitmap(block.imageBytes!);
+            final aspect = bitmap.height > 0 ? bitmap.width / bitmap.height : 1.5;
+            double drawW = bitmap.width.toDouble().clamp(40.0, pageWidth);
+            double drawH = drawW / aspect;
+            if (drawH > usableBottom * 0.7) {
+              drawH = usableBottom * 0.7;
+              drawW = drawH * aspect;
+            }
+            if (currentY + drawH > usableBottom) {
+              currentPage = doc.pages.add();
+              currentY = 0;
+            }
+            currentPage.graphics.drawImage(
+              bitmap,
+              Rect.fromLTWH(0, currentY, drawW, drawH),
+            );
+            currentY += drawH + 12.0;
+          } catch (_) {}
+          continue;
+        }
 
-      for (final p in paragraphs) {
-        if (currentY > pageHeight - 36) {
+        if (block.tableRows != null && block.tableRows!.isNotEmpty) {
+          final table = block.tableRows!;
+          final maxCols = table.map((r) => r.length).reduce((a, b) => a > b ? a : b);
+          if (maxCols > 0) {
+            final grid = sf.PdfGrid();
+            grid.columns.add(count: maxCols);
+            grid.style.cellPadding =
+                sf.PdfPaddings(left: 6, top: 4, right: 6, bottom: 4);
+
+            final headerRow = grid.headers.add(1)[0];
+            final firstRow = table.first;
+            for (int c = 0; c < maxCols; c++) {
+              final cellVal = c < firstRow.length ? prepareText(firstRow[c]) : '';
+              headerRow.cells[c].value = cellVal;
+              headerRow.cells[c].style.backgroundBrush =
+                  sf.PdfSolidBrush(sf.PdfColor(0x00, 0x3B, 0x20));
+              headerRow.cells[c].style.textBrush =
+                  sf.PdfSolidBrush(sf.PdfColor(0xFF, 0xFF, 0xFF));
+              headerRow.cells[c].style.font = useUnicodeFonts
+                  ? UnicodePdfFontHelper.selectFont(
+                      text: cellVal,
+                      size: 9,
+                      bold: true,
+                    )
+                  : sf.PdfStandardFont(
+                      sf.PdfFontFamily.helvetica,
+                      9,
+                      style: sf.PdfFontStyle.bold,
+                    );
+            }
+
+            for (int r = 1; r < table.length; r++) {
+              final dataRow = grid.rows.add();
+              final row = table[r];
+              for (int c = 0; c < maxCols; c++) {
+                final cellVal = c < row.length ? prepareText(row[c]) : '';
+                dataRow.cells[c].value = cellVal;
+                dataRow.cells[c].style.font = useUnicodeFonts
+                    ? UnicodePdfFontHelper.selectFont(
+                        text: cellVal,
+                        size: 8.5,
+                        bold: false,
+                      )
+                    : sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8.5);
+                if (r % 2 == 1) {
+                  dataRow.cells[c].style.backgroundBrush =
+                      sf.PdfSolidBrush(sf.PdfColor(0xF4, 0xF8, 0xF5));
+                }
+              }
+            }
+
+            if (currentY > usableBottom - 60) {
+              currentPage = doc.pages.add();
+              currentY = 0;
+            }
+
+            final gridResult = grid.draw(
+              page: currentPage,
+              bounds: Rect.fromLTWH(0, currentY, pageWidth, (usableBottom - currentY).clamp(40.0, usableBottom)),
+            );
+
+            if (gridResult != null) {
+              currentPage = gridResult.page;
+              currentY = gridResult.bounds.bottom + 14;
+            }
+          }
+          continue;
+        }
+
+        final safeText = prepareText(block.text ?? '');
+        if (safeText.trim().isEmpty) continue;
+
+        if (currentY > usableBottom - 24) {
           currentPage = doc.pages.add();
           currentY = 0;
         }
-        final fontSize = p.isTitle ? 18.0 : (p.isHeading ? 13.0 : 10.0);
-        final isBold = p.isTitle || p.isHeading;
-        final brush = p.isTitle
+
+        final fontSize = block.fontSize ?? (block.isTitle ? 16.0 : (block.isHeading ? 12.5 : 10.5));
+        final isBold = block.isTitle || block.isHeading || block.isBold;
+        final brush = block.isTitle
             ? titleBrush
-            : (p.isHeading ? headingBrush : bodyBrush);
-        final spacing = p.isHeading ? 12.0 : 6.0;
+            : (block.isHeading ? headingBrush : bodyBrush);
+        final spacing = block.spaceAfter ?? (block.isHeading ? 10.0 : 6.0);
 
-        final safeText = prepareText(p.text);
-        if (safeText.trim().isEmpty) continue;
-
-        final runs = useUnicodeFonts
-            ? UnicodePdfFontHelper.splitRuns(
+        final font = useUnicodeFonts
+            ? UnicodePdfFontHelper.selectFont(
                 text: safeText,
                 size: fontSize,
                 bold: isBold,
               )
-            : <({String text, sf.PdfFont font})>[
-                (
-                  text: safeText,
-                  font: sf.PdfStandardFont(
-                    sf.PdfFontFamily.helvetica,
-                    fontSize,
-                    style: isBold ? sf.PdfFontStyle.bold : sf.PdfFontStyle.regular,
-                  ),
-                ),
-              ];
+            : sf.PdfStandardFont(
+                sf.PdfFontFamily.helvetica,
+                fontSize,
+                style: isBold
+                    ? sf.PdfFontStyle.bold
+                    : (block.isItalic ? sf.PdfFontStyle.italic : sf.PdfFontStyle.regular),
+              );
 
-        if (runs.length <= 1) {
-          final font = runs.isNotEmpty
-              ? runs.first.font
-              : UnicodePdfFontHelper.selectFont(
-                  text: safeText,
-                  size: fontSize,
-                  bold: isBold,
-                );
-          final element =
-              sf.PdfTextElement(text: safeText, font: font, brush: brush);
-          final layoutFormat =
-              sf.PdfLayoutFormat(layoutType: sf.PdfLayoutType.paginate);
-
-          final availHeight = (pageHeight - currentY).clamp(24.0, pageHeight);
-          final result = element.draw(
-            page: currentPage,
-            bounds: Rect.fromLTWH(0, currentY, pageWidth, availHeight),
-            format: layoutFormat,
-          );
-
-          if (result != null) {
-            currentPage = result.page;
-            currentY = result.bounds.bottom + spacing;
-          }
-        } else {
-          // Mixed-script paragraph (e.g. English + Tamil + Math): render each script run sequentially
-          for (final run in runs) {
-            if (run.text.isEmpty) continue;
-            if (currentY > pageHeight - 36) {
-              currentPage = doc.pages.add();
-              currentY = 0;
-            }
-            final element =
-                sf.PdfTextElement(text: run.text, font: run.font, brush: brush);
-            final layoutFormat =
-                sf.PdfLayoutFormat(layoutType: sf.PdfLayoutType.paginate);
-            final availHeight = (pageHeight - currentY).clamp(24.0, pageHeight);
-            final result = element.draw(
-              page: currentPage,
-              bounds: Rect.fromLTWH(0, currentY, pageWidth, availHeight),
-              format: layoutFormat,
-            );
-            if (result != null) {
-              currentPage = result.page;
-              currentY = result.bounds.bottom + 2.0;
-            }
-          }
-          currentY += spacing;
-        }
-      }
-
-      for (final table in tables) {
-        if (table.isEmpty) continue;
-        final maxCols = table.map((r) => r.length).reduce((a, b) => a > b ? a : b);
-        if (maxCols == 0) continue;
-
-        final grid = sf.PdfGrid();
-        grid.columns.add(count: maxCols);
-
-        final headerRow = grid.headers.add(1)[0];
-        final firstRow = table.first;
-        for (int c = 0; c < maxCols; c++) {
-          final cellVal = c < firstRow.length ? prepareText(firstRow[c]) : '';
-          headerRow.cells[c].value = cellVal;
-          headerRow.cells[c].style.backgroundBrush =
-              sf.PdfSolidBrush(sf.PdfColor(0x71, 0x38, 0xF0));
-          headerRow.cells[c].style.textBrush =
-              sf.PdfSolidBrush(sf.PdfColor(0xFF, 0xFF, 0xFF));
-          headerRow.cells[c].style.font = useUnicodeFonts
-              ? UnicodePdfFontHelper.selectFont(
-                  text: cellVal,
-                  size: 9,
-                  bold: true,
-                )
-              : sf.PdfStandardFont(
-                  sf.PdfFontFamily.helvetica,
-                  9,
-                  style: sf.PdfFontStyle.bold,
-                );
-        }
-
-        for (int r = 1; r < table.length; r++) {
-          final dataRow = grid.rows.add();
-          final row = table[r];
-          for (int c = 0; c < maxCols; c++) {
-            final cellVal = c < row.length ? prepareText(row[c]) : '';
-            dataRow.cells[c].value = cellVal;
-            dataRow.cells[c].style.font = useUnicodeFonts
-                ? UnicodePdfFontHelper.selectFont(
-                    text: cellVal,
-                    size: 8,
-                    bold: false,
-                  )
-                : sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 8);
-            if (r % 2 == 1) {
-              dataRow.cells[c].style.backgroundBrush =
-                  sf.PdfSolidBrush(sf.PdfColor(0xF8, 0xF7, 0xFC));
-            }
-          }
-        }
-
-        grid.style.cellPadding =
-            sf.PdfPaddings(left: 6, top: 4, right: 6, bottom: 4);
-
-        if (currentY > pageHeight - 80) {
-          currentPage = doc.pages.add();
-          currentY = 0;
-        }
-
-        final gridResult = grid.draw(
-          page: currentPage,
-          bounds: Rect.fromLTWH(0, currentY, pageWidth, (pageHeight - currentY).clamp(40.0, pageHeight)),
+        final element = sf.PdfTextElement(
+          text: safeText,
+          font: font,
+          brush: brush,
+          format: sf.PdfStringFormat(alignment: resolveAlignment(block.alignment)),
+        );
+        final layoutFormat = sf.PdfLayoutFormat(
+          layoutType: sf.PdfLayoutType.paginate,
+          breakType: sf.PdfLayoutBreakType.fitPage,
         );
 
-        if (gridResult != null) {
-          currentPage = gridResult.page;
-          currentY = gridResult.bounds.bottom + 16;
+        final availHeight = (usableBottom - currentY).clamp(24.0, usableBottom);
+        final result = element.draw(
+          page: currentPage,
+          bounds: Rect.fromLTWH(0, currentY, pageWidth, availHeight),
+          format: layoutFormat,
+        );
+
+        if (result != null) {
+          currentPage = result.page;
+          currentY = result.bounds.bottom + spacing;
         }
       }
 
@@ -6164,15 +7444,31 @@ class LocalPdfService {
   }
 }
 
-class _WordParagraph {
-  final String text;
+class _WordBlock {
+  final String? text;
   final bool isTitle;
   final bool isHeading;
+  final bool isBold;
+  final bool isItalic;
+  final double? fontSize;
+  final double? spaceAfter;
+  final String alignment;
+  final bool isPageBreak;
+  final List<List<String>>? tableRows;
+  final Uint8List? imageBytes;
 
-  _WordParagraph({
-    required this.text,
+  const _WordBlock({
+    this.text,
     this.isTitle = false,
     this.isHeading = false,
+    this.isBold = false,
+    this.isItalic = false,
+    this.fontSize,
+    this.spaceAfter,
+    this.alignment = 'left',
+    this.isPageBreak = false,
+    this.tableRows,
+    this.imageBytes,
   });
 }
 
@@ -6207,5 +7503,49 @@ class PdfConversionResult {
     this.mode = 'editable-content',
     this.warnings = const [],
     this.downloadUrl,
+  });
+}
+
+enum _HtmlBlockKind { paragraph, table, image, hr }
+
+class _HtmlTableRow {
+  final List<String> cells;
+  final bool isHeader;
+  const _HtmlTableRow({required this.cells, this.isHeader = false});
+}
+
+class _HtmlPdfBlock {
+  final _HtmlBlockKind kind;
+  final String text;
+  final double fontSize;
+  final bool bold;
+  final bool italic;
+  final bool mono;
+  final double indent;
+  final double marginTop;
+  final double marginBottom;
+  final sf.PdfTextAlignment align;
+  final sf.PdfColor color;
+  final bool pageBreakBefore;
+  final bool pageBreakAfter;
+  final List<_HtmlTableRow> tableRows;
+  final Uint8List? imageBytes;
+
+  const _HtmlPdfBlock({
+    required this.kind,
+    required this.text,
+    this.fontSize = 11,
+    this.bold = false,
+    this.italic = false,
+    this.mono = false,
+    this.indent = 0,
+    this.marginTop = 0,
+    this.marginBottom = 0,
+    this.align = sf.PdfTextAlignment.left,
+    required this.color,
+    this.pageBreakBefore = false,
+    this.pageBreakAfter = false,
+    this.tableRows = const [],
+    this.imageBytes,
   });
 }

@@ -4,48 +4,58 @@ import 'package:flutter/material.dart';
 /// Supported vector shape types for Add Shapes PDF tool.
 enum ShapeType {
   rectangle,
+  square,
   circle,
+  oval,
   line,
   arrow,
-  oval,
+  triangle,
   polygon,
-  triangle;
+  freehand;
 
   String get label {
     switch (this) {
       case ShapeType.rectangle:
         return 'Rectangle';
+      case ShapeType.square:
+        return 'Square';
       case ShapeType.circle:
         return 'Circle';
+      case ShapeType.oval:
+        return 'Oval';
       case ShapeType.line:
         return 'Straight Line';
       case ShapeType.arrow:
         return 'Arrow';
-      case ShapeType.oval:
-        return 'Oval';
-      case ShapeType.polygon:
-        return 'Polygon';
       case ShapeType.triangle:
         return 'Triangle';
+      case ShapeType.polygon:
+        return 'Polygon';
+      case ShapeType.freehand:
+        return 'Freehand';
     }
   }
 
   IconData get icon {
     switch (this) {
       case ShapeType.rectangle:
+        return Icons.crop_landscape_rounded;
+      case ShapeType.square:
         return Icons.crop_square_rounded;
       case ShapeType.circle:
         return Icons.circle_outlined;
+      case ShapeType.oval:
+        return Icons.panorama_fish_eye_rounded;
       case ShapeType.line:
         return Icons.horizontal_rule_rounded;
       case ShapeType.arrow:
         return Icons.arrow_right_alt_rounded;
-      case ShapeType.oval:
-        return Icons.panorama_fish_eye_rounded;
-      case ShapeType.polygon:
-        return Icons.hexagon_outlined;
       case ShapeType.triangle:
         return Icons.change_history_rounded;
+      case ShapeType.polygon:
+        return Icons.hexagon_outlined;
+      case ShapeType.freehand:
+        return Icons.gesture_rounded;
     }
   }
 }
@@ -85,6 +95,7 @@ class PdfShapeOverlayModel {
   final double rotation; // Degrees
   final bool applyToAllPages;
   final List<int>? targetPages;
+  final List<Offset>? freehandPoints;
 
   const PdfShapeOverlayModel({
     required this.id,
@@ -102,6 +113,7 @@ class PdfShapeOverlayModel {
     this.rotation = 0.0,
     this.applyToAllPages = false,
     this.targetPages,
+    this.freehandPoints,
   });
 
   PdfShapeOverlayModel copyWith({

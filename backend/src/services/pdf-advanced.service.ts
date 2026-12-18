@@ -1222,46 +1222,62 @@ export class PdfAdvancedService {
     pptx.title = title;
 
     for (let i = 0; i < pageCount; i++) {
-      const slide = pptx.addSlide();
       const pageNum = i + 1;
       const text = pageTexts[i] || `Page ${pageNum}`;
       const lines = text.split("\n").map((l: string) => l.trim()).filter(Boolean);
 
       const slideTitle = lines[0] || `Slide ${pageNum}`;
-      const bullets = lines.slice(1, 8);
+      const remaining = lines.slice(1);
+      const maxPerSlide = 12;
 
-      // Slide Title
-      slide.addText(slideTitle.substring(0, 70), {
-        x: 0.5,
-        y: 0.5,
-        w: 9.0,
-        h: 0.8,
-        fontSize: 22,
-        bold: true,
-        color: "5425E8", // Vertex Primary Purple
-      });
-
-      // Bullets
-      if (bullets.length > 0) {
-        const bulletObjects = bullets.map((b: string) => ({
-          text: b,
-          options: { fontSize: 14, bullet: true, color: "17172B" },
-        }));
-        slide.addText(bulletObjects, {
-          x: 0.8,
-          y: 1.5,
-          w: 8.5,
-          h: 3.5,
+      if (remaining.length === 0) {
+        const slide = pptx.addSlide();
+        slide.addText(slideTitle.substring(0, 120), {
+          x: 0.5,
+          y: 0.5,
+          w: 9.0,
+          h: 0.9,
+          fontSize: 22,
+          bold: true,
+          color: "003B20",
         });
-      } else {
         slide.addText(`Extracted content from PDF Page ${pageNum}`, {
           x: 0.8,
           y: 1.8,
           w: 8.5,
           h: 2.0,
           fontSize: 14,
-          color: "666677",
+          color: "475569",
         });
+      } else {
+        for (let offset = 0; offset < remaining.length; offset += maxPerSlide) {
+          const slide = pptx.addSlide();
+          const chunk = remaining.slice(offset, offset + maxPerSlide);
+          const partLabel = remaining.length > maxPerSlide
+            ? ` (${Math.floor(offset / maxPerSlide) + 1})`
+            : "";
+
+          slide.addText(`${slideTitle.substring(0, 100)}${partLabel}`, {
+            x: 0.5,
+            y: 0.4,
+            w: 9.0,
+            h: 0.8,
+            fontSize: 20,
+            bold: true,
+            color: "003B20",
+          });
+
+          const bulletObjects = chunk.map((b: string) => ({
+            text: b,
+            options: { fontSize: 13, bullet: true, color: "1E293B" },
+          }));
+          slide.addText(bulletObjects, {
+            x: 0.7,
+            y: 1.35,
+            w: 8.6,
+            h: 3.9,
+          });
+        }
       }
     }
 
@@ -1330,6 +1346,16 @@ export class PdfAdvancedService {
 
     const wb = xlsx.utils.book_new();
     const ws = xlsx.utils.aoa_to_sheet(normalizedRows);
+    const colWidths = Array.from({ length: columnCount }, (_, c) => {
+      let maxLen = 12;
+      for (const r of normalizedRows) {
+        const len = String(r[c] || "").length + 3;
+        if (len > maxLen) maxLen = Math.min(len, 50);
+      }
+      return { wch: maxLen };
+    });
+    ws["!cols"] = colWidths;
+    ws["!rows"] = normalizedRows.map((_, idx) => ({ hpt: idx === 0 ? 24 : 18 }));
     xlsx.utils.book_append_sheet(wb, ws, sheetName);
 
     const xlsxBuffer = xlsx.write(wb, { type: "buffer", bookType: "xlsx" });

@@ -171,6 +171,22 @@ class FileTypeRegistry {
       isViewableInApp: true,
       icon: Icons.article_rounded,
     ),
+    'html': FileTypeInfo(
+      extension: 'html',
+      mimeType: 'text/html',
+      displayName: 'HTML Document',
+      isEditableInApp: true,
+      isViewableInApp: true,
+      icon: Icons.code_rounded,
+    ),
+    'htm': FileTypeInfo(
+      extension: 'htm',
+      mimeType: 'text/html',
+      displayName: 'HTML Document',
+      isEditableInApp: true,
+      isViewableInApp: true,
+      icon: Icons.code_rounded,
+    ),
   };
 
   /// Extracts the lower-case file extension from a path or file name.
@@ -224,6 +240,12 @@ class FileTypeRegistry {
 
   /// Checks if file is an Archive (ZIP)
   static bool isArchive(String pathOrExt) => extractExtension(pathOrExt) == 'zip';
+
+  /// Checks if file is an HTML document (HTML/HTM)
+  static bool isHtml(String pathOrExt) {
+    final ext = extractExtension(pathOrExt);
+    return ext == 'html' || ext == 'htm';
+  }
 
   /// Detects the genuine file extension from magic bytes and internal ZIP/OpenDocument
   /// structure (handles Android files with missing extensions or generic MIME types).
@@ -300,6 +322,29 @@ class FileTypeRegistry {
       } catch (_) {
         // Corrupted ZIP container
         return null;
+      }
+    }
+
+    // HTML / HTM text detection (for extensionless Android SAF files)
+    final sampleLen = bytes.length > 4096 ? 4096 : bytes.length;
+    if (sampleLen > 0) {
+      final sample = bytes.sublist(0, sampleLen);
+      final hasNull = sample.any((b) => b == 0);
+      if (!hasNull) {
+        final text = utf8
+            .decode(sample, allowMalformed: true)
+            .replaceFirst('\uFEFF', '')
+            .trimLeft()
+            .toLowerCase();
+        if (text.startsWith('<!doctype html') ||
+            text.startsWith('<html') ||
+            text.contains('<html') ||
+            (text.contains('<head') && text.contains('</head>')) ||
+            (text.contains('<body') && text.contains('</body>')) ||
+            (RegExp(r'<(h[1-6]|p|div|table|section|article|ul|ol)\b').hasMatch(text) &&
+                RegExp(r'</(h[1-6]|p|div|table|section|article|ul|ol)>').hasMatch(text))) {
+          return 'html';
+        }
       }
     }
     return null;

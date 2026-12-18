@@ -43,6 +43,7 @@ class _CompressPromptCardState extends State<CompressPromptCard> {
   final TextEditingController _targetController = TextEditingController();
   String _unit = 'KB'; // 'KB' or 'MB'
   String? _selectedPresetLabel;
+  String? _selectedLevel; // 'low' | 'medium' | 'high'
   String? _validationError;
 
   static const List<_SizePreset> _allPresets = [
@@ -146,8 +147,18 @@ class _CompressPromptCardState extends State<CompressPromptCard> {
       if (preset.bytes != null) {
         _unit = preset.unit;
         _targetController.text = preset.inputValue;
+        _selectedLevel = _inferCompressionLevel(preset.bytes!);
       }
       _validate(setStateNow: false);
+    });
+  }
+
+  void _selectLevel(String level) {
+    setState(() {
+      _selectedLevel = level;
+      _selectedPresetLabel = null;
+      _targetController.clear();
+      _validationError = null;
     });
   }
 
@@ -166,6 +177,7 @@ class _CompressPromptCardState extends State<CompressPromptCard> {
     final hasValidTarget = targetBytes != null &&
         targetBytes > 0 &&
         targetBytes < widget.originalSizeBytes;
+    final canCompress = hasValidTarget || (_selectedLevel != null && targetBytes == null);
     final presets = _suitablePresets();
 
     return Container(
@@ -230,7 +242,52 @@ class _CompressPromptCardState extends State<CompressPromptCard> {
           ),
           const SizedBox(height: 10),
           Text(
-            'Select target file size',
+            'Compression level',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: isDark ? const Color(0xFF9EABA2) : const Color(0xFF475569),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ('low', 'Low'),
+              ('medium', 'Medium'),
+              ('high', 'High'),
+            ].map((entry) {
+              final levelKey = entry.$1;
+              final levelLabel = entry.$2;
+              final selected = _selectedPresetLabel == null && _selectedLevel == levelKey;
+              return ChoiceChip(
+                label: Text(
+                  levelLabel,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: selected
+                        ? Colors.white
+                        : (isDark ? Colors.white70 : const Color(0xFF1E293B)),
+                  ),
+                ),
+                selected: selected,
+                selectedColor: AiAgentTheme.primaryGreen,
+                backgroundColor:
+                    isDark ? const Color(0xFF14231A) : Colors.white,
+                side: BorderSide(
+                  color: selected
+                      ? AiAgentTheme.primaryGreen
+                      : const Color(0xFFCBD5E1),
+                ),
+                onSelected: widget.isProcessing ? null : (_) => _selectLevel(levelKey),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Or select target file size',
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
@@ -374,11 +431,13 @@ class _CompressPromptCardState extends State<CompressPromptCard> {
               Expanded(
                 flex: 3,
                 child: ElevatedButton.icon(
-                  onPressed: (widget.isProcessing || !hasValidTarget)
+                  onPressed: (widget.isProcessing || !canCompress)
                       ? null
                       : () => widget.onCompress(
-                            _inferCompressionLevel(targetBytes),
-                            targetBytes,
+                            hasValidTarget
+                                ? _inferCompressionLevel(targetBytes)
+                                : (_selectedLevel ?? 'medium'),
+                            hasValidTarget ? targetBytes : null,
                           ),
                   icon: const Icon(Icons.compress_rounded, size: 16, color: Colors.white),
                   label: const Text(

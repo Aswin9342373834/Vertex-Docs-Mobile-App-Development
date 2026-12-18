@@ -18,6 +18,7 @@ import '../../pdf_intelligence/models/pdf_translation_model.dart';
 import '../../pdf_tools/models/pdf_operation_models.dart';
 import '../../pdf_tools/screens/edit_pdf_screen.dart';
 import '../../pdf_tools/screens/scan_to_pdf_screen.dart';
+import '../../pdf_tools/widgets/interactive_pdf_overlay_preview.dart';
 import '../../pdf_tools/services/advanced_split_mix_engine.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
 import '../../pdf_tools/services/metadata_structure_engine.dart';
@@ -210,6 +211,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   final TextEditingController _shapePageCtrl = TextEditingController(text: '1');
   int _shapePreviewPage = 1;
   Uint8List? _shapePreviewPng;
+  Size _shapePageSize = const Size(595, 842);
+  List<Offset> _activeFreehandStroke = [];
 
   // Split by Bookmarks + Inline Create Bookmarks integration
   late String _activeBookmarkFilePath = widget.filePath;
@@ -299,16 +302,32 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
 
   // Sign PDF
   final TextEditingController _signInitialsCtrl = TextEditingController();
+  final TextEditingController _signPagesRangeCtrl = TextEditingController(text: '1');
+  String _signInputMode = 'type'; // 'draw' | 'type' | 'upload'
+  String _signPageScope = 'current'; // 'current' | 'first' | 'last' | 'selected' | 'all'
+  final List<List<Offset>> _signStrokes = [];
+  final List<List<Offset>> _signRedoStrokes = [];
+  List<Offset> _signCurrentStroke = [];
+  int _signPenColorVal = 0xFF111827;
+  double _signPenStrokeWidth = 3.0;
+  String _signTypedFontStyle = 'cursive'; // 'cursive' | 'serif' | 'modern'
+  double _signTypedFontSize = 22.0;
   String? _signImagePath;
   int _signPageNumber = 1;
+  double _signX = 180;
+  double _signY = 640;
+  double _signWidth = 180;
+  double _signHeight = 60;
   bool _signConfirmed = false;
 
   // PDF Forms
-  String _formMode = 'fill'; // 'fill' or 'edit'
+  String _formMode = 'fill'; // 'fill' | 'edit' | 'create'
   final List<PdfFormFieldModel> _existingFormFields = [];
   final Map<String, dynamic> _existingFormValues = {};
   final Set<String> _deletedFormFieldNames = {};
   final List<Map<String, dynamic>> _customFormFields = [];
+  final List<List<Map<String, dynamic>>> _formUndoStack = [];
+  final List<List<Map<String, dynamic>>> _formRedoStack = [];
   int? _selectedCustomFormIdx;
   bool _flattenForm = false;
   int _formPreviewPage = 1;
@@ -794,9 +813,10 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_translate':
         return _translateTargetLang.isNotEmpty;
       case 'pdf_sign':
-        return _signConfirmed &&
-            (_signInitialsCtrl.text.trim().isNotEmpty ||
-                (_signImagePath != null && File(_signImagePath!).existsSync()));
+        if (!_signConfirmed) return false;
+        if (_signInputMode == 'draw') return _signStrokes.isNotEmpty || (_signImagePath != null && File(_signImagePath!).existsSync());
+        if (_signInputMode == 'upload') return _signImagePath != null && File(_signImagePath!).existsSync();
+        return _signInitialsCtrl.text.trim().isNotEmpty;
       case 'pdf_bates_numbering':
         return (int.tryParse(_batesStartCtrl.text.trim()) ?? 0) >= 0;
       case 'pdf_create_bookmarks':
@@ -1051,10 +1071,37 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         }
         break;
       case 'pdf_sign':
+        if (_signInputMode == 'draw' && _signStrokes.isNotEmpty) {
+          _submitDrawnSignature(params);
+          return;
+        }
         params['confirmed'] = _signConfirmed;
-        params['initials'] = _signInitialsCtrl.text.trim();
-        if (_signImagePath != null) params['signatureImagePath'] = _signImagePath;
-        params['pageNumber'] = _signPageNumber;
+        if (_signInputMode == 'type') {
+          params['initials'] = _signInitialsCtrl.text.trim();
+          params['fontStyle'] = _signTypedFontStyle;
+          params['fontSize'] = _signTypedFontSize;
+          params['color'] = _signPenColorVal;
+        } else if (_signImagePath != null) {
+          params['signatureImagePath'] = _signImagePath;
+        }
+        final totalP = _pageCount > 0 ? _pageCount : 1;
+        if (_signPageScope == 'first') {
+          params['pageNumber'] = 1;
+          params['applyToAllPages'] = false;
+        } else if (_signPageScope == 'last') {
+          params['pageNumber'] = totalP;
+          params['applyToAllPages'] = false;
+        } else {
+          params['pageNumber'] = _signPageNumber;
+          params['applyToAllPages'] = _signPageScope == 'all';
+          if (_signPageScope == 'selected') {
+            params['pageRange'] = _signPagesRangeCtrl.text.trim();
+          }
+        }
+        params['x'] = _signX;
+        params['y'] = _signY;
+        params['width'] = _signWidth;
+        params['height'] = _signHeight;
         break;
       case 'pdf_bates_numbering':
         params['prefix'] = _batesPrefixCtrl.text;
@@ -3136,61 +3183,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         );
 
       case 'pdf_sign':
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Visual Electronic Signature (not a certificate-based cryptographic signature)',
-              style: TextStyle(fontSize: 10.5, fontStyle: FontStyle.italic),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _signInitialsCtrl,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                labelText: 'Typed Signature / Full Name',
-                isDense: true,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () async {
-                      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-                      if (picked != null) {
-                        setState(() => _signImagePath = picked.path);
-                      }
-                    },
-                    icon: const Icon(Icons.image_rounded, size: 16),
-                    label: Text(_signImagePath != null ? 'Image Selected' : 'Upload Signature'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 90,
-                  child: TextFormField(
-                    initialValue: '$_signPageNumber',
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Page #', isDense: true),
-                    onChanged: (v) => _signPageNumber = int.tryParse(v) ?? 1,
-                  ),
-                ),
-              ],
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              value: _signConfirmed,
-              onChanged: (v) => setState(() => _signConfirmed = v == true),
-              title: const Text(
-                'I confirm placing this electronic signature on the PDF.',
-                style: TextStyle(fontSize: 11.5),
-              ),
-            ),
-          ],
-        );
+        return _buildSignPdfEditor(isDark);
 
       case 'pdf_bates_numbering':
         return Column(
@@ -5169,7 +5162,15 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     }
   }
 
+  void _pushFormUndo() {
+    _formUndoStack.add(
+      _customFormFields.map((e) => Map<String, dynamic>.from(e)).toList(),
+    );
+    _formRedoStack.clear();
+  }
+
   void _addCustomFormField(String type) {
+    _pushFormUndo();
     final idx = _customFormFields.length + 1;
     final defaultOpts = (type == 'dropdown' || type == 'radio')
         ? ['Option 1', 'Option 2', 'Option 3']
@@ -5182,12 +5183,13 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         'nx': 0.12,
         'ny': (0.14 + (_customFormFields.length % 6) * 0.11).clamp(0.1, 0.8),
         'nw': type == 'checkbox' ? 0.08 : 0.42,
-        'nh': type == 'multiline_text' ? 0.10 : (type == 'signature' ? 0.09 : 0.055),
+        'nh': type == 'multiline_text' ? 0.10 : (type == 'signature' || type == 'image' ? 0.09 : 0.055),
         'defaultValue': type == 'date' ? DateTime.now().toIso8601String().split('T').first : '',
         'placeholder': type == 'checkbox' ? 'I agree' : 'Enter $type',
         'required': false,
         'readOnly': false,
         'multiline': type == 'multiline_text',
+        'alignment': 'left',
         'fontFamily': 'helvetica',
         'fontSize': 11.0,
         'textColor': 0xFF0F172A,
@@ -5201,7 +5203,62 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     });
   }
 
-  Widget _buildPdfFormsBody(bool isDark) {
+  Future<void> _openFullScreenFormsEditor(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      useSafeArea: false,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final isDark = Theme.of(ctx).brightness == Brightness.dark;
+            return Scaffold(
+              backgroundColor: isDark ? const Color(0xFF07110C) : const Color(0xFFF6FAF7),
+              appBar: AppBar(
+                backgroundColor: AiAgentTheme.primaryGreen,
+                foregroundColor: Colors.white,
+                title: Text(
+                  'PDF Forms Editor (${_formMode.toUpperCase()})',
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                ),
+                actions: [
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _submit();
+                    },
+                    icon: const Icon(Icons.save_rounded, color: Colors.white, size: 18),
+                    label: const Text('Save PDF', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                  ),
+                ],
+              ),
+              body: SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(14),
+                  child: _buildPdfFormsBody(
+                    isDark,
+                    inFullScreen: true,
+                    onRefresh: () => setModalState(() {}),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (mounted) setState(() {});
+  }
+
+  Widget _buildPdfFormsBody(
+    bool isDark, {
+    bool inFullScreen = false,
+    VoidCallback? onRefresh,
+  }) {
+    void updateState(VoidCallback fn) {
+      setState(fn);
+      onRefresh?.call();
+    }
+
     final activeExisting = _existingFormFields
         .where((f) => !_deletedFormFieldNames.contains(f.name))
         .toList();
@@ -5218,6 +5275,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       ('dropdown', 'Dropdown'),
       ('date', 'Date'),
       ('signature', 'Signature'),
+      ('image', 'Image'),
     ];
 
     const paletteColors = [
@@ -5238,48 +5296,105 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          '${widget.fileName} • $_pageCount Page(s) • ${activeExisting.length} existing, ${_customFormFields.length} added',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : const Color(0xFF334155)),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${widget.fileName} • $_pageCount Page(s) • ${activeExisting.length} existing, ${_customFormFields.length} added',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : const Color(0xFF334155)),
+              ),
+            ),
+            if (!inFullScreen)
+              TextButton.icon(
+                onPressed: () => _openFullScreenFormsEditor(context),
+                icon: const Icon(Icons.fullscreen_rounded, size: 16, color: AiAgentTheme.primaryGreen),
+                label: const Text('Full Screen', style: TextStyle(fontSize: 11, color: AiAgentTheme.primaryGreen, fontWeight: FontWeight.w700)),
+                style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6), minimumSize: const Size(0, 28)),
+              ),
+          ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             ChoiceChip(
               label: const Text('Fill Form', style: TextStyle(fontSize: 11)),
               selected: _formMode == 'fill',
               selectedColor: AiAgentTheme.primaryGreen,
               labelStyle: TextStyle(color: _formMode == 'fill' ? Colors.white : null),
-              onSelected: (_) => setState(() => _formMode = 'fill'),
+              onSelected: (_) => updateState(() => _formMode = 'fill'),
             ),
             ChoiceChip(
-              label: const Text('Edit Mode', style: TextStyle(fontSize: 11)),
+              label: const Text('Edit Form', style: TextStyle(fontSize: 11)),
               selected: _formMode == 'edit',
               selectedColor: AiAgentTheme.primaryGreen,
               labelStyle: TextStyle(color: _formMode == 'edit' ? Colors.white : null),
-              onSelected: (_) => setState(() => _formMode = 'edit'),
+              onSelected: (_) => updateState(() => _formMode = 'edit'),
+            ),
+            ChoiceChip(
+              label: const Text('Create Form', style: TextStyle(fontSize: 11)),
+              selected: _formMode == 'create',
+              selectedColor: AiAgentTheme.primaryGreen,
+              labelStyle: TextStyle(color: _formMode == 'create' ? Colors.white : null),
+              onSelected: (_) => updateState(() => _formMode = 'create'),
+            ),
+            IconButton(
+              tooltip: 'Undo',
+              icon: const Icon(Icons.undo_rounded, size: 18),
+              onPressed: _formUndoStack.isEmpty
+                  ? null
+                  : () => updateState(() {
+                        _formRedoStack.add(
+                          _customFormFields.map((e) => Map<String, dynamic>.from(e)).toList(),
+                        );
+                        _customFormFields
+                          ..clear()
+                          ..addAll(_formUndoStack.removeLast());
+                        _selectedCustomFormIdx = _customFormFields.isEmpty ? null : _customFormFields.length - 1;
+                      }),
+            ),
+            IconButton(
+              tooltip: 'Redo',
+              icon: const Icon(Icons.redo_rounded, size: 18),
+              onPressed: _formRedoStack.isEmpty
+                  ? null
+                  : () => updateState(() {
+                        _formUndoStack.add(
+                          _customFormFields.map((e) => Map<String, dynamic>.from(e)).toList(),
+                        );
+                        _customFormFields
+                          ..clear()
+                          ..addAll(_formRedoStack.removeLast());
+                        _selectedCustomFormIdx = _customFormFields.isEmpty ? null : _customFormFields.length - 1;
+                      }),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        const Text('Add Form Field:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 5,
-          runSpacing: 4,
-          children: formTypes.map((ft) {
-            return ActionChip(
-              avatar: const Icon(Icons.add_rounded, size: 14, color: AiAgentTheme.primaryGreen),
-              label: Text(ft.$2, style: const TextStyle(fontSize: 10.5)),
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              onPressed: () => _addCustomFormField(ft.$1),
-            );
-          }).toList(),
-        ),
+        if (_formMode != 'fill') ...[
+          const SizedBox(height: 8),
+          const Text('Add Form Field:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 5,
+            runSpacing: 4,
+            children: formTypes.map((ft) {
+              return ActionChip(
+                avatar: const Icon(Icons.add_rounded, size: 14, color: AiAgentTheme.primaryGreen),
+                label: Text(ft.$2, style: const TextStyle(fontSize: 10.5)),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onPressed: () {
+                  _addCustomFormField(ft.$1);
+                  onRefresh?.call();
+                },
+              );
+            }).toList(),
+          ),
+        ],
         if (_pdfBytes != null && _pageCount > 0) ...[
           const SizedBox(height: 8),
           Container(
@@ -5292,75 +5407,112 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             child: Column(
               children: [
                 SizedBox(
-                  height: 170,
+                  height: inFullScreen ? 360 : 190,
                   width: double.infinity,
-                  child: LayoutBuilder(
-                    builder: (_, box) {
-                      return Stack(
-                        children: [
-                          Positioned.fill(
-                            child: FutureBuilder<Uint8List?>(
-                              future: _getPreviewFuture(_formPreviewPage - 1),
-                              builder: (_, snap) {
-                                if (snap.hasData && snap.data != null) {
-                                  return Image.memory(snap.data!, fit: BoxFit.contain);
-                                }
-                                return const Center(child: Icon(Icons.dynamic_form_rounded, size: 36, color: AiAgentTheme.primaryGreen));
-                              },
+                  child: InteractiveViewer(
+                    minScale: 1.0,
+                    maxScale: 3.5,
+                    child: LayoutBuilder(
+                      builder: (_, box) {
+                        return Stack(
+                          children: [
+                            Positioned.fill(
+                              child: FutureBuilder<Uint8List?>(
+                                future: _getPreviewFuture(_formPreviewPage - 1),
+                                builder: (_, snap) {
+                                  if (snap.hasData && snap.data != null) {
+                                    return Image.memory(snap.data!, fit: BoxFit.contain);
+                                  }
+                                  return const Center(child: Icon(Icons.dynamic_form_rounded, size: 36, color: AiAgentTheme.primaryGreen));
+                                },
+                              ),
                             ),
-                          ),
-                          for (final idx in pageFields)
-                            Builder(builder: (_) {
-                              final f = _customFormFields[idx];
-                              final nx = (f['nx'] as num).toDouble();
-                              final ny = (f['ny'] as num).toDouble();
-                              final nw = (f['nw'] as num).toDouble();
-                              final nh = (f['nh'] as num).toDouble();
-                              final isSel = _selectedCustomFormIdx == idx;
-                              return Positioned(
-                                left: nx * box.maxWidth,
-                                top: ny * box.maxHeight,
-                                width: (nw * box.maxWidth).clamp(26.0, box.maxWidth),
-                                height: (nh * box.maxHeight).clamp(18.0, box.maxHeight),
-                                child: GestureDetector(
-                                  onTap: () => setState(() => _selectedCustomFormIdx = idx),
-                                  onPanUpdate: (d) {
-                                    setState(() {
-                                      _selectedCustomFormIdx = idx;
-                                      f['nx'] = (nx + d.delta.dx / box.maxWidth).clamp(0.02, 0.9);
-                                      f['ny'] = (ny + d.delta.dy / box.maxHeight).clamp(0.02, 0.9);
-                                    });
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                                    alignment: Alignment.centerLeft,
-                                    decoration: BoxDecoration(
-                                      color: Color(f['backgroundColor'] as int).withValues(alpha: 0.85),
-                                      border: Border.all(
-                                        width: isSel ? 2 : 1,
-                                        color: isSel ? Colors.orange : Color(f['borderColor'] as int),
-                                      ),
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                    child: Text(
-                                      f['defaultValue'].toString().isNotEmpty
-                                          ? f['defaultValue'].toString()
-                                          : f['name'].toString(),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        color: Color(f['textColor'] as int),
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                            for (final idx in pageFields)
+                              Builder(builder: (_) {
+                                final f = _customFormFields[idx];
+                                final nx = (f['nx'] as num).toDouble();
+                                final ny = (f['ny'] as num).toDouble();
+                                final nw = (f['nw'] as num).toDouble();
+                                final nh = (f['nh'] as num).toDouble();
+                                final isSel = _selectedCustomFormIdx == idx;
+                                final wPx = (nw * box.maxWidth).clamp(26.0, box.maxWidth);
+                                final hPx = (nh * box.maxHeight).clamp(18.0, box.maxHeight);
+                                return Positioned(
+                                  left: nx * box.maxWidth,
+                                  top: ny * box.maxHeight,
+                                  width: wPx,
+                                  height: hPx,
+                                  child: GestureDetector(
+                                    onTap: () => updateState(() => _selectedCustomFormIdx = idx),
+                                    onPanUpdate: _formMode == 'fill'
+                                        ? null
+                                        : (d) {
+                                            updateState(() {
+                                              _selectedCustomFormIdx = idx;
+                                              f['nx'] = (nx + d.delta.dx / box.maxWidth).clamp(0.02, 0.9);
+                                              f['ny'] = (ny + d.delta.dy / box.maxHeight).clamp(0.02, 0.9);
+                                            });
+                                          },
+                                    child: Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        Container(
+                                          width: wPx,
+                                          height: hPx,
+                                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                                          alignment: Alignment.centerLeft,
+                                          decoration: BoxDecoration(
+                                            color: Color(f['backgroundColor'] as int).withValues(alpha: 0.85),
+                                            border: Border.all(
+                                              width: isSel ? 2 : 1,
+                                              color: isSel ? Colors.orange : Color(f['borderColor'] as int),
+                                            ),
+                                            borderRadius: BorderRadius.circular(3),
+                                          ),
+                                          child: Text(
+                                            f['defaultValue'].toString().isNotEmpty
+                                                ? f['defaultValue'].toString()
+                                                : f['name'].toString(),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              color: Color(f['textColor'] as int),
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        if (isSel && _formMode != 'fill')
+                                          Positioned(
+                                            right: -6,
+                                            bottom: -6,
+                                            child: GestureDetector(
+                                              onPanUpdate: (d) {
+                                                updateState(() {
+                                                  f['nw'] = (nw + d.delta.dx / box.maxWidth).clamp(0.06, 0.92);
+                                                  f['nh'] = (nh + d.delta.dy / box.maxHeight).clamp(0.035, 0.45);
+                                                });
+                                              },
+                                              child: Container(
+                                                width: 14,
+                                                height: 14,
+                                                decoration: BoxDecoration(
+                                                  color: AiAgentTheme.primaryGreen,
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(color: Colors.white, width: 1.5),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
-                                ),
-                              );
-                            }),
-                        ],
-                      );
-                    },
+                                );
+                              }),
+                          ],
+                        );
+                      },
+                    ),
                   ),
                 ),
                 if (_pageCount > 1)
@@ -5370,14 +5522,14 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                       IconButton(
                         icon: const Icon(Icons.chevron_left_rounded, size: 18),
                         onPressed: _formPreviewPage > 1
-                            ? () => setState(() => _formPreviewPage--)
+                            ? () => updateState(() => _formPreviewPage--)
                             : null,
                       ),
                       Text('Page $_formPreviewPage / $_pageCount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
                       IconButton(
                         icon: const Icon(Icons.chevron_right_rounded, size: 18),
                         onPressed: _formPreviewPage < _pageCount
-                            ? () => setState(() => _formPreviewPage++)
+                            ? () => updateState(() => _formPreviewPage++)
                             : null,
                       ),
                     ],
@@ -6252,12 +6404,21 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   Future<void> _loadShapePreviewPage(int page) async {
     if (_pdfBytes == null || page < 1) return;
     try {
+      Size pageSize = const Size(595, 842);
+      try {
+        final d = sf.PdfDocument(inputBytes: _pdfBytes!);
+        if (page <= d.pages.count) {
+          pageSize = d.pages[page - 1].getClientSize();
+        }
+        d.dispose();
+      } catch (_) {}
       await for (final r in Printing.raster(_pdfBytes!, pages: [page - 1], dpi: 72)) {
         final png = await r.toPng();
         if (!mounted) return;
         setState(() {
           _shapePreviewPage = page;
           _shapePreviewPng = png;
+          _shapePageSize = pageSize;
         });
         break;
       }
@@ -6716,14 +6877,19 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
 
   void _addShapeToCanvas() {
     _pushShapeUndo();
+    final isSquareOrCircle = _activeShapeType == ShapeType.square || _activeShapeType == ShapeType.circle;
+    final effectiveW = _shapeWidth;
+    final effectiveH = isSquareOrCircle ? _shapeWidth : _shapeHeight;
     setState(() {
       _shapeItems.add({
         'id': 'shape_${DateTime.now().millisecondsSinceEpoch}',
         'type': _activeShapeType.name,
         'normX': 0.18 + (_shapeItems.length % 4) * 0.06,
         'normY': 0.18 + (_shapeItems.length % 4) * 0.06,
-        'width': _shapeWidth,
-        'height': _shapeHeight,
+        'width': effectiveW,
+        'height': effectiveH,
+        'normW': (effectiveW / _shapePageSize.width).clamp(0.05, 0.9),
+        'normH': (effectiveH / _shapePageSize.height).clamp(0.04, 0.9),
         'strokeColor': _shapeColorVal,
         'fillColor': _shapeFillColorVal,
         'fillMode': _shapeFillEnabled ? 'lightTint' : 'transparent',
@@ -7011,74 +7177,192 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         LayoutBuilder(
           builder: (context, constraints) {
             final boxW = constraints.maxWidth.clamp(180.0, 320.0);
-            final boxH = boxW * 1.25;
+            final aspect = (_shapePageSize.height / (_shapePageSize.width <= 0 ? 595.0 : _shapePageSize.width))
+                .clamp(0.5, 2.0);
+            final boxH = boxW * aspect;
             return Center(
-              child: Container(
-                width: boxW,
-                height: boxH,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AiAgentTheme.border(context)),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Stack(
-                    children: [
-                      if (_shapePreviewPng != null)
-                        Positioned.fill(
-                          child: Image.memory(_shapePreviewPng!, fit: BoxFit.contain),
-                        )
-                      else
-                        Center(
-                          child: Text(
-                            'Page $_shapePreviewPage Preview\n(Tap Place Shape, drag to move)',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+              child: GestureDetector(
+                onPanStart: _activeShapeType == ShapeType.freehand
+                    ? (d) {
+                        setState(() {
+                          _activeFreehandStroke = [d.localPosition];
+                        });
+                      }
+                    : null,
+                onPanUpdate: _activeShapeType == ShapeType.freehand
+                    ? (d) {
+                        setState(() {
+                          _activeFreehandStroke.add(Offset(
+                            d.localPosition.dx.clamp(0.0, boxW),
+                            d.localPosition.dy.clamp(0.0, boxH),
+                          ));
+                        });
+                      }
+                    : null,
+                onPanEnd: _activeShapeType == ShapeType.freehand
+                    ? (_) {
+                        if (_activeFreehandStroke.length >= 2) {
+                          double minX = boxW, minY = boxH, maxX = 0, maxY = 0;
+                          for (final p in _activeFreehandStroke) {
+                            if (p.dx < minX) minX = p.dx;
+                            if (p.dy < minY) minY = p.dy;
+                            if (p.dx > maxX) maxX = p.dx;
+                            if (p.dy > maxY) maxY = p.dy;
+                          }
+                          final wPx = (maxX - minX).clamp(16.0, boxW);
+                          final hPx = (maxY - minY).clamp(16.0, boxH);
+                          final normPts = _activeFreehandStroke
+                              .map((p) => {
+                                    'x': ((p.dx - minX) / wPx).clamp(0.0, 1.0),
+                                    'y': ((p.dy - minY) / hPx).clamp(0.0, 1.0),
+                                  })
+                              .toList();
+                          _pushShapeUndo();
+                          setState(() {
+                            _shapeItems.add({
+                              'id': 'shape_${DateTime.now().millisecondsSinceEpoch}',
+                              'type': ShapeType.freehand.name,
+                              'normX': (minX / boxW).clamp(0.0, 0.95),
+                              'normY': (minY / boxH).clamp(0.0, 0.95),
+                              'normW': (wPx / boxW).clamp(0.03, 1.0),
+                              'normH': (hPx / boxH).clamp(0.03, 1.0),
+                              'width': (wPx / boxW) * _shapePageSize.width,
+                              'height': (hPx / boxH) * _shapePageSize.height,
+                              'strokeColor': _shapeColorVal,
+                              'fillColor': _shapeFillColorVal,
+                              'fillMode': 'transparent',
+                              'strokeWidth': _shapeStrokeWidth,
+                              'opacity': _shapeOpacity,
+                              'rotation': 0.0,
+                              'pageNumber': _shapePreviewPage,
+                              'applyToAllPages': _shapePageMode == 'All Pages',
+                              'pageRange': _shapePageMode == 'Custom Range' ? _shapePageCtrl.text.trim() : null,
+                              'freehandPoints': normPts,
+                            });
+                            _selectedShapeIdx = _shapeItems.length - 1;
+                            _activeFreehandStroke = [];
+                          });
+                        } else {
+                          setState(() => _activeFreehandStroke = []);
+                        }
+                      }
+                    : null,
+                child: Container(
+                  width: boxW,
+                  height: boxH,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AiAgentTheme.border(context)),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Stack(
+                      children: [
+                        if (_shapePreviewPng != null)
+                          Positioned.fill(
+                            child: Image.memory(_shapePreviewPng!, fit: BoxFit.fill),
+                          )
+                        else
+                          Center(
+                            child: Text(
+                              'Page $_shapePreviewPage Preview\n(Tap Place Shape, drag to move)',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                            ),
                           ),
-                        ),
-                      for (int i = 0; i < _shapeItems.length; i++)
-                        Positioned(
-                          left: ((_shapeItems[i]['normX'] as double?) ?? 0.2) * boxW,
-                          top: ((_shapeItems[i]['normY'] as double?) ?? 0.2) * boxH,
-                          child: GestureDetector(
-                            onTap: () => setState(() => _selectedShapeIdx = i),
-                            onPanUpdate: (d) {
-                              setState(() {
-                                _selectedShapeIdx = i;
-                                final nx = (((_shapeItems[i]['normX'] as double?) ?? 0.2) +
-                                        d.delta.dx / boxW)
-                                    .clamp(0.0, 0.85);
-                                final ny = (((_shapeItems[i]['normY'] as double?) ?? 0.2) +
-                                        d.delta.dy / boxH)
-                                    .clamp(0.0, 0.85);
-                                _shapeItems[i]['normX'] = nx;
-                                _shapeItems[i]['normY'] = ny;
-                              });
-                            },
-                            child: Opacity(
-                              opacity: ((_shapeItems[i]['opacity'] as double?) ?? 1.0).clamp(0.1, 1.0),
-                              child: Transform.rotate(
-                                angle: (((_shapeItems[i]['rotation'] as double?) ?? 0.0) *
-                                    math.pi /
-                                    180.0),
-                                child: CustomPaint(
-                                  size: Size(
-                                    (((_shapeItems[i]['width'] as double?) ?? 120.0) / 595.0 * boxW)
-                                        .clamp(24.0, boxW * 0.75),
-                                    (((_shapeItems[i]['height'] as double?) ?? 80.0) / 842.0 * boxH)
-                                        .clamp(20.0, boxH * 0.75),
+                        for (int i = 0; i < _shapeItems.length; i++)
+                          if ((_shapeItems[i]['applyToAllPages'] == true) ||
+                              ((_shapeItems[i]['pageNumber'] as int?) ?? 1) == _shapePreviewPage)
+                            Builder(builder: (context) {
+                              final item = _shapeItems[i];
+                              final itemW = ((item['normW'] as double?) ??
+                                      (((item['width'] as double?) ?? 120.0) / _shapePageSize.width)) *
+                                  boxW;
+                              final itemH = ((item['normH'] as double?) ??
+                                      (((item['height'] as double?) ?? 80.0) / _shapePageSize.height)) *
+                                  boxH;
+                              final clampedW = itemW.clamp(20.0, boxW * 0.9);
+                              final clampedH = itemH.clamp(18.0, boxH * 0.9);
+                              return Positioned(
+                                left: ((item['normX'] as double?) ?? 0.2) * boxW,
+                                top: ((item['normY'] as double?) ?? 0.2) * boxH,
+                                child: GestureDetector(
+                                  onTap: () => setState(() => _selectedShapeIdx = i),
+                                  onPanUpdate: (d) {
+                                    setState(() {
+                                      _selectedShapeIdx = i;
+                                      final nx = (((item['normX'] as double?) ?? 0.2) +
+                                              d.delta.dx / boxW)
+                                          .clamp(0.0, (1.0 - clampedW / boxW).clamp(0.0, 0.95));
+                                      final ny = (((item['normY'] as double?) ?? 0.2) +
+                                              d.delta.dy / boxH)
+                                          .clamp(0.0, (1.0 - clampedH / boxH).clamp(0.0, 0.95));
+                                      item['normX'] = nx;
+                                      item['normY'] = ny;
+                                    });
+                                  },
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      Opacity(
+                                        opacity: ((item['opacity'] as double?) ?? 1.0).clamp(0.1, 1.0),
+                                        child: Transform.rotate(
+                                          angle: (((item['rotation'] as double?) ?? 0.0) *
+                                              math.pi /
+                                              180.0),
+                                          child: CustomPaint(
+                                            size: Size(clampedW, clampedH),
+                                            painter: _ShapePreviewPainter(
+                                              shape: item,
+                                              isSelected: i == _selectedShapeIdx,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      if (i == _selectedShapeIdx)
+                                        Positioned(
+                                          right: -8,
+                                          bottom: -8,
+                                          child: GestureDetector(
+                                            onPanUpdate: (d) {
+                                              setState(() {
+                                                final newW = (clampedW + d.delta.dx).clamp(24.0, boxW * 0.9);
+                                                final newH = (clampedH + d.delta.dy).clamp(20.0, boxH * 0.9);
+                                                item['normW'] = newW / boxW;
+                                                item['normH'] = newH / boxH;
+                                                item['width'] = (newW / boxW) * _shapePageSize.width;
+                                                item['height'] = (newH / boxH) * _shapePageSize.height;
+                                              });
+                                            },
+                                            child: Container(
+                                              width: 16,
+                                              height: 16,
+                                              decoration: BoxDecoration(
+                                                color: AiAgentTheme.primaryActionGreen(context),
+                                                shape: BoxShape.circle,
+                                                border: Border.all(color: Colors.white, width: 1.5),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
-                                  painter: _ShapePreviewPainter(
-                                    shape: _shapeItems[i],
-                                    isSelected: i == _selectedShapeIdx,
-                                  ),
+                                ),
+                              );
+                            }),
+                        if (_activeFreehandStroke.length >= 2)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                painter: _SignatureStrokePainter(
+                                  strokes: [_activeFreehandStroke],
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -7154,6 +7438,484 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       ],
     );
   }
+
+  Future<void> _submitDrawnSignature(Map<String, dynamic> params) async {
+    try {
+      // Compute tight bounding box across all strokes so drawn signatures are never clipped
+      double minX = double.infinity, minY = double.infinity;
+      double maxX = double.negativeInfinity, maxY = double.negativeInfinity;
+      for (final stroke in _signStrokes) {
+        for (final pt in stroke) {
+          if (pt.dx < minX) minX = pt.dx;
+          if (pt.dy < minY) minY = pt.dy;
+          if (pt.dx > maxX) maxX = pt.dx;
+          if (pt.dy > maxY) maxY = pt.dy;
+        }
+      }
+      final double pad = (_signPenStrokeWidth * 2).clamp(8.0, 20.0);
+      final double rawW = (minX.isFinite && maxX > minX) ? (maxX - minX + pad * 2) : 360.0;
+      final double rawH = (minY.isFinite && maxY > minY) ? (maxY - minY + pad * 2) : 140.0;
+      final double w = rawW.clamp(80.0, 720.0);
+      final double h = rawH.clamp(48.0, 400.0);
+      final double offsetX = minX.isFinite ? (pad - minX) : 0.0;
+      final double offsetY = minY.isFinite ? (pad - minY) : 0.0;
+
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, Rect.fromLTWH(0, 0, w, h));
+      final paint = Paint()
+        ..color = Color(_signPenColorVal)
+        ..strokeWidth = _signPenStrokeWidth
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+
+      for (final stroke in _signStrokes) {
+        if (stroke.length < 2) {
+          if (stroke.isNotEmpty) {
+            final p = stroke.first.translate(offsetX, offsetY);
+            canvas.drawCircle(p, _signPenStrokeWidth / 2, paint..style = PaintingStyle.fill);
+            paint.style = PaintingStyle.stroke;
+          }
+          continue;
+        }
+        final first = stroke.first.translate(offsetX, offsetY);
+        final path = Path()..moveTo(first.dx, first.dy);
+        for (int i = 1; i < stroke.length; i++) {
+          final p = stroke[i].translate(offsetX, offsetY);
+          path.lineTo(p.dx, p.dy);
+        }
+        canvas.drawPath(path, paint);
+      }
+
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(w.round(), h.round());
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      picture.dispose();
+
+      if (byteData != null) {
+        final tempFile = File(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}vertex_sig_${DateTime.now().millisecondsSinceEpoch}.png',
+        );
+        await tempFile.writeAsBytes(byteData.buffer.asUint8List(), flush: true);
+        _signImagePath = tempFile.path;
+        params['signatureImagePath'] = tempFile.path;
+      }
+    } catch (_) {}
+
+    params['confirmed'] = _signConfirmed;
+    final totalP = _pageCount > 0 ? _pageCount : 1;
+    if (_signPageScope == 'first') {
+      params['pageNumber'] = 1;
+      params['applyToAllPages'] = false;
+    } else if (_signPageScope == 'last') {
+      params['pageNumber'] = totalP;
+      params['applyToAllPages'] = false;
+    } else {
+      params['pageNumber'] = _signPageNumber;
+      params['applyToAllPages'] = _signPageScope == 'all';
+      if (_signPageScope == 'selected') {
+        params['pageRange'] = _signPagesRangeCtrl.text.trim();
+      }
+    }
+    params['x'] = _signX;
+    params['y'] = _signY;
+    params['width'] = _signWidth;
+    params['height'] = _signHeight;
+
+    final orderedPaths = widget.filePaths.isNotEmpty
+        ? List<String>.from(widget.filePaths)
+        : [widget.filePath];
+    widget.onConfirm(params, orderedPaths);
+  }
+
+  Widget _buildSignPdfEditor(bool isDark) {
+    final hasFile = widget.filePath.isNotEmpty && File(widget.filePath).existsSync();
+    final pageCount = _pageCount > 0 ? _pageCount : 1;
+
+    Widget sigOverlayChild() {
+      if (_signInputMode == 'draw') {
+        if (_signStrokes.isEmpty) {
+          return const Center(
+            child: Text('Draw Signature', style: TextStyle(fontSize: 10, color: Color(0xFF111827))),
+          );
+        }
+        return CustomPaint(
+          painter: _SignatureStrokePainter(
+            strokes: _signStrokes,
+            scaleToFit: true,
+            color: Color(_signPenColorVal),
+            strokeWidth: _signPenStrokeWidth,
+          ),
+        );
+      }
+      if (_signInputMode == 'upload' && _signImagePath != null && File(_signImagePath!).existsSync()) {
+        return Image.file(File(_signImagePath!), fit: BoxFit.contain);
+      }
+      final label = _signInitialsCtrl.text.trim().isEmpty
+          ? 'Your Signature'
+          : _signInitialsCtrl.text.trim();
+      return Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: _signTypedFontSize,
+              fontStyle: _signTypedFontStyle == 'modern' ? FontStyle.normal : FontStyle.italic,
+              fontFamily: _signTypedFontStyle == 'serif' ? 'serif' : null,
+              fontWeight: FontWeight.w600,
+              color: Color(_signPenColorVal),
+            ),
+          ),
+        ),
+      );
+    }
+
+    const signPalette = [0xFF111827, 0xFF0E8A44, 0xFF1D4ED8, 0xFF7C3AED, 0xFFB91C1C];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF111F17) : const Color(0xFFECFDF5),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.35)),
+          ),
+          child: const Text(
+            'Visual Electronic Signature — embeds a visible signature on the PDF (not a PKCS#12 cryptographic certificate).',
+            style: TextStyle(fontSize: 10.5, fontStyle: FontStyle.italic),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          children: [
+            ChoiceChip(
+              label: const Text('Draw', style: TextStyle(fontSize: 11.5)),
+              selected: _signInputMode == 'draw',
+              onSelected: (_) => setState(() => _signInputMode = 'draw'),
+            ),
+            ChoiceChip(
+              label: const Text('Type', style: TextStyle(fontSize: 11.5)),
+              selected: _signInputMode == 'type',
+              onSelected: (_) => setState(() => _signInputMode = 'type'),
+            ),
+            ChoiceChip(
+              label: const Text('Upload', style: TextStyle(fontSize: 11.5)),
+              selected: _signInputMode == 'upload',
+              onSelected: (_) => setState(() => _signInputMode = 'upload'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (_signInputMode == 'draw') ...[
+          Row(
+            children: [
+              const Text('Pen:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+              const SizedBox(width: 6),
+              for (final c in signPalette)
+                GestureDetector(
+                  onTap: () => setState(() => _signPenColorVal = c),
+                  child: Container(
+                    margin: const EdgeInsets.only(right: 6),
+                    width: 20,
+                    height: 20,
+                    decoration: BoxDecoration(
+                      color: Color(c),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: _signPenColorVal == c ? AiAgentTheme.primaryGreen : Colors.grey.shade400,
+                        width: _signPenColorVal == c ? 2.5 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: Slider(
+                  value: _signPenStrokeWidth,
+                  min: 1.5,
+                  max: 6.5,
+                  divisions: 5,
+                  label: '${_signPenStrokeWidth.toStringAsFixed(1)}px',
+                  activeColor: AiAgentTheme.primaryActionGreen(context),
+                  onChanged: (v) => setState(() => _signPenStrokeWidth = v),
+                ),
+              ),
+            ],
+          ),
+          Container(
+            height: 150,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFCBD5E1)),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: GestureDetector(
+                onPanStart: (d) => setState(() {
+                  _signRedoStrokes.clear();
+                  _signCurrentStroke = [d.localPosition];
+                  _signStrokes.add(_signCurrentStroke);
+                }),
+                onPanUpdate: (d) => setState(() {
+                  _signCurrentStroke.add(d.localPosition);
+                }),
+                onPanEnd: (_) => setState(() => _signCurrentStroke = []),
+                child: CustomPaint(
+                  painter: _SignatureStrokePainter(
+                    strokes: _signStrokes,
+                    color: Color(_signPenColorVal),
+                    strokeWidth: _signPenStrokeWidth,
+                  ),
+                  child: _signStrokes.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'Draw your signature here',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                          ),
+                        )
+                      : null,
+                ),
+              ),
+            ),
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              IconButton(
+                tooltip: 'Undo',
+                icon: const Icon(Icons.undo_rounded, size: 18),
+                onPressed: _signStrokes.isEmpty
+                    ? null
+                    : () => setState(() => _signRedoStrokes.add(_signStrokes.removeLast())),
+              ),
+              IconButton(
+                tooltip: 'Redo',
+                icon: const Icon(Icons.redo_rounded, size: 18),
+                onPressed: _signRedoStrokes.isEmpty
+                    ? null
+                    : () => setState(() => _signStrokes.add(_signRedoStrokes.removeLast())),
+              ),
+              TextButton.icon(
+                onPressed: () => setState(() {
+                  _signStrokes.clear();
+                  _signRedoStrokes.clear();
+                  _signImagePath = null;
+                }),
+                icon: const Icon(Icons.clear_rounded, size: 14),
+                label: const Text('Clear', style: TextStyle(fontSize: 11.5)),
+              ),
+            ],
+          ),
+        ] else if (_signInputMode == 'type') ...[
+          TextField(
+            controller: _signInitialsCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(
+              labelText: 'Typed Signature / Full Name',
+              isDense: true,
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            children: [
+              ChoiceChip(
+                label: const Text('Cursive', style: TextStyle(fontSize: 11)),
+                selected: _signTypedFontStyle == 'cursive',
+                onSelected: (_) => setState(() => _signTypedFontStyle = 'cursive'),
+              ),
+              ChoiceChip(
+                label: const Text('Serif', style: TextStyle(fontSize: 11)),
+                selected: _signTypedFontStyle == 'serif',
+                onSelected: (_) => setState(() => _signTypedFontStyle = 'serif'),
+              ),
+              ChoiceChip(
+                label: const Text('Modern', style: TextStyle(fontSize: 11)),
+                selected: _signTypedFontStyle == 'modern',
+                onSelected: (_) => setState(() => _signTypedFontStyle = 'modern'),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              const Text('Color:', style: TextStyle(fontSize: 11)),
+              const SizedBox(width: 6),
+              for (final c in signPalette)
+                GestureDetector(
+                  onTap: () => setState(() => _signPenColorVal = c),
+                  child: Container(
+                    margin: const EdgeInsets.only(right: 6),
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      color: Color(c),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: _signPenColorVal == c ? AiAgentTheme.primaryGreen : Colors.grey.shade400,
+                        width: _signPenColorVal == c ? 2.5 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: Slider(
+                  value: _signTypedFontSize,
+                  min: 14.0,
+                  max: 34.0,
+                  activeColor: AiAgentTheme.primaryActionGreen(context),
+                  onChanged: (v) => setState(() => _signTypedFontSize = v),
+                ),
+              ),
+            ],
+          ),
+          Container(
+            height: 64,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFCBD5E1)),
+            ),
+            child: sigOverlayChild(),
+          ),
+        ] else ...[
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+                  if (picked != null && mounted) {
+                    setState(() => _signImagePath = picked.path);
+                  }
+                },
+                icon: const Icon(Icons.photo_library_outlined, size: 16),
+                label: const Text('Gallery', style: TextStyle(fontSize: 11.5)),
+              ),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final res = await FilePicker.pickFiles(
+                    type: FileType.custom,
+                    allowedExtensions: ['png', 'jpg', 'jpeg'],
+                  );
+                  if (res.isNotEmpty && res.first.path != null && mounted) {
+                    setState(() => _signImagePath = res.first.path);
+                  }
+                },
+                icon: const Icon(Icons.folder_open_rounded, size: 16),
+                label: const Text('PNG / JPG File', style: TextStyle(fontSize: 11.5)),
+              ),
+            ],
+          ),
+          if (_signImagePath != null && File(_signImagePath!).existsSync()) ...[
+            const SizedBox(height: 6),
+            Container(
+              height: 76,
+              width: double.infinity,
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFCBD5E1)),
+              ),
+              child: Image.file(File(_signImagePath!), fit: BoxFit.contain),
+            ),
+          ],
+        ],
+        const SizedBox(height: 8),
+        if (hasFile)
+          InteractivePdfOverlayPreview(
+            pdfFile: File(widget.filePath),
+            currentPage: _signPageNumber.clamp(1, pageCount),
+            totalPages: pageCount,
+            elementX: _signX,
+            elementY: _signY,
+            elementWidth: _signWidth,
+            elementHeight: _signHeight,
+            overlayChild: sigOverlayChild(),
+            label: 'Signature Preview',
+            onPageChanged: (p) => setState(() => _signPageNumber = p),
+            onElementChanged: (rect) => setState(() {
+              _signX = rect.left;
+              _signY = rect.top;
+              _signWidth = rect.width;
+              _signHeight = rect.height;
+            }),
+          ),
+        const SizedBox(height: 8),
+        const Text('Apply to pages:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            ChoiceChip(
+              label: Text('Current Page ($_signPageNumber)', style: const TextStyle(fontSize: 11)),
+              selected: _signPageScope == 'current',
+              onSelected: (_) => setState(() => _signPageScope = 'current'),
+            ),
+            ChoiceChip(
+              label: const Text('First Page', style: const TextStyle(fontSize: 11)),
+              selected: _signPageScope == 'first',
+              onSelected: (_) => setState(() {
+                _signPageScope = 'first';
+                _signPageNumber = 1;
+              }),
+            ),
+            ChoiceChip(
+              label: Text('Last Page ($pageCount)', style: const TextStyle(fontSize: 11)),
+              selected: _signPageScope == 'last',
+              onSelected: (_) => setState(() {
+                _signPageScope = 'last';
+                _signPageNumber = pageCount;
+              }),
+            ),
+            ChoiceChip(
+              label: const Text('Selected Pages', style: TextStyle(fontSize: 11)),
+              selected: _signPageScope == 'selected',
+              onSelected: (_) => setState(() => _signPageScope = 'selected'),
+            ),
+            ChoiceChip(
+              label: Text('All Pages ($pageCount)', style: const TextStyle(fontSize: 11)),
+              selected: _signPageScope == 'all',
+              onSelected: (_) => setState(() => _signPageScope = 'all'),
+            ),
+          ],
+        ),
+        if (_signPageScope == 'selected') ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _signPagesRangeCtrl,
+            decoration: InputDecoration(
+              labelText: 'Pages (e.g. 1, 3-5 of $pageCount)',
+              isDense: true,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+        ],
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          value: _signConfirmed,
+          onChanged: (v) => setState(() => _signConfirmed = v == true),
+          title: Text(
+            _signPageScope == 'all'
+                ? 'I confirm applying my authorized electronic signature to ALL $pageCount pages.'
+                : 'I confirm placing this visual electronic signature on the PDF.',
+            style: const TextStyle(fontSize: 11.5),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _ShapePreviewPainter extends CustomPainter {
@@ -7165,18 +7927,49 @@ class _ShapePreviewPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final strokeColor = Color((shape['strokeColor'] as int?) ?? 0xFF0E8A44);
+    final fillColorVal = shape['fillColor'] as int?;
+    final fillColor = fillColorVal != null ? Color(fillColorVal) : strokeColor;
     final fillEnabled = shape['fillMode'] != 'transparent';
     final strokePaint = Paint()
       ..color = strokeColor
       ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
       ..strokeWidth = ((shape['strokeWidth'] as double?) ?? 2.0).clamp(1.0, 6.0);
     final fillPaint = Paint()
-      ..color = strokeColor.withValues(alpha: 0.25)
+      ..color = fillColor.withValues(alpha: 0.25)
       ..style = PaintingStyle.fill;
 
     final rect = Offset.zero & size;
     final type = shape['type']?.toString() ?? 'rectangle';
     switch (type) {
+      case 'square':
+        final side = math.min(size.width, size.height);
+        final sqRect = Rect.fromCenter(
+          center: Offset(size.width / 2, size.height / 2),
+          width: side,
+          height: side,
+        );
+        if (fillEnabled) canvas.drawRect(sqRect, fillPaint);
+        canvas.drawRect(sqRect, strokePaint);
+        break;
+      case 'freehand':
+        final pts = shape['freehandPoints'];
+        if (pts is List && pts.length >= 2) {
+          final fp = Path();
+          for (int k = 0; k < pts.length; k++) {
+            final m = pts[k] as Map;
+            final px = ((m['x'] as num?)?.toDouble() ?? 0.0) * size.width;
+            final py = ((m['y'] as num?)?.toDouble() ?? 0.0) * size.height;
+            if (k == 0) {
+              fp.moveTo(px, py);
+            } else {
+              fp.lineTo(px, py);
+            }
+          }
+          canvas.drawPath(fp, strokePaint);
+        }
+        break;
       case 'circle':
         final d = math.min(size.width, size.height);
         final cRect = Rect.fromCenter(
@@ -7249,4 +8042,71 @@ class _ShapePreviewPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ShapePreviewPainter oldDelegate) => true;
+}
+
+class _SignatureStrokePainter extends CustomPainter {
+  final List<List<Offset>> strokes;
+  final bool scaleToFit;
+  final Color color;
+  final double strokeWidth;
+
+  _SignatureStrokePainter({
+    required this.strokes,
+    this.scaleToFit = false,
+    this.color = const Color(0xFF111827),
+    this.strokeWidth = 3.0,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = scaleToFit ? (strokeWidth * 0.7).clamp(1.5, 4.0) : strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    if (scaleToFit && strokes.isNotEmpty) {
+      double minX = double.infinity, minY = double.infinity;
+      double maxX = double.negativeInfinity, maxY = double.negativeInfinity;
+      for (final stroke in strokes) {
+        for (final pt in stroke) {
+          if (pt.dx < minX) minX = pt.dx;
+          if (pt.dy < minY) minY = pt.dy;
+          if (pt.dx > maxX) maxX = pt.dx;
+          if (pt.dy > maxY) maxY = pt.dy;
+        }
+      }
+      final bw = (maxX - minX).clamp(24.0, 1000.0);
+      final bh = (maxY - minY).clamp(24.0, 1000.0);
+      final scale = math.min((size.width - 8) / bw, (size.height - 8) / bh);
+      canvas.save();
+      canvas.translate(
+        (size.width - bw * scale) / 2 - minX * scale,
+        (size.height - bh * scale) / 2 - minY * scale,
+      );
+      canvas.scale(scale, scale);
+    }
+
+    for (final stroke in strokes) {
+      if (stroke.isEmpty) continue;
+      if (stroke.length == 1) {
+        canvas.drawCircle(stroke.first, 1.5, paint..style = PaintingStyle.fill);
+        paint.style = PaintingStyle.stroke;
+        continue;
+      }
+      final path = Path()..moveTo(stroke.first.dx, stroke.first.dy);
+      for (int i = 1; i < stroke.length; i++) {
+        path.lineTo(stroke[i].dx, stroke[i].dy);
+      }
+      canvas.drawPath(path, paint);
+    }
+
+    if (scaleToFit && strokes.isNotEmpty) {
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SignatureStrokePainter oldDelegate) => true;
 }

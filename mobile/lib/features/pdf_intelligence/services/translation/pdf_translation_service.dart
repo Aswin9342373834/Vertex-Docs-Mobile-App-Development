@@ -4,6 +4,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import '../../../documents/models/document_model.dart';
 import '../../../pdf_tools/services/unicode_pdf_font_helper.dart';
 import '../../models/pdf_translation_model.dart';
+import '../local_pdf_intelligence_service.dart';
 import 'cloud_translation_provider.dart';
 import 'offline_translation_provider.dart';
 import 'pdf_text_extraction_service.dart';
@@ -91,6 +92,8 @@ class PdfTranslationService {
         effectiveMode = TranslationMode.selectedText;
         effectiveSelectedText = extractedText;
       }
+      // Deduplicate extracted text before language detection & chunking
+      extractedText = LocalPdfIntelligenceService.deduplicateExtractedText(extractedText);
     }
 
     // 3. Detecting language
@@ -420,7 +423,9 @@ class PdfTranslationService {
     }
 
     return firstResult!.copyWith(
-      translatedText: translatedParts.join('\n\n'),
+      translatedText: LocalPdfIntelligenceService.deduplicateExtractedText(
+        translatedParts.join('\n\n'),
+      ),
       pageReferences: pageReferences,
       mode: mode,
     );
