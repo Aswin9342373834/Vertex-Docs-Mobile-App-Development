@@ -1,16 +1,20 @@
 import { Router } from "express";
 import { AuthController } from "../controllers/auth.controller";
 import { validateBody } from "../middlewares/validate.middleware";
-import { authenticateToken } from "../middlewares/auth.middleware";
+import { authenticateToken, requireAal2 } from "../middlewares/auth.middleware";
 import {
   loginIpLimiter,
   loginAccountLimiter,
   registerLimiter,
+  registerOtpSendLimiter,
+  registerOtpVerifyLimiter,
   passwordResetRequestLimiter,
   passwordResetVerifyLimiter,
   passwordResetSubmitLimiter,
 } from "../middlewares/rate-limiter";
 import {
+  sendEmailOtpSchema,
+  verifyEmailOtpSchema,
   registerSchema,
   loginSchema,
   googleAuthSchema,
@@ -20,11 +24,28 @@ import {
   resetPasswordSchema,
   changePasswordSchema,
   updateCloudAiConsentSchema,
+  mfaEnrollSchema,
+  mfaVerifySchema,
+  mfaUnenrollSchema,
 } from "../schemas/auth.schema";
 
 export const authRouter = Router();
 
 // 1. Sensitive credential endpoints with targeted rate limiting
+authRouter.post(
+  "/email-otp/send",
+  registerOtpSendLimiter,
+  validateBody(sendEmailOtpSchema),
+  AuthController.sendRegistrationEmailOtp
+);
+
+authRouter.post(
+  "/email-otp/verify",
+  registerOtpVerifyLimiter,
+  validateBody(verifyEmailOtpSchema),
+  AuthController.verifyRegistrationEmailOtp
+);
+
 authRouter.post(
   "/register",
   registerLimiter,
@@ -75,10 +96,45 @@ authRouter.post(
   AuthController.resetPassword
 );
 
-// Phase 7: Account security and session management
+// Phase 7: Account security, MFA & session management
+authRouter.post(
+  "/recovery/request",
+  passwordResetRequestLimiter,
+  validateBody(forgotPasswordSchema),
+  AuthController.forgotPassword
+);
+authRouter.post(
+  "/recovery/verify",
+  passwordResetVerifyLimiter,
+  validateBody(verifyResetOtpSchema),
+  AuthController.verifyResetOtp
+);
+
+authRouter.get("/security/status", authenticateToken, AuthController.getSecurityStatus);
+authRouter.post(
+  "/mfa/enroll",
+  authenticateToken,
+  validateBody(mfaEnrollSchema),
+  AuthController.enrollMfa
+);
+authRouter.post(
+  "/mfa/verify",
+  registerOtpVerifyLimiter,
+  validateBody(mfaVerifySchema),
+  AuthController.verifyMfa
+);
+authRouter.post(
+  "/mfa/unenroll",
+  authenticateToken,
+  requireAal2,
+  validateBody(mfaUnenrollSchema),
+  AuthController.unenrollMfa
+);
+
 authRouter.post(
   "/change-password",
   authenticateToken,
+  requireAal2,
   validateBody(changePasswordSchema),
   AuthController.changePassword
 );

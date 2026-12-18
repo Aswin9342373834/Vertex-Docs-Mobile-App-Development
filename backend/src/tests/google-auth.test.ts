@@ -3,6 +3,7 @@ import { OAuth2Client } from "google-auth-library";
 import { app } from "../app";
 import { env } from "../config/environment";
 import { prisma } from "../lib/prisma";
+import { EmailService } from "../services/email.service";
 
 interface TestResult {
   name: string;
@@ -127,6 +128,24 @@ async function runGoogleAuthTests() {
 
     // 5. Existing password-account collision -> 409 Conflict
     try {
+      let otpCode = "";
+      EmailService.registrationOtpSendOverride = async ({ otp }) => {
+        otpCode = otp;
+        return { delivered: true, status: "ACCEPTED", messageId: "g-otp" };
+      };
+      await fetch(`${baseUrl}/email-otp/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: passwordEmail }),
+      });
+      const verRes = await fetch(`${baseUrl}/email-otp/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: passwordEmail, otp: otpCode }),
+      });
+      const verData = (await verRes.json()) as any;
+      EmailService.registrationOtpSendOverride = null;
+
       const regRes = await fetch(`${baseUrl}/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -134,6 +153,7 @@ async function runGoogleAuthTests() {
           email: passwordEmail,
           password: "StrongPassword123!",
           fullName: "Password Account User",
+          verificationTicket: verData.verificationTicket,
           termsAccepted: true,
           privacyNoticeAcknowledged: true,
         }),

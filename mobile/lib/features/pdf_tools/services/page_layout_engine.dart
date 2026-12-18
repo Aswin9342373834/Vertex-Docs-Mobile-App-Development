@@ -7,6 +7,7 @@ import 'package:image/image.dart' as img;
 import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import '../../../core/storage/local_storage_service.dart';
 import '../../documents/models/document_model.dart';
 import 'local_pdf_service.dart';
 
@@ -229,9 +230,11 @@ class NUpPdfEngine {
     doc.dispose();
 
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-    final baseName = outputTitle?.trim().isNotEmpty == true
-        ? outputTitle!.trim()
-        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_${pagesPerSheet}up';
+    final baseName = LocalStorageService.sanitizeTitle(
+      outputTitle,
+      fallback:
+          '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_${pagesPerSheet}up',
+    );
     final outFile = File('${vaultDir.path}/$baseName.pdf');
     await outFile.writeAsBytes(outBytes);
 
@@ -377,9 +380,11 @@ class BookletEngine {
     doc.dispose();
 
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-    final baseName = outputTitle?.trim().isNotEmpty == true
-        ? outputTitle!.trim()
-        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_booklet';
+    final baseName = LocalStorageService.sanitizeTitle(
+      outputTitle,
+      fallback:
+          '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_booklet',
+    );
     final outFile = File('${vaultDir.path}/$baseName.pdf');
     await outFile.writeAsBytes(outBytes);
 
@@ -635,9 +640,11 @@ class DeskewPdfEngine {
     doc.dispose();
 
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-    final baseName = outputTitle?.trim().isNotEmpty == true
-        ? outputTitle!.trim()
-        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_deskewed';
+    final baseName = LocalStorageService.sanitizeTitle(
+      outputTitle,
+      fallback:
+          '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_deskewed',
+    );
     final outFile = File('${vaultDir.path}/$baseName.pdf');
     await outFile.writeAsBytes(outBytes);
 
@@ -767,9 +774,11 @@ class ResizePdfEngine {
     doc.dispose();
 
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-    final baseName = outputTitle?.trim().isNotEmpty == true
-        ? outputTitle!.trim()
-        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_resized';
+    final baseName = LocalStorageService.sanitizeTitle(
+      outputTitle,
+      fallback:
+          '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_resized',
+    );
     final outFile = File('${vaultDir.path}/$baseName.pdf');
     await outFile.writeAsBytes(outBytes);
 
@@ -864,9 +873,11 @@ class ReversePageOrderEngine {
     doc.dispose();
 
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-    final baseName = outputTitle?.trim().isNotEmpty == true
-        ? outputTitle!.trim()
-        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_reversed';
+    final baseName = LocalStorageService.sanitizeTitle(
+      outputTitle,
+      fallback:
+          '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_reversed',
+    );
     final outFile = File('${vaultDir.path}/$baseName.pdf');
     await outFile.writeAsBytes(outBytes);
 
