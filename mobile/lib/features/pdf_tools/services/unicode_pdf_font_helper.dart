@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
@@ -24,8 +25,12 @@ class UnicodePdfFontHelper {
 
     _regularBytes = await _loadFontBytes('assets/fonts/NotoSans-Regular.ttf');
     _boldBytes = await _loadFontBytes('assets/fonts/NotoSans-Bold.ttf');
-    _tamilBytes = await _loadFontBytes('assets/fonts/NotoSansTamil-Regular.ttf');
-    _symbolBytes = await _loadFontBytes('assets/fonts/seguisym.ttf');
+    _tamilBytes = await _loadFontBytes(
+      'assets/fonts/NotoSansTamil-Regular.ttf',
+    );
+    _symbolBytes = await _loadFontBytes(
+      'assets/fonts/NotoSansSymbols2-Regular.ttf',
+    );
   }
 
   static Future<Uint8List?> _loadFontBytes(String assetPath) async {
@@ -127,10 +132,12 @@ class UnicodePdfFontHelper {
     sf.PdfFont fontForScript(String script) {
       switch (script) {
         case 'tamil':
-          if (_tamilBytes != null) return sf.PdfTrueTypeFont(_tamilBytes!, size);
+          if (_tamilBytes != null)
+            return sf.PdfTrueTypeFont(_tamilBytes!, size);
           break;
         case 'symbol':
-          if (_symbolBytes != null) return sf.PdfTrueTypeFont(_symbolBytes!, size);
+          if (_symbolBytes != null)
+            return sf.PdfTrueTypeFont(_symbolBytes!, size);
           break;
       }
       return bold ? boldFont(size) : regularFont(size);
@@ -143,7 +150,9 @@ class UnicodePdfFontHelper {
           ? currentScript
           : classifyRune(rune);
 
-      if (currentScript != null && script != currentScript && buffer.isNotEmpty) {
+      if (currentScript != null &&
+          script != currentScript &&
+          buffer.isNotEmpty) {
         runs.add((text: buffer.toString(), font: fontForScript(currentScript)));
         buffer.clear();
       }

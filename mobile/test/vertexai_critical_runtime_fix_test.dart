@@ -577,6 +577,23 @@ void main() {
         expect(res.extraData?['hasOutputIntent'], isTrue);
         expect(res.extraData?['hasXmpPart'], isTrue);
         expect(res.extraData?['isCompliant'], isTrue);
+
+        final outputFile = File(res.outputFilePath!);
+        final outputBytes = await outputFile.readAsBytes();
+        expect(String.fromCharCodes(outputBytes), contains('/FontFile2'));
+
+        final outputDoc = sf.PdfDocument(inputBytes: outputBytes);
+        expect(outputDoc.pages.count, 1);
+        expect(
+          sf.PdfTextExtractor(outputDoc).extractText(),
+          contains('Archival Record 2026'),
+        );
+        outputDoc.dispose();
+
+        final renderCheckPath = Platform.environment['PDF_A_TEST_OUTPUT_PATH'];
+        if (conf == 'PDF/A-1b' && renderCheckPath != null) {
+          await File(renderCheckPath).writeAsBytes(outputBytes, flush: true);
+        }
       }
     });
 
