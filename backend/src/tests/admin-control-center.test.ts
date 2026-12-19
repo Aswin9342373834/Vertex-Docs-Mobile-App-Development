@@ -31,6 +31,8 @@ async function runTests() {
     finance: `test-rbac-finance-${ts}@example.com`,
     ops: `test-rbac-ops-${ts}@example.com`,
     superAdmin: `test-rbac-super-${ts}@example.com`,
+    mainAdmin: `test-rbac-main-${ts}@example.com`,
+    teamAdmin: `test-rbac-team-${ts}@example.com`,
   };
 
   const createdIds: string[] = [];
@@ -67,6 +69,8 @@ async function runTests() {
     await createTestUser(emails.finance, "FINANCE_ADMIN", "Finance Admin");
     await createTestUser(emails.ops, "OPERATIONS_ADMIN", "Operations Admin");
     const superAdmin = await createTestUser(emails.superAdmin, "SUPER_ADMIN", "Super Admin");
+    await createTestUser(emails.mainAdmin, "MAIN_ADMIN", "Main Admin");
+    await createTestUser(emails.teamAdmin, "TEAM_ADMIN", "Team Admin");
 
     const loginAs = async (email: string, pw = password) => {
       const res = await fetch(`${apiBase}/auth/login`, {
@@ -196,6 +200,37 @@ async function runTests() {
         headers: { Authorization: `Bearer ${opsToken}` },
       });
       assert(denyPay.status === 403, `Expected 403 on /admin/payments, got ${denyPay.status}`);
+    });
+
+    await check("5b. MAIN_ADMIN and TEAM_ADMIN aliases enforce their server-side permission scopes", async () => {
+      const mainLogin = await loginAs(emails.mainAdmin);
+      const teamLogin = await loginAs(emails.teamAdmin);
+      assert(mainLogin.status === 200, `MAIN_ADMIN login expected 200, got ${mainLogin.status}`);
+      assert(teamLogin.status === 200, `TEAM_ADMIN login expected 200, got ${teamLogin.status}`);
+
+      const mainHeaders = { Authorization: `Bearer ${mainLogin.json.accessToken}` };
+      const teamHeaders = { Authorization: `Bearer ${teamLogin.json.accessToken}` };
+      const mainDashboard = await fetch(`${apiBase}/admin/dashboard`, { headers: mainHeaders });
+      const teamDashboard = await fetch(`${apiBase}/admin/dashboard`, { headers: teamHeaders });
+      const mainUsers = await fetch(`${apiBase}/admin/users`, { headers: mainHeaders });
+      const teamUsers = await fetch(`${apiBase}/admin/users`, { headers: teamHeaders });
+      const mainRoles = await fetch(`${apiBase}/admin/roles`, { headers: mainHeaders });
+      const teamRoles = await fetch(`${apiBase}/admin/roles`, { headers: teamHeaders });
+
+      assert(mainDashboard.status === 200, `MAIN_ADMIN dashboard expected 200, got ${mainDashboard.status}`);
+      assert(teamDashboard.status === 200, `TEAM_ADMIN dashboard expected 200, got ${teamDashboard.status}`);
+      assert(mainUsers.status === 200, `MAIN_ADMIN user management expected 200, got ${mainUsers.status}`);
+      assert(teamUsers.status === 200, `TEAM_ADMIN user management expected 200, got ${teamUsers.status}`);
+      assert(mainRoles.status === 200, `MAIN_ADMIN role management expected 200, got ${mainRoles.status}`);
+      assert(teamRoles.status === 403, `TEAM_ADMIN role management expected 403, got ${teamRoles.status}`);
+      assert(
+        mainLogin.json.user.adminPermissions.includes("ROLES_MANAGE"),
+        "MAIN_ADMIN login must include full role-management permission"
+      );
+      assert(
+        !teamLogin.json.user.adminPermissions.includes("ROLES_MANAGE"),
+        "TEAM_ADMIN login must not include role-management permission"
+      );
     });
 
     // 6. SUPER_ADMIN full access, real DB metrics, secret non-exposure & user suspension

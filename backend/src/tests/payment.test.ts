@@ -44,7 +44,13 @@ async function runPaymentTestSuite() {
     const u1Res = await fetch(`${baseUrl}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: user1Email, password, fullName: "User One" }),
+      body: JSON.stringify({
+        email: user1Email,
+        password,
+        fullName: "User One",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
+      }),
     });
     const u1Data = (await u1Res.json()) as any;
     token1 = u1Data.accessToken;
@@ -54,7 +60,13 @@ async function runPaymentTestSuite() {
     const u2Res = await fetch(`${baseUrl}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: user2Email, password, fullName: "User Two" }),
+      body: JSON.stringify({
+        email: user2Email,
+        password,
+        fullName: "User Two",
+        termsAccepted: true,
+        privacyNoticeAcknowledged: true,
+      }),
     });
     const u2Data = (await u2Res.json()) as any;
     token2 = u2Data.accessToken;
