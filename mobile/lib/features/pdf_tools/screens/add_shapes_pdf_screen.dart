@@ -751,6 +751,7 @@ class _AddShapesPdfScreenState extends State<AddShapesPdfScreen> {
 
           // Fill Mode Choices (Outline, 25% tint, Solid)
           if (shape.type == ShapeType.rectangle ||
+              shape.type == ShapeType.square ||
               shape.type == ShapeType.circle) ...[
             Text(
               'Fill Style',
@@ -851,6 +852,19 @@ class _VectorShapeThumbnailPainter extends CustomPainter {
         canvas.drawRect(rect, strokePaint);
         break;
 
+      case ShapeType.square:
+        final side = math.min(size.width, size.height);
+        final square = Rect.fromCenter(
+          center: rect.center,
+          width: side,
+          height: side,
+        );
+        if (shape.fillMode != ShapeFillMode.transparent) {
+          canvas.drawRect(square, fillPaint);
+        }
+        canvas.drawRect(square, strokePaint);
+        break;
+
       case ShapeType.circle:
       case ShapeType.oval:
         if (shape.fillMode != ShapeFillMode.transparent) {
@@ -917,6 +931,37 @@ class _VectorShapeThumbnailPainter extends CustomPainter {
             ..color = shape.strokeColor
             ..style = PaintingStyle.fill,
         );
+        break;
+
+      case ShapeType.freehand:
+        final points = shape.freehandPoints;
+        if (points != null && points.length >= 2) {
+          final path = Path();
+          for (var i = 0; i < points.length; i++) {
+            final point = Offset(
+              points[i].dx.clamp(0.0, 1.0) * size.width,
+              points[i].dy.clamp(0.0, 1.0) * size.height,
+            );
+            if (i == 0) {
+              path.moveTo(point.dx, point.dy);
+            } else {
+              path.lineTo(point.dx, point.dy);
+            }
+          }
+          canvas.drawPath(path, strokePaint);
+        } else {
+          final path = Path()
+            ..moveTo(0, size.height * 0.7)
+            ..cubicTo(
+              size.width * 0.35,
+              0,
+              size.width * 0.65,
+              size.height,
+              size.width,
+              size.height * 0.3,
+            );
+          canvas.drawPath(path, strokePaint);
+        }
         break;
     }
   }
