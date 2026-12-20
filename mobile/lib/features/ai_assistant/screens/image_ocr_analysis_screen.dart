@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -43,29 +44,43 @@ class _ImageOcrAnalysisScreenState extends State<ImageOcrAnalysisScreen> {
     setState(() {
       _isExtracting = true;
       _error = null;
+      _extractedText = '';
     });
     try {
       final file = File(widget.imagePath);
-      if (!file.existsSync()) {
-        throw Exception('Image file not found on device.');
-      }
       final text = await OcrService.extractTextFromImage(file);
       final cleaned = text.trim();
-      await _historyService.addItem(
-        title: file.uri.pathSegments.last,
-        filePath: widget.imagePath,
-        category: 'analyzed',
-        extractedText: cleaned,
-      );
       if (!mounted) return;
       setState(() {
         _extractedText = cleaned;
         _isExtracting = false;
       });
+
+      try {
+        await _historyService.addItem(
+          title: file.uri.pathSegments.last,
+          filePath: widget.imagePath,
+          category: 'analyzed',
+          extractedText: cleaned,
+        );
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[ImageOcrAnalysisScreen] Could not save OCR history: $e');
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'OCR finished, but image history could not be saved.',
+              ),
+            ),
+          );
+        }
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = 'OCR extraction could not read text: $e';
+        _error = e is ImageOcrException ? e.message : 'On-device OCR could not read this image. Choose a valid image and retry.';
         _isExtracting = false;
       });
     }
@@ -119,20 +134,17 @@ class _ImageOcrAnalysisScreenState extends State<ImageOcrAnalysisScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('PDF export failed: $e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('PDF export failed: $e')));
     }
   }
 
   void _summarizeInChat() {
-    final prompt = _extractedText.isNotEmpty
-        ? 'Summarize and organize the following OCR extracted text:\n\n$_extractedText'
-        : 'Analyze this image and summarize what it contains.';
+    if (_extractedText.isEmpty) return;
+    final prompt =
+        'Summarize and organize the following OCR extracted text:\n\n$_extractedText';
     Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => AiChatScreen(initialPrompt: prompt),
-      ),
+      MaterialPageRoute(builder: (_) => AiChatScreen(initialPrompt: prompt)),
     );
   }
 
@@ -158,23 +170,9 @@ class _ImageOcrAnalysisScreenState extends State<ImageOcrAnalysisScreen> {
             color: Colors.white,
           ),
         ),
-        subtitle: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: const BoxDecoration(
-                color: Color(0xFF4ADE80),
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 5),
-            const Text(
-              'Online',
-              style: TextStyle(fontSize: 11, color: Colors.white70),
-            ),
-          ],
+        subtitle: const Text(
+          'On-device OCR',
+          style: TextStyle(fontSize: 11, color: Colors.white70),
         ),
         actions: [
           IconButton(
@@ -183,7 +181,8 @@ class _ImageOcrAnalysisScreenState extends State<ImageOcrAnalysisScreen> {
             onPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (_) => ImageEditorScreen(imagePath: widget.imagePath),
+                  builder: (_) =>
+                      ImageEditorScreen(imagePath: widget.imagePath),
                 ),
               );
             },
@@ -217,15 +216,25 @@ class _ImageOcrAnalysisScreenState extends State<ImageOcrAnalysisScreen> {
                     onTap: () {
                       Navigator.of(context).push(
                         MaterialPageRoute(
-                          builder: (_) =>
-                              ImagePreviewScreen(imagePaths: [widget.imagePath]),
+                          builder: (_) => ImagePreviewScreen(
+                            imagePaths: [widget.imagePath],
+                          ),
                         ),
                       );
                     },
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(10),
                       child: file.existsSync()
-                          ? Image.file(file, height: 150, fit: BoxFit.cover)
+                          ? Image.file(
+                              file,
+                              height: 150,
+                              fit: BoxFit.cover,
+                              errorBuilder: (context, error, stackTrace) =>
+                                  const Icon(
+                                    Icons.broken_image_outlined,
+                                    size: 64,
+                                  ),
+                            )
                           : const Icon(Icons.broken_image_outlined, size: 64),
                     ),
                   ),
@@ -317,7 +326,8 @@ class _ImageOcrAnalysisScreenState extends State<ImageOcrAnalysisScreen> {
                         tooltip: 'Copy',
                         onPressed: () {
                           Clipboard.setData(
-                              ClipboardData(text: _extractedText));
+                            ClipboardData(text: _extractedText),
+                          );
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               content: Text('Extracted text copied'),
@@ -335,25 +345,50 @@ class _ImageOcrAnalysisScreenState extends State<ImageOcrAnalysisScreen> {
                   ],
                 ),
                 const SizedBox(height: 12),
+                Text(
+                  'OCR runs on this device; the image is not sent to cloud AI. '
+                  'English/Latin and selected ML Kit scripts are supported. '
+                  'Tamil image OCR is not available in this on-device model.',
+                  style: AiAgentTheme.cleanText(
+                    context,
+                    fontSize: 11.5,
+                    color: AiAgentTheme.secondaryText(context),
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 12),
                 if (_isExtracting)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 20),
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else if (_error != null)
-                  Text(
-                    _error!,
-                    style: AiAgentTheme.cleanText(
-                      context,
-                      fontSize: 13,
-                      color: Colors.red.shade600,
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _error!,
+                        style: AiAgentTheme.cleanText(
+                          context,
+                          fontSize: 13,
+                          color: Colors.red.shade600,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: _runOcr,
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Retry OCR'),
+                      ),
+                    ],
                   )
                 else
                   SelectableText(
                     _extractedText.isNotEmpty
                         ? _extractedText
-                        : 'No readable text was detected in this image.',
+                        : 'No readable text was detected. Try a sharper, well-lit '
+                              'image containing English/Latin text. Tamil image OCR '
+                              'is not available in this on-device model.',
                     style: AiAgentTheme.cleanText(
                       context,
                       fontSize: 13.5,
@@ -371,7 +406,9 @@ class _ImageOcrAnalysisScreenState extends State<ImageOcrAnalysisScreen> {
             runSpacing: 8,
             children: [
               OutlinedButton.icon(
-                onPressed: _isExtracting ? null : _summarizeInChat,
+                onPressed: _isExtracting || _extractedText.isEmpty
+                    ? null
+                    : _summarizeInChat,
                 style: OutlinedButton.styleFrom(
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(20),

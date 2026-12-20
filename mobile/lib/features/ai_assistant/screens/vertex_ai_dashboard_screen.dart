@@ -116,9 +116,7 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
 
   Future<void> _pickFromDevice() async {
     try {
-      final pickedFiles = await FilePicker.pickFiles(
-        type: FileType.any,
-      );
+      final pickedFiles = await FilePicker.pickFiles(type: FileType.any);
       if (pickedFiles.isNotEmpty) {
         final platformFile = pickedFiles.first;
         final path = platformFile.path;
@@ -129,7 +127,9 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
         final size = await file.length();
         final ext = (platformFile.extension?.trim().isNotEmpty == true)
             ? platformFile.extension!.trim().toLowerCase()
-            : FileTypeRegistry.extractExtension(name.contains('.') ? name : path);
+            : FileTypeRegistry.extractExtension(
+                name.contains('.') ? name : path,
+              );
         final effectiveName = name.contains('.') ? name : '$name.$ext';
 
         final doc = DocumentModel(
@@ -469,8 +469,6 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
     }
   }
 
-
-
   void _navigateToConvertPdf() {
     if (_selectedDocument != null) {
       _navigateToChat('Convert this PDF into Word.');
@@ -513,7 +511,9 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
     } else {
       _showDocumentSourceSheet(
         onDocSelected: (_) {
-          _navigateToChat('Extract text and data from this scanned PDF using OCR.');
+          _navigateToChat(
+            'Extract text and data from this scanned PDF using OCR.',
+          );
         },
       );
     }
@@ -544,8 +544,6 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
       ),
     );
   }
-
-
 
   void _handleChatSubmit(String prompt) {
     final cleanPrompt = prompt.trim();
@@ -578,7 +576,6 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
   Widget build(BuildContext context) {
     final aiProvider = context.watch<AiAssistantProvider>();
     final recentChats = aiProvider.conversations.take(2).toList();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final screenWidth = MediaQuery.of(context).size.width;
     final isNarrow = screenWidth < 350;
 
@@ -586,7 +583,8 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
       backgroundColor: AiAgentTheme.background(context),
       appBar: VertexChatbotAppBar(
         title: 'VertexAI',
-        showBackButton: widget.onBackToHome != null || Navigator.of(context).canPop(),
+        showBackButton:
+            widget.onBackToHome != null || Navigator.of(context).canPop(),
         onBack: widget.onBackToHome ?? () => Navigator.of(context).maybePop(),
         leadingIcon: isNarrow
             ? null
@@ -674,29 +672,41 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
           ),
           PopupMenuButton<String>(
             tooltip: 'Menu',
-            icon: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 19),
+            icon: const Icon(
+              Icons.more_vert_rounded,
+              color: Colors.white,
+              size: 19,
+            ),
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 24, minHeight: 28),
             onSelected: (value) {
               switch (value) {
                 case 'history':
                   Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ChatHistoryScreen()),
+                    MaterialPageRoute(
+                      builder: (_) => const ChatHistoryScreen(),
+                    ),
                   );
                   break;
                 case 'prompts':
                   Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SavedPromptsScreen()),
+                    MaterialPageRoute(
+                      builder: (_) => const SavedPromptsScreen(),
+                    ),
                   );
                   break;
                 case 'images':
                   Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ImageHistoryScreen()),
+                    MaterialPageRoute(
+                      builder: (_) => const ImageHistoryScreen(),
+                    ),
                   );
                   break;
                 case 'settings':
                   Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ChatbotSettingsScreen()),
+                    MaterialPageRoute(
+                      builder: (_) => const ChatbotSettingsScreen(),
+                    ),
                   );
                   break;
                 case 'about':
@@ -726,7 +736,9 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
               },
               onSettings: () {
                 Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const ChatbotSettingsScreen()),
+                  MaterialPageRoute(
+                    builder: (_) => const ChatbotSettingsScreen(),
+                  ),
                 );
               },
             )
@@ -734,10 +746,7 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
       body: SafeArea(
         child: SingleChildScrollView(
           physics: const BouncingScrollPhysics(),
-          padding: const EdgeInsets.symmetric(
-            horizontal: 16.0,
-            vertical: 10.0,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 10.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -753,381 +762,369 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
                 mainAxisSpacing: 10,
                 crossAxisSpacing: 10,
                 childAspectRatio: isNarrow ? 1.22 : 1.38,
-                      children: [
-                        _DashboardFeatureCard(
-                          icon: Icons.chat_bubble_outline_rounded,
-                          title: 'Ask Anything',
-                          subtitle: 'Get answers, explanations and ideas',
-                          onTap: () => _navigateToChat(),
-                        ),
-                        _DashboardFeatureCard(
-                          icon: Icons.description_outlined,
-                          title: 'Analyze Documents',
-                          subtitle: 'Summarize, extract and understand files',
-                          onTap: () => _showDocumentSourceSheet(
-                            onDocSelected: (_) => _navigateToChat(
-                              'Analyze this document and give a short summary.',
-                            ),
-                          ),
-                        ),
-                        _DashboardFeatureCard(
-                          icon: Icons.image_outlined,
-                          title: 'Work with Images',
-                          subtitle: 'Describe, read text (OCR) and get insights',
-                          onTap: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const ImageUploadChooserScreen(),
-                              ),
-                            );
-                          },
-                        ),
-                        _DashboardFeatureCard(
-                          icon: Icons.auto_awesome_outlined,
-                          title: 'Generate Content',
-                          subtitle: 'Write, rewrite and create with AI',
-                          onTap: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const SavedPromptsScreen(),
-                              ),
-                            );
-                          },
-                        ),
-                      ],
+                children: [
+                  _DashboardFeatureCard(
+                    icon: Icons.chat_bubble_outline_rounded,
+                    title: 'Ask Anything',
+                    subtitle: 'Get answers, explanations and ideas',
+                    onTap: () => _navigateToChat(),
+                  ),
+                  _DashboardFeatureCard(
+                    icon: Icons.description_outlined,
+                    title: 'Analyze Documents',
+                    subtitle: 'Summarize, extract and understand files',
+                    onTap: () => _showDocumentSourceSheet(
+                      onDocSelected: (_) => _navigateToChat(
+                        'Analyze this document and give a short summary.',
+                      ),
                     ),
-                    const SizedBox(height: 12),
+                  ),
+                  _DashboardFeatureCard(
+                    icon: Icons.image_outlined,
+                    title: 'Work with Images',
+                    subtitle: 'Describe, read text (OCR) and get insights',
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const ImageUploadChooserScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                  _DashboardFeatureCard(
+                    icon: Icons.auto_awesome_outlined,
+                    title: 'Generate Content',
+                    subtitle: 'Write, rewrite and create with AI',
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const SavedPromptsScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
 
-                    // AI Chat Input Card
-                    AiChatInputCard(
-                      controller: _chatInputController,
-                      attachedDocument: _selectedDocument,
-                      attachedFileName: _pickedFileName,
-                      attachedFileSize: _pickedFileSize,
-                      isSending: _isProcessingChat,
-                      onAttachTap: _showDocumentSourceSheet,
-                      onDetachTap: _detachDocument,
-                      onMicTap: () => _navigateToChat(),
-                      onSend: _handleChatSubmit,
+              // AI Chat Input Card
+              AiChatInputCard(
+                controller: _chatInputController,
+                attachedDocument: _selectedDocument,
+                attachedFileName: _pickedFileName,
+                attachedFileSize: _pickedFileSize,
+                isSending: _isProcessingChat,
+                onAttachTap: _showDocumentSourceSheet,
+                onDetachTap: _detachDocument,
+                onMicTap: () => _navigateToChat(),
+                onSend: _handleChatSubmit,
+              ),
+              const SizedBox(height: 12),
+
+              // Recent Chats Section (Screen 1)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Recent Chats',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AiAgentTheme.cleanText(
+                        context,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                    const SizedBox(height: 12),
-
-                    // Recent Chats Section (Screen 1)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Recent Chats',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                  ),
+                  InkWell(
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const ChatHistoryScreen(),
+                        ),
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'View All',
                             style: AiAgentTheme.cleanText(
                               context,
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        InkWell(
-                          onTap: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const ChatHistoryScreen(),
-                              ),
-                            );
-                          },
-                          borderRadius: BorderRadius.circular(8),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  'View All',
-                                  style: AiAgentTheme.cleanText(
-                                    context,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AiAgentTheme.primaryActionGreen(
-                                        context),
-                                  ),
-                                ),
-                                Icon(
-                                  Icons.chevron_right_rounded,
-                                  size: 16,
-                                  color:
-                                      AiAgentTheme.primaryActionGreen(context),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-
-                    if (recentChats.isEmpty)
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: AiAgentTheme.cardSurface(context),
-                          borderRadius: BorderRadius.circular(14),
-                          border:
-                              Border.all(color: AiAgentTheme.border(context)),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.forum_outlined,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
                               color: AiAgentTheme.primaryActionGreen(context),
                             ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                'No recent chats yet. Tap Start New Chat to begin.',
-                                style: AiAgentTheme.cleanText(
-                                  context,
-                                  fontSize: 12.5,
-                                  color: AiAgentTheme.secondaryText(context),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else
-                      ...recentChats.map(
-                        (conv) => Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          decoration: BoxDecoration(
-                            color: AiAgentTheme.cardSurface(context),
-                            borderRadius: BorderRadius.circular(14),
-                            border:
-                                Border.all(color: AiAgentTheme.border(context)),
-                            boxShadow: AiAgentTheme.softShadow(context),
                           ),
-                          child: Material(
-                            type: MaterialType.transparency,
-                            child: ListTile(
-                            onTap: () async {
-                              await aiProvider.selectConversation(conv.id);
-                              if (!context.mounted) return;
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => const AiChatScreen(),
-                                ),
-                              );
-                            },
-                            leading: Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).brightness ==
-                                        Brightness.dark
-                                    ? AiAgentTheme.chipBgDark
-                                    : AiAgentTheme.chipBgLight,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(
-                                Icons.chat_bubble_outline_rounded,
-                                size: 18,
-                                color: AiAgentTheme.primaryActionGreen(context),
-                              ),
-                            ),
-                            title: Text(
-                              conv.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AiAgentTheme.cleanText(
-                                context,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            subtitle: Text(
-                              DateFormatter.getRelativeTime(conv.updatedAt),
-                              style: AiAgentTheme.cleanText(
-                                context,
-                                fontSize: 11.5,
-                                color: AiAgentTheme.secondaryText(context),
-                              ),
-                            ),
-                            trailing: const Icon(
-                              Icons.more_vert_rounded,
-                              size: 18,
-                            ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 16,
+                            color: AiAgentTheme.primaryActionGreen(context),
                           ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              if (recentChats.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AiAgentTheme.cardSurface(context),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AiAgentTheme.border(context)),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.forum_outlined,
+                        color: AiAgentTheme.primaryActionGreen(context),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'No recent chats yet. Tap Start New Chat to begin.',
+                          style: AiAgentTheme.cleanText(
+                            context,
+                            fontSize: 12.5,
+                            color: AiAgentTheme.secondaryText(context),
                           ),
                         ),
                       ),
-
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: () {
-                              aiProvider.startNewConversation();
-                              _navigateToChat();
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor:
-                                  AiAgentTheme.primaryActionGreen(context),
-                              foregroundColor: Colors.white,
-                              minimumSize: Size.zero,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                            ),
-                            icon: const Icon(Icons.add_comment_outlined,
-                                size: 18),
-                            label: const Text(
-                              'Start New Chat',
-                              style: TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const AiImageGenerationScreen(),
-                              ),
-                            );
-                          },
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: Size.zero,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          icon: const Icon(Icons.image_outlined, size: 18),
-                          label: const Text('Generate'),
-                        ),
-                      ],
+                    ],
+                  ),
+                )
+              else
+                ...recentChats.map(
+                  (conv) => Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    decoration: BoxDecoration(
+                      color: AiAgentTheme.cardSurface(context),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AiAgentTheme.border(context)),
+                      boxShadow: AiAgentTheme.softShadow(context),
                     ),
-                    const SizedBox(height: 12),
-
-                    // Quick Prompt Suggestions
-                    AiQuickSuggestions(
-                      onSummarize: _navigateToSummarize,
-                      onTranslateTamil: _navigateToTranslate,
-                      onExplainTopic: () => _navigateToChat(
-                        'Please explain the core concepts of this document clearly.',
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: ListTile(
+                        onTap: () async {
+                          await aiProvider.selectConversation(conv.id);
+                          if (!context.mounted) return;
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const AiChatScreen(),
+                            ),
+                          );
+                        },
+                        leading: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                ? AiAgentTheme.chipBgDark
+                                : AiAgentTheme.chipBgLight,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 18,
+                            color: AiAgentTheme.primaryActionGreen(context),
+                          ),
+                        ),
+                        title: Text(
+                          conv.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AiAgentTheme.cleanText(
+                            context,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        subtitle: Text(
+                          DateFormatter.getRelativeTime(conv.updatedAt),
+                          style: AiAgentTheme.cleanText(
+                            context,
+                            fontSize: 11.5,
+                            color: AiAgentTheme.secondaryText(context),
+                          ),
+                        ),
+                        trailing: const Icon(Icons.more_vert_rounded, size: 18),
                       ),
                     ),
-                    const SizedBox(height: 14),
+                  ),
+                ),
 
-                    // Section Title: Quick-access Tools
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Quick-Access Tools',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: AiAgentTheme.primaryText(context),
-                              letterSpacing: -0.3,
-                            ),
-                          ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        aiProvider.startNewConversation();
+                        _navigateToChat();
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AiAgentTheme.primaryActionGreen(
+                          context,
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AiAgentTheme.lightGreen,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Text(
-                            '6 TOOLS',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                              color: AiAgentTheme.primaryGreen,
-                            ),
-                          ),
+                        foregroundColor: Colors.white,
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                      ],
+                      ),
+                      icon: const Icon(Icons.add_comment_outlined, size: 18),
+                      label: const Text(
+                        'Start New Chat',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
                     ),
-                    const SizedBox(height: 8),
-
-                    // 3-Column Tool Grid
-                    GridView.count(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      crossAxisCount: 3,
-                      mainAxisSpacing: 8,
-                      crossAxisSpacing: 8,
-                      childAspectRatio: 0.94,
-                      children: [
-                        AiToolGridCard(
-                          title: 'Convert PDF',
-                          icon: Icons.transform_rounded,
-                          accentColor: AiAgentTheme.primaryGreenColor(context),
-                          onTap: _navigateToConvertPdf,
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const AiImageGenerationScreen(),
                         ),
-                        AiToolGridCard(
-                          title: 'Merge PDFs',
-                          icon: Icons.call_merge_rounded,
-                          accentColor: AiAgentTheme.primaryGreenColor(context),
-                          onTap: _navigateToMergePdfs,
-                        ),
-                        AiToolGridCard(
-                          title: 'Compress PDF',
-                          icon: Icons.compress_rounded,
-                          accentColor: AiAgentTheme.primaryGreenColor(context),
-                          onTap: _navigateToCompressPdf,
-                        ),
-                        AiToolGridCard(
-                          title: 'OCR & Extract',
-                          icon: Icons.document_scanner_rounded,
-                          accentColor: AiAgentTheme.primaryGreenColor(context),
-                          onTap: _navigateToOcrExtract,
-                        ),
-                        AiToolGridCard(
-                          title: 'Translate',
-                          icon: Icons.translate_rounded,
-                          accentColor: AiAgentTheme.primaryGreenColor(context),
-                          onTap: _navigateToTranslate,
-                        ),
-                        AiToolGridCard(
-                          title: 'PDF Security',
-                          icon: Icons.security_rounded,
-                          accentColor: AiAgentTheme.primaryGreenColor(context),
-                          onTap: _navigateToPdfSecurity,
-                        ),
-                      ],
+                      );
+                    },
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: Size.zero,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
+                    icon: const Icon(Icons.image_outlined, size: 18),
+                    label: const Text('Generate'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
 
-                    const SizedBox(height: 12),
-
-                    // All 74 Tools Integration Banner Shortcut
-                    AllToolsBannerCard(
-                      toolCount: 74,
-                      onTap: _navigateToAllTools,
-                    ),
-
-                    const SizedBox(height: 16),
-                  ],
+              // Quick Prompt Suggestions
+              AiQuickSuggestions(
+                onSummarize: _navigateToSummarize,
+                onTranslateTamil: _navigateToTranslate,
+                onExplainTopic: () => _navigateToChat(
+                  'Please explain the core concepts of this document clearly.',
                 ),
               ),
-            ),
+              const SizedBox(height: 14),
+
+              // Section Title: Quick-access Tools
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Quick-Access Tools',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: AiAgentTheme.primaryText(context),
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AiAgentTheme.lightGreen,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Text(
+                      '6 TOOLS',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: AiAgentTheme.primaryGreen,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              // 3-Column Tool Grid
+              GridView.count(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisCount: 3,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 0.94,
+                children: [
+                  AiToolGridCard(
+                    title: 'Convert PDF',
+                    icon: Icons.transform_rounded,
+                    accentColor: AiAgentTheme.primaryGreenColor(context),
+                    onTap: _navigateToConvertPdf,
+                  ),
+                  AiToolGridCard(
+                    title: 'Merge PDFs',
+                    icon: Icons.call_merge_rounded,
+                    accentColor: AiAgentTheme.primaryGreenColor(context),
+                    onTap: _navigateToMergePdfs,
+                  ),
+                  AiToolGridCard(
+                    title: 'Compress PDF',
+                    icon: Icons.compress_rounded,
+                    accentColor: AiAgentTheme.primaryGreenColor(context),
+                    onTap: _navigateToCompressPdf,
+                  ),
+                  AiToolGridCard(
+                    title: 'OCR & Extract',
+                    icon: Icons.document_scanner_rounded,
+                    accentColor: AiAgentTheme.primaryGreenColor(context),
+                    onTap: _navigateToOcrExtract,
+                  ),
+                  AiToolGridCard(
+                    title: 'Translate',
+                    icon: Icons.translate_rounded,
+                    accentColor: AiAgentTheme.primaryGreenColor(context),
+                    onTap: _navigateToTranslate,
+                  ),
+                  AiToolGridCard(
+                    title: 'PDF Security',
+                    icon: Icons.security_rounded,
+                    accentColor: AiAgentTheme.primaryGreenColor(context),
+                    onTap: _navigateToPdfSecurity,
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 12),
+
+              // All 74 Tools Integration Banner Shortcut
+              AllToolsBannerCard(toolCount: 74, onTap: _navigateToAllTools),
+
+              const SizedBox(height: 16),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1168,7 +1165,9 @@ class _DashboardFeatureCard extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(6),
                   decoration: BoxDecoration(
-                    color: isDark ? AiAgentTheme.chipBgDark : AiAgentTheme.chipBgLight,
+                    color: isDark
+                        ? AiAgentTheme.chipBgDark
+                        : AiAgentTheme.chipBgLight,
                     borderRadius: BorderRadius.circular(9),
                   ),
                   child: Icon(
@@ -1233,9 +1232,7 @@ class _DashboardBottomNav extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: isDark ? AiAgentTheme.cardSurfaceDark : Colors.white,
-        border: Border(
-          top: BorderSide(color: AiAgentTheme.border(context)),
-        ),
+        border: Border(top: BorderSide(color: AiAgentTheme.border(context))),
       ),
       child: SafeArea(
         top: false,

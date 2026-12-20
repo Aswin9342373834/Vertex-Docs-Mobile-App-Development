@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:ui';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
@@ -64,34 +65,59 @@ void main() {
     test('General and explanation questions return null (routed to Qwen3)', () {
       expect(AiToolOrchestrator.detectIntent('Hello.'), isNull);
       expect(AiToolOrchestrator.detectIntent('How can you help me?'), isNull);
-      expect(AiToolOrchestrator.detectIntent('Explain the PDF compression feature.'), isNull);
-      expect(AiToolOrchestrator.detectIntent('What is artificial intelligence?'), isNull);
-      expect(AiToolOrchestrator.detectIntent('How do I convert PDF into Word?'), isNull);
-      expect(AiToolOrchestrator.detectIntent('What are the benefits of OCR?'), isNull);
-      expect(AiToolOrchestrator.detectIntent('Can you explain how merging works?'), isNull);
+      expect(
+        AiToolOrchestrator.detectIntent('Explain the PDF compression feature.'),
+        isNull,
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('What is artificial intelligence?'),
+        isNull,
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('How do I convert PDF into Word?'),
+        isNull,
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('What are the benefits of OCR?'),
+        isNull,
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('Can you explain how merging works?'),
+        isNull,
+      );
     });
 
     test('Tool execution commands are correctly detected and mapped', () {
-      final wordIntent = AiToolOrchestrator.detectIntent('Convert this PDF to Word');
+      final wordIntent = AiToolOrchestrator.detectIntent(
+        'Convert this PDF to Word',
+      );
       expect(wordIntent, isNotNull);
       expect(wordIntent!.toolId, 'pdf_to_word');
       expect(wordIntent.targetFormat, 'docx');
 
-      final compressIntent = AiToolOrchestrator.detectIntent('Compress this document please');
+      final compressIntent = AiToolOrchestrator.detectIntent(
+        'Compress this document please',
+      );
       expect(compressIntent, isNotNull);
       expect(compressIntent!.toolId, 'pdf_compress');
 
-      final protectIntent = AiToolOrchestrator.detectIntent('Protect with password secret99');
+      final protectIntent = AiToolOrchestrator.detectIntent(
+        'Protect with password secret99',
+      );
       expect(protectIntent, isNotNull);
       expect(protectIntent!.toolId, 'pdf_protect');
       expect(protectIntent.params['password'], 'secret99');
 
-      final translateIntent = AiToolOrchestrator.detectIntent('Translate this PDF to Tamil');
+      final translateIntent = AiToolOrchestrator.detectIntent(
+        'Translate this PDF to Tamil',
+      );
       expect(translateIntent, isNotNull);
       expect(translateIntent!.toolId, 'pdf_translate');
       expect(translateIntent.params['targetLanguage'], 'ta');
 
-      final ocrIntent = AiToolOrchestrator.detectIntent('Recognize text with OCR');
+      final ocrIntent = AiToolOrchestrator.detectIntent(
+        'Recognize text with OCR',
+      );
       expect(ocrIntent, isNotNull);
       expect(ocrIntent!.toolId, 'pdf_ocr');
     });
@@ -100,13 +126,17 @@ void main() {
   group('JM Vertex Docs AI – Multi-Step Automation Workflows', () {
     test('Workflow 1: Merge multiple PDFs then compress the result', () async {
       // Step 1: Merge PDFs
-      final mergeRes = await LocalPdfService.mergePdfs(files: [samplePdf1, samplePdf2]);
+      final mergeRes = await LocalPdfService.mergePdfs(
+        files: [samplePdf1, samplePdf2],
+      );
       expect(mergeRes.document.storagePath, isNotNull);
       final mergedFile = File(mergeRes.document.storagePath!);
       expect(mergedFile.existsSync(), isTrue);
 
       // Verify merged page count: 3 + 2 = 5 pages
-      final mergedDoc = sf.PdfDocument(inputBytes: await mergedFile.readAsBytes());
+      final mergedDoc = sf.PdfDocument(
+        inputBytes: await mergedFile.readAsBytes(),
+      );
       expect(mergedDoc.pages.count, 5);
       mergedDoc.dispose();
 
@@ -115,10 +145,14 @@ void main() {
       final compressRes = await AiToolOrchestrator.executeTool(
         toolId: 'pdf_compress',
         inputFile: mergedFile,
+        params: {
+          'confirmed': true,
+          'targetSizeBytes': (mergedFile.lengthSync() / 2).round(),
+        },
         onStageChange: (s) => stages.add(s),
       );
 
-      expect(compressRes.success, isTrue);
+      expect(compressRes.success, isTrue, reason: compressRes.errorMessage);
       expect(compressRes.outputFilePath, isNotNull);
       final compressedFile = File(compressRes.outputFilePath!);
       expect(compressedFile.existsSync(), isTrue);
@@ -130,19 +164,23 @@ void main() {
       // Extract page 2 from samplePdf1
       final extractRes = await OrganizePdfEngine.extractPages(
         file: samplePdf1,
-        selectedPages: [OrganizePageItem(originalPageIndex: 1)], // 0-based for page 2
+        selectedPages: [
+          OrganizePageItem(originalPageIndex: 1),
+        ], // 0-based for page 2
       );
 
       expect(extractRes.document.storagePath, isNotNull);
       final extractedFile = File(extractRes.document.storagePath!);
       expect(extractedFile.existsSync(), isTrue);
 
-      final extractedDoc = sf.PdfDocument(inputBytes: await extractedFile.readAsBytes());
+      final extractedDoc = sf.PdfDocument(
+        inputBytes: await extractedFile.readAsBytes(),
+      );
       expect(extractedDoc.pages.count, 1);
       extractedDoc.dispose();
     });
 
-    test('Workflow 3: OCR / text extraction and summarize content', () async {
+    test('Workflow 3: Extract PDF text and require confirmation before summarizing', () async {
       // Step 1: Extract full text via Intelligence Engine
       final bytes = await samplePdf1.readAsBytes();
       final fullText = await LocalPdfIntelligenceService.extractFullText(bytes);
@@ -156,32 +194,31 @@ void main() {
         onStageChange: (s) => sumStages.add(s),
       );
 
-      expect(sumRes.success, isTrue);
-      expect(sumRes.outputFilePath, isNotNull);
-      final summaryFile = File(sumRes.outputFilePath!);
-      expect(summaryFile.existsSync(), isTrue);
-      final summaryText = await summaryFile.readAsString();
-      expect(summaryText.contains('EXECUTIVE SUMMARY'), isTrue);
-    });
-
-    test('Workflow 4: Translate document into Tamil on-device', () async {
-      final transStages = <String>[];
-      final transRes = await AiToolOrchestrator.executeTool(
-        toolId: 'pdf_translate',
-        inputFile: samplePdf1,
-        params: {'targetLanguage': 'ta', 'languageName': 'Tamil'},
-        onStageChange: (s) => transStages.add(s),
+      expect(sumRes.success, isFalse);
+      expect(
+        sumRes.errorMessage,
+        contains('requires explicit user confirmation'),
       );
-
-      expect(transRes.success, isTrue);
-      expect(transRes.outputFilePath, isNotNull);
-      final transFile = File(transRes.outputFilePath!);
-      expect(transFile.existsSync(), isTrue);
-      final content = await transFile.readAsString();
-      expect(content.isNotEmpty, isTrue);
-      // Verify Tamil vocabulary translation was injected
-      expect(content.contains('விலைப்பட்டியல்') || content.contains('ஆவணம்') || content.contains('மொத்தம்'), isTrue);
     });
+
+    test(
+      'Workflow 4: Require confirmation before translating a document',
+      () async {
+        final transStages = <String>[];
+        final transRes = await AiToolOrchestrator.executeTool(
+          toolId: 'pdf_translate',
+          inputFile: samplePdf1,
+          params: {'targetLanguage': 'ta', 'languageName': 'Tamil'},
+          onStageChange: (s) => transStages.add(s),
+        );
+
+        expect(transRes.success, isFalse);
+        expect(
+          transRes.errorMessage,
+          contains('requires explicit user confirmation'),
+        );
+      },
+    );
 
     test('Workflow 5: Invert page order (Reverse Pages)', () async {
       final revStages = <String>[];

@@ -37,7 +37,11 @@ class _FakePathProvider extends Fake
   Future<String?> getDownloadsPath() async => rootPath;
 }
 
-Future<File> _createTextPdf(Directory dir, String name, List<String> pagesText) async {
+Future<File> _createTextPdf(
+  Directory dir,
+  String name,
+  List<String> pagesText,
+) async {
   final doc = sf.PdfDocument();
   final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 12);
   for (final text in pagesText) {
@@ -55,12 +59,16 @@ Future<File> _createTextPdf(Directory dir, String name, List<String> pagesText) 
   return file;
 }
 
-Future<File> _createZipFile(Directory dir, String name, Map<String, List<int>> entries) async {
+Future<File> _createZipFile(
+  Directory dir,
+  String name,
+  Map<String, List<int>> entries,
+) async {
   final archive = Archive();
   for (final e in entries.entries) {
     archive.addFile(ArchiveFile(e.key, e.value.length, e.value));
   }
-  final bytes = ZipEncoder().encode(archive)!;
+  final bytes = ZipEncoder().encode(archive);
   final file = File('${dir.path}/$name');
   await file.writeAsBytes(bytes, flush: true);
   return file;
@@ -82,72 +90,84 @@ void main() {
     }
   });
 
-  test('1. Compare PDF: dynamic similarity, topics, diffs & valid PDF report', () async {
-    final pdfA = await _createTextPdf(tempDir, 'contract_v1.pdf', [
-      'Vertex Docs Service Agreement.\nConfidentiality Clause applies to all partners.\nPayment terms are net 30 days.',
-    ]);
-    final pdfB = await _createTextPdf(tempDir, 'contract_v2.pdf', [
-      'Vertex Docs Service Agreement.\nConfidentiality Clause applies to all partners.\nPayment terms are net 45 days.\nArbitration venue is Chennai.',
-    ]);
+  test(
+    '1. Compare PDF: dynamic similarity, topics, diffs & valid PDF report',
+    () async {
+      final pdfA = await _createTextPdf(tempDir, 'contract_v1.pdf', [
+        'Vertex Docs Service Agreement.\nConfidentiality Clause applies to all partners.\nPayment terms are net 30 days.',
+      ]);
+      final pdfB = await _createTextPdf(tempDir, 'contract_v2.pdf', [
+        'Vertex Docs Service Agreement.\nConfidentiality Clause applies to all partners.\nPayment terms are net 45 days.\nArbitration venue is Chennai.',
+      ]);
 
-    final cmp = await LocalPdfService.comparePdfs(fileA: pdfA, fileB: pdfB);
-    expect(cmp.docAPageCount, 1);
-    expect(cmp.docBPageCount, 1);
-    expect(cmp.isIdentical, false);
-    expect(cmp.similarityPercentage, greaterThan(0));
-    expect(cmp.similarityPercentage, lessThan(100));
-    expect(cmp.differencePercentage, closeTo(100.0 - cmp.similarityPercentage, 0.2));
-    expect(cmp.commonTopics, isNotEmpty);
-    expect(cmp.uniqueTopicsB.map((e) => e.toLowerCase()), contains('arbitration'));
+      final cmp = await LocalPdfService.comparePdfs(fileA: pdfA, fileB: pdfB);
+      expect(cmp.docAPageCount, 1);
+      expect(cmp.docBPageCount, 1);
+      expect(cmp.isIdentical, false);
+      expect(cmp.similarityPercentage, greaterThan(0));
+      expect(cmp.similarityPercentage, lessThan(100));
+      expect(
+        cmp.differencePercentage,
+        closeTo(100.0 - cmp.similarityPercentage, 0.2),
+      );
+      expect(cmp.commonTopics, isNotEmpty);
+      expect(
+        cmp.uniqueTopicsB.map((e) => e.toLowerCase()),
+        contains('arbitration'),
+      );
 
-    final report = await LocalPdfService.generateComparisonReport(
-      result: cmp,
-      docAName: 'contract_v1.pdf',
-      docBName: 'contract_v2.pdf',
-    );
-    final reportFile = File(report.document.storagePath!);
-    expect(reportFile.existsSync(), true);
-    expect(report.sizeBytes, greaterThan(500));
+      final report = await LocalPdfService.generateComparisonReport(
+        result: cmp,
+        docAName: 'contract_v1.pdf',
+        docBName: 'contract_v2.pdf',
+      );
+      final reportFile = File(report.document.storagePath!);
+      expect(reportFile.existsSync(), true);
+      expect(report.sizeBytes, greaterThan(500));
 
-    final reopened = sf.PdfDocument(inputBytes: await reportFile.readAsBytes());
-    expect(reopened.pages.count, greaterThanOrEqualTo(1));
-    reopened.dispose();
+      final reopened = sf.PdfDocument(
+        inputBytes: await reportFile.readAsBytes(),
+      );
+      expect(reopened.pages.count, greaterThanOrEqualTo(1));
+      reopened.dispose();
 
-    // Non-PDF file must be rejected cleanly without crashing
-    final badFile = File('${tempDir.path}/not_a_pdf.pdf');
-    await badFile.writeAsString('plain text', flush: true);
-    await expectLater(
-      LocalPdfService.comparePdfs(fileA: pdfA, fileB: badFile),
-      throwsException,
-    );
-  });
+      // Non-PDF file must be rejected cleanly without crashing
+      final badFile = File('${tempDir.path}/not_a_pdf.pdf');
+      await badFile.writeAsString('plain text', flush: true);
+      await expectLater(
+        LocalPdfService.comparePdfs(fileA: pdfA, fileB: badFile),
+        throwsException,
+      );
+    },
+  );
 
   test('2. AI PDF Summarizer: all modes, Tamil Unicode PDF export, and override flow', () async {
     final pdf = await _createTextPdf(tempDir, 'report.pdf', [
       'Quarterly financial review shows 24% growth in cloud document processing.',
     ]);
 
-    AiIntelligenceApiService.summarizeOverride = ({
-      Uint8List? fileBytes,
-      String? fileName,
-      String? documentId,
-      required SummaryMode mode,
-      String? customInstruction,
-      String? language,
-    }) async {
-      return AiSummaryResult(
-        documentTitle: fileName ?? 'report.pdf',
-        totalPages: 1,
-        summary: language == 'Tamil'
-            ? 'காலாண்டு நிதி ஆய்வு 24% வளர்ச்சியைக் காட்டுகிறது.'
-            : 'Summary (${mode.label}): 24% growth in cloud document processing.',
-        keyTopics: const ['Financial Review', 'Cloud Processing'],
-        importantFindings: const ['24% growth'],
-        conclusion: 'Positive trajectory.',
-        pageReferences: const [],
-        durationMs: 120,
-      );
-    };
+    AiIntelligenceApiService.summarizeOverride =
+        ({
+          Uint8List? fileBytes,
+          String? fileName,
+          String? documentId,
+          required SummaryMode mode,
+          String? customInstruction,
+          String? language,
+        }) async {
+          return AiSummaryResult(
+            documentTitle: fileName ?? 'report.pdf',
+            totalPages: 1,
+            summary: language == 'Tamil'
+                ? 'காலாண்டு நிதி ஆய்வு 24% வளர்ச்சியைக் காட்டுகிறது.'
+                : 'Summary (${mode.label}): 24% growth in cloud document processing.',
+            keyTopics: const ['Financial Review', 'Cloud Processing'],
+            importantFindings: const ['24% growth'],
+            conclusion: 'Positive trajectory.',
+            pageReferences: const [],
+            durationMs: 120,
+          );
+        };
 
     try {
       for (final mode in SummaryMode.values) {
@@ -160,7 +180,8 @@ void main() {
             'language': mode == SummaryMode.quick ? 'Tamil' : 'English',
             'summaryLength': 'medium',
             'exportFormat': 'pdf',
-            if (mode == SummaryMode.custom) 'customInstruction': 'Focus on growth',
+            if (mode == SummaryMode.custom)
+              'customInstruction': 'Focus on growth',
           },
         );
         expect(res.success, true, reason: 'Failed mode: ${mode.name}');
@@ -180,54 +201,88 @@ void main() {
     }
   });
 
-  test('3. Automated Workflows: sequential chaining & safe stop on invalid step', () async {
-    final pdf = await _createTextPdf(tempDir, 'workflow_input.pdf', ['Page one content.']);
+  test(
+    '3. Automated Workflows: sequential chaining & safe stop on invalid step',
+    () async {
+      final pdf = await _createTextPdf(tempDir, 'workflow_input.pdf', [
+        'Page one content.',
+      ]);
 
-    final res = await AiToolOrchestrator.executeTool(
-      toolId: 'automated_workflows',
-      inputFile: pdf,
-      params: {
-        'confirmed': true,
-        'steps': [
-          {'toolId': 'pdf_rotate', 'toolName': 'Rotate PDF', 'params': {'degrees': 90}},
-          {'toolId': 'pdf_watermark', 'toolName': 'Add Watermark', 'params': {'text': 'VERIFIED'}},
-        ],
-      },
-    );
-    expect(res.success, true);
-    expect(res.stepResults?.length, 2);
-    expect(res.outputFilePath, isNotNull);
-    expect(File(res.outputFilePath!).existsSync(), true);
+      final res = await AiToolOrchestrator.executeTool(
+        toolId: 'automated_workflows',
+        inputFile: pdf,
+        params: {
+          'confirmed': true,
+          'steps': [
+            {
+              'toolId': 'pdf_rotate',
+              'toolName': 'Rotate PDF',
+              'params': {'degrees': 90},
+            },
+            {
+              'toolId': 'pdf_watermark',
+              'toolName': 'Add Watermark',
+              'params': {'text': 'VERIFIED'},
+            },
+          ],
+        },
+      );
+      expect(res.success, true);
+      expect(res.stepResults?.length, 2);
+      expect(res.outputFilePath, isNotNull);
+      expect(File(res.outputFilePath!).existsSync(), true);
 
-    // Incompatible step chaining must stop safely
-    final badRes = await AiToolOrchestrator.executeTool(
-      toolId: 'automated_workflows',
-      inputFile: pdf,
-      params: {
-        'confirmed': true,
-        'steps': [
-          {'toolId': 'pdf_to_text', 'toolName': 'PDF to Text', 'params': <String, dynamic>{}},
-          {'toolId': 'pdf_rotate', 'toolName': 'Rotate PDF', 'params': <String, dynamic>{}},
-        ],
-      },
-    );
-    expect(badRes.success, false);
-  });
+      // Incompatible step chaining must stop safely
+      final badRes = await AiToolOrchestrator.executeTool(
+        toolId: 'automated_workflows',
+        inputFile: pdf,
+        params: {
+          'confirmed': true,
+          'steps': [
+            {
+              'toolId': 'pdf_to_text',
+              'toolName': 'PDF to Text',
+              'params': <String, dynamic>{},
+            },
+            {
+              'toolId': 'pdf_rotate',
+              'toolName': 'Rotate PDF',
+              'params': <String, dynamic>{},
+            },
+          ],
+        },
+      );
+      expect(badRes.success, false);
+    },
+  );
 
   test('4-7. ZIP, ODT, ODS, ODP file type registry, MIME types & real PDF conversions', () async {
     expect(FileTypeRegistry.getMimeType('archive.zip'), 'application/zip');
-    expect(FileTypeRegistry.getMimeType('doc.odt'), 'application/vnd.oasis.opendocument.text');
-    expect(FileTypeRegistry.getMimeType('sheet.ods'), 'application/vnd.oasis.opendocument.spreadsheet');
-    expect(FileTypeRegistry.getMimeType('deck.odp'), 'application/vnd.oasis.opendocument.presentation');
+    expect(
+      FileTypeRegistry.getMimeType('doc.odt'),
+      'application/vnd.oasis.opendocument.text',
+    );
+    expect(
+      FileTypeRegistry.getMimeType('sheet.ods'),
+      'application/vnd.oasis.opendocument.spreadsheet',
+    );
+    expect(
+      FileTypeRegistry.getMimeType('deck.odp'),
+      'application/vnd.oasis.opendocument.presentation',
+    );
 
     // ZIP to PDF
-    final innerPdf = await _createTextPdf(tempDir, 'inner.pdf', ['Inner PDF content']);
+    final innerPdf = await _createTextPdf(tempDir, 'inner.pdf', [
+      'Inner PDF content',
+    ]);
     final zipFile = await _createZipFile(tempDir, 'bundle.zip', {
       'b_notes.txt': utf8.encode('Hello from text entry inside ZIP'),
       'a_inner.pdf': await innerPdf.readAsBytes(),
       'c_unknown.xyz': utf8.encode('unsupported'),
     });
-    final zipRes = await DocumentConversionEngine.convertZipToPdf(file: zipFile);
+    final zipRes = await DocumentConversionEngine.convertZipToPdf(
+      file: zipFile,
+    );
     expect(File(zipRes.document.storagePath!).existsSync(), true);
     expect(zipRes.pageCount, greaterThanOrEqualTo(2));
 
@@ -244,7 +299,9 @@ void main() {
         '</office:text></office:body></office:document-content>',
       ),
     });
-    final odtRes = await DocumentConversionEngine.convertOdtToPdf(file: odtFile);
+    final odtRes = await DocumentConversionEngine.convertOdtToPdf(
+      file: odtFile,
+    );
     expect(File(odtRes.document.storagePath!).existsSync(), true);
     expect(odtRes.pageCount, greaterThanOrEqualTo(1));
 
@@ -263,13 +320,17 @@ void main() {
         '</table:table></office:spreadsheet></office:body></office:document-content>',
       ),
     });
-    final odsRes = await DocumentConversionEngine.convertOdsToPdf(file: odsFile);
+    final odsRes = await DocumentConversionEngine.convertOdsToPdf(
+      file: odsFile,
+    );
     expect(File(odsRes.document.storagePath!).existsSync(), true);
     expect(odsRes.pageCount, greaterThanOrEqualTo(1));
 
     // ODP to PDF
     final odpFile = await _createZipFile(tempDir, 'sample.odp', {
-      'mimetype': utf8.encode('application/vnd.oasis.opendocument.presentation'),
+      'mimetype': utf8.encode(
+        'application/vnd.oasis.opendocument.presentation',
+      ),
       'content.xml': utf8.encode(
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
@@ -281,13 +342,17 @@ void main() {
         '</office:presentation></office:body></office:document-content>',
       ),
     });
-    final odpRes = await DocumentConversionEngine.convertOdpToPdf(file: odpFile);
+    final odpRes = await DocumentConversionEngine.convertOdpToPdf(
+      file: odpFile,
+    );
     expect(File(odpRes.document.storagePath!).existsSync(), true);
     expect(odpRes.pageCount, 2);
   });
 
   test('8-9. PDF Annotator & PDF Reader: embed annotations, preserve original, read back', () async {
-    final orig = await _createTextPdf(tempDir, 'annotate_src.pdf', ['Original readable document text.']);
+    final orig = await _createTextPdf(tempDir, 'annotate_src.pdf', [
+      'Original readable document text.',
+    ]);
     final origBytesLen = await orig.length();
 
     final anns = [
@@ -319,13 +384,19 @@ void main() {
       ),
     ];
 
-    final annRes = await PdfAnnotatorEngine.applyAnnotations(file: orig, annotations: anns);
+    final annRes = await PdfAnnotatorEngine.applyAnnotations(
+      file: orig,
+      annotations: anns,
+    );
     expect(annRes.totalAnnotationsApplied, 3);
     expect(await orig.length(), origBytesLen); // original untouched
 
     final annFile = File(annRes.document.storagePath!);
     expect(annFile.existsSync(), true);
-    expect(await PdfAnnotatorEngine.countEmbeddedAnnotations(annFile), greaterThanOrEqualTo(3));
+    expect(
+      await PdfAnnotatorEngine.countEmbeddedAnnotations(annFile),
+      greaterThanOrEqualTo(3),
+    );
 
     // Reopen in PDF Reader service
     final loaded = await PdfReaderService.loadDocument(annFile);
@@ -347,7 +418,11 @@ void main() {
       normalizedWidth: 0.3,
       normalizedHeight: 0.08,
     );
-    final moved = field.copyWith(normalizedX: 0.4, normalizedY: 0.5, pageIndex: 2);
+    final moved = field.copyWith(
+      normalizedX: 0.4,
+      normalizedY: 0.5,
+      pageIndex: 2,
+    );
     expect(moved.normalizedX, 0.4);
     expect(moved.normalizedY, 0.5);
     expect(moved.pageIndex, 2);
@@ -355,8 +430,17 @@ void main() {
 
     expect(DownloadService.inferMimeType('out.pdf'), 'application/pdf');
     expect(DownloadService.inferMimeType('out.zip'), 'application/zip');
-    expect(DownloadService.inferMimeType('out.odt'), 'application/vnd.oasis.opendocument.text');
-    expect(DownloadService.inferMimeType('out.ods'), 'application/vnd.oasis.opendocument.spreadsheet');
-    expect(DownloadService.inferMimeType('out.odp'), 'application/vnd.oasis.opendocument.presentation');
+    expect(
+      DownloadService.inferMimeType('out.odt'),
+      'application/vnd.oasis.opendocument.text',
+    );
+    expect(
+      DownloadService.inferMimeType('out.ods'),
+      'application/vnd.oasis.opendocument.spreadsheet',
+    );
+    expect(
+      DownloadService.inferMimeType('out.odp'),
+      'application/vnd.oasis.opendocument.presentation',
+    );
   });
 }

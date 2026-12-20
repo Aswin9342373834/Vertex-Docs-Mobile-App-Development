@@ -131,7 +131,10 @@ class AlternateMixEngine {
 
     for (int idx = 0; idx < seq.length; idx++) {
       final code = seq[idx];
-      onProgress?.call(0.40 + (0.45 * (idx / seq.length)), 'Placing page $code (${idx + 1}/${seq.length})...');
+      onProgress?.call(
+        0.40 + (0.45 * (idx / seq.length)),
+        'Placing page $code (${idx + 1}/${seq.length})...',
+      );
 
       if (code.startsWith('A')) {
         final pageNum = int.parse(code.substring(1));
@@ -190,17 +193,24 @@ class AlternateMixEngine {
   static Future<LocalPdfResult> alternateAndMixMultiple({
     required List<File> files,
     List<bool>? reverseFlags,
-    String mixMode = 'interleave', // 'interleave' | 'reverse_interleave' | 'odd_even'
+    String mixMode =
+        'interleave', // 'interleave' | 'reverse_interleave' | 'odd_even'
     UnmatchedPageBehavior unmatched = UnmatchedPageBehavior.append,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
     if (files.length < 2) {
-      throw ArgumentError('At least 2 PDF files are required for Alternate & Mix.');
+      throw ArgumentError(
+        'At least 2 PDF files are required for Alternate & Mix.',
+      );
     }
     if (files.length == 2 && mixMode != 'reverse_interleave') {
-      final revA = reverseFlags != null && reverseFlags.isNotEmpty ? reverseFlags[0] : false;
-      final revB = reverseFlags != null && reverseFlags.length > 1 ? reverseFlags[1] : false;
+      final revA = reverseFlags != null && reverseFlags.isNotEmpty
+          ? reverseFlags[0]
+          : false;
+      final revB = reverseFlags != null && reverseFlags.length > 1
+          ? reverseFlags[1]
+          : false;
       return alternateAndMix(
         fileA: files[0],
         fileB: files[1],
@@ -223,7 +233,10 @@ class AlternateMixEngine {
         docs.add(doc);
         final count = doc.pages.count;
         var indices = List.generate(count, (idx) => idx);
-        final rev = (reverseFlags != null && i < reverseFlags.length && reverseFlags[i]) ||
+        final rev =
+            (reverseFlags != null &&
+                i < reverseFlags.length &&
+                reverseFlags[i]) ||
             mixMode == 'reverse_interleave';
         if (rev) {
           indices = indices.reversed.toList();
@@ -236,7 +249,8 @@ class AlternateMixEngine {
       final minLen = pageLists.map((l) => l.length).reduce(min);
       final limit = unmatched == UnmatchedPageBehavior.drop ? minLen : maxLen;
 
-      final sequence = <MapEntry<int, int?>>[]; // docIndex -> pageIndex (null = blank)
+      final sequence =
+          <MapEntry<int, int?>>[]; // docIndex -> pageIndex (null = blank)
       for (int step = 0; step < limit; step++) {
         for (int d = 0; d < pageLists.length; d++) {
           final pages = pageLists[d];
@@ -255,7 +269,10 @@ class AlternateMixEngine {
 
       for (int i = 0; i < sequence.length; i++) {
         final entry = sequence[i];
-        onProgress?.call(0.45 + (0.45 * (i / max(1, sequence.length))), 'Placing page ${i + 1}/${sequence.length}...');
+        onProgress?.call(
+          0.45 + (0.45 * (i / max(1, sequence.length))),
+          'Placing page ${i + 1}/${sequence.length}...',
+        );
         if (entry.value == null) {
           outputDoc.pageSettings.size = sf.PdfPageSize.a4;
           outputDoc.pageSettings.orientation = sf.PdfPageOrientation.portrait;
@@ -264,7 +281,8 @@ class AlternateMixEngine {
         }
         final srcPage = docs[entry.key].pages[entry.value!];
         outputDoc.pageSettings.size = srcPage.size;
-        outputDoc.pageSettings.orientation = srcPage.size.width > srcPage.size.height
+        outputDoc.pageSettings.orientation =
+            srcPage.size.width > srcPage.size.height
             ? sf.PdfPageOrientation.landscape
             : sf.PdfPageOrientation.portrait;
         final tpl = srcPage.createTemplate();
@@ -317,10 +335,14 @@ class AlternateMixEngine {
     void Function(double progress, String step)? onProgress,
   }) async {
     if (files.length < 2) {
-      throw ArgumentError('At least 2 PDF files are required for Alternate & Mix.');
+      throw ArgumentError(
+        'At least 2 PDF files are required for Alternate & Mix.',
+      );
     }
     if (customSequence.isEmpty) {
-      throw ArgumentError('Please enter at least one page token (e.g. A1, B1, A2).');
+      throw ArgumentError(
+        'Please enter at least one page token (e.g. A1, B1, A2).',
+      );
     }
 
     onProgress?.call(0.10, 'Validating ${files.length} source PDFs...');
@@ -342,12 +364,16 @@ class AlternateMixEngine {
         }
         final match = RegExp(r'^([A-Z])(\d+)$').firstMatch(token);
         if (match == null) {
-          throw ArgumentError('Invalid page token "$rawToken". Use format like A1, B2, C1.');
+          throw ArgumentError(
+            'Invalid page token "$rawToken". Use format like A1, B2, C1.',
+          );
         }
         final docIdx = match.group(1)!.codeUnitAt(0) - 'A'.codeUnitAt(0);
         final pageNum = int.parse(match.group(2)!);
         if (docIdx < 0 || docIdx >= docs.length) {
-          throw ArgumentError('Document "${match.group(1)}" in "$rawToken" is not attached.');
+          throw ArgumentError(
+            'Document "${match.group(1)}" in "$rawToken" is not attached.',
+          );
         }
         final maxPages = docs[docIdx].pages.count;
         if (pageNum < 1 || pageNum > maxPages) {
@@ -362,7 +388,10 @@ class AlternateMixEngine {
         throw ArgumentError('No valid page tokens found in custom order.');
       }
 
-      onProgress?.call(0.40, 'Building custom-ordered PDF (${parsed.length} pages)...');
+      onProgress?.call(
+        0.40,
+        'Building custom-ordered PDF (${parsed.length} pages)...',
+      );
       final outputDoc = sf.PdfDocument();
       outputDoc.pageSettings.margins.all = 0;
 
@@ -376,7 +405,8 @@ class AlternateMixEngine {
         }
         final srcPage = docs[entry.key].pages[entry.value!];
         outputDoc.pageSettings.size = srcPage.size;
-        outputDoc.pageSettings.orientation = srcPage.size.width > srcPage.size.height
+        outputDoc.pageSettings.orientation =
+            srcPage.size.width > srcPage.size.height
             ? sf.PdfPageOrientation.landscape
             : sf.PdfPageOrientation.portrait;
         final tpl = srcPage.createTemplate();
@@ -443,7 +473,8 @@ class SplitByBookmarkEngine {
         }
       }
     } catch (e) {
-      if (kDebugMode) debugPrint('[SplitByBookmarkEngine] Bookmark parse warning: $e');
+      if (kDebugMode)
+        debugPrint('[SplitByBookmarkEngine] Bookmark parse warning: $e');
     } finally {
       doc.dispose();
     }
@@ -462,7 +493,7 @@ class SplitByBookmarkEngine {
 
     try {
       if (bm.destination?.page != null) {
-        final p = bm.destination!.page!;
+        final p = bm.destination!.page;
         final idx = doc.pages.indexOf(p);
         if (idx >= 0) {
           pageNum = idx + 1;
@@ -480,11 +511,15 @@ class SplitByBookmarkEngine {
     if (pageNum < 1) pageNum = 1;
     if (totalDocPages > 0 && pageNum > totalDocPages) pageNum = totalDocPages;
 
-    results.add(BookmarkNode(
-      title: bm.title.trim().isNotEmpty ? bm.title.trim() : 'Section at Page $pageNum',
-      pageNumber: pageNum,
-      level: level,
-    ));
+    results.add(
+      BookmarkNode(
+        title: bm.title.trim().isNotEmpty
+            ? bm.title.trim()
+            : 'Section at Page $pageNum',
+        pageNumber: pageNum,
+        level: level,
+      ),
+    );
 
     // Traverse children
     for (int c = 0; c < bm.count; c++) {
@@ -493,7 +528,10 @@ class SplitByBookmarkEngine {
   }
 
   /// Creates a ZIP archive containing all [files] in the Local Vault.
-  static Future<File?> createZipFromFiles(List<File> files, String baseName) async {
+  static Future<File?> createZipFromFiles(
+    List<File> files,
+    String baseName,
+  ) async {
     if (files.isEmpty) return null;
     final archive = Archive();
     for (final f in files) {
@@ -507,7 +545,9 @@ class SplitByBookmarkEngine {
     final zipBytes = ZipEncoder().encode(archive);
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
     final safeBase = baseName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
-    final zipFile = File('${vaultDir.path}/${safeBase}_all_${DateTime.now().millisecondsSinceEpoch}.zip');
+    final zipFile = File(
+      '${vaultDir.path}/${safeBase}_all_${DateTime.now().millisecondsSinceEpoch}.zip',
+    );
     await zipFile.writeAsBytes(zipBytes);
     return zipFile;
   }
@@ -536,7 +576,9 @@ class SplitByBookmarkEngine {
         : List<BookmarkNode>.from(allBookmarks);
 
     if (selectedTitles != null && selectedTitles.isNotEmpty) {
-      final filtered = bookmarks.where((b) => selectedTitles.contains(b.title)).toList();
+      final filtered = bookmarks
+          .where((b) => selectedTitles.contains(b.title))
+          .toList();
       if (filtered.isNotEmpty) {
         bookmarks = filtered;
       }
@@ -587,7 +629,8 @@ class SplitByBookmarkEngine {
       for (int p = startPage; p <= endPage; p++) {
         final origPage = doc.pages[p - 1];
         sliceDoc.pageSettings.size = origPage.size;
-        sliceDoc.pageSettings.orientation = origPage.size.width > origPage.size.height
+        sliceDoc.pageSettings.orientation =
+            origPage.size.width > origPage.size.height
             ? sf.PdfPageOrientation.landscape
             : sf.PdfPageOrientation.portrait;
         final template = origPage.createTemplate();
@@ -603,7 +646,8 @@ class SplitByBookmarkEngine {
           .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
           .replaceAll(RegExp(r'\s+'), '_')
           .trim();
-      final safeFileName = '${prefix}_${safeTitle.isEmpty ? 'Section' : safeTitle}.pdf';
+      final safeFileName =
+          '${prefix}_${safeTitle.isEmpty ? 'Section' : safeTitle}.pdf';
       final outFile = File('${vaultDir.path}/$safeFileName');
       await outFile.writeAsBytes(sliceBytes);
 
@@ -635,7 +679,10 @@ class SplitByBookmarkEngine {
         totalInputPages: totalPages,
         totalOutputFiles: outputFiles.length,
         totalInputSizeBytes: bytes.length,
-        totalOutputSizeBytes: outputFiles.fold(0, (sum, f) => sum + f.lengthSync()),
+        totalOutputSizeBytes: outputFiles.fold(
+          0,
+          (sum, f) => sum + f.lengthSync(),
+        ),
         durationMs: sw.elapsedMilliseconds,
         strategy: SplitStrategy.byBookmarks,
         chunkDescriptions: chunkDescriptions,
@@ -663,7 +710,9 @@ class SplitInHalfEngine {
 
     if (count < 2) {
       doc.dispose();
-      throw Exception('Document must have at least 2 pages to be divided in half.');
+      throw Exception(
+        'Document must have at least 2 pages to be divided in half.',
+      );
     }
 
     final mid = (count / 2).ceil();
@@ -773,7 +822,10 @@ class SplitInHalfEngine {
 
     for (int i = 0; i < count; i++) {
       final pageNum = i + 1;
-      onProgress?.call(0.15 + (0.75 * (i / count)), 'Cutting page $pageNum into two halves...');
+      onProgress?.call(
+        0.15 + (0.75 * (i / count)),
+        'Cutting page $pageNum into two halves...',
+      );
       final origPage = doc.pages[i];
       final origW = origPage.size.width;
       final origH = origPage.size.height;
@@ -890,17 +942,26 @@ class SplitByTextEngine {
           // Capture surrounding snippet
           final matchPos = match?.start ?? 0;
           final snippetStart = max(0, matchPos - 30);
-          final snippetEnd = min(text.length, matchPos + matchedStr.length + 30);
-          final snippet = text.substring(snippetStart, snippetEnd).replaceAll('\n', ' ').trim();
+          final snippetEnd = min(
+            text.length,
+            matchPos + matchedStr.length + 30,
+          );
+          final snippet = text
+              .substring(snippetStart, snippetEnd)
+              .replaceAll('\n', ' ')
+              .trim();
 
-          results.add(TextMatchPage(
-            pageNumber: pageNum,
-            matchedText: matchedStr,
-            snippet: snippet,
-          ));
+          results.add(
+            TextMatchPage(
+              pageNumber: pageNum,
+              matchedText: matchedStr,
+              snippet: snippet,
+            ),
+          );
         }
       } catch (e) {
-        if (kDebugMode) debugPrint('[SplitByTextEngine] Page $pageNum extraction note: $e');
+        if (kDebugMode)
+          debugPrint('[SplitByTextEngine] Page $pageNum extraction note: $e');
       }
     }
 
@@ -938,7 +999,8 @@ class SplitByTextEngine {
     final doc = sf.PdfDocument(inputBytes: bytes);
     final totalPages = doc.pages.count;
 
-    final splitPoints = matches.map((m) => m.pageNumber).toSet().toList()..sort();
+    final splitPoints = matches.map((m) => m.pageNumber).toSet().toList()
+      ..sort();
     if (!splitPoints.contains(1)) {
       splitPoints.insert(0, 1);
     }
@@ -954,7 +1016,9 @@ class SplitByTextEngine {
 
     for (int i = 0; i < splitPoints.length; i++) {
       final startPage = splitPoints[i];
-      final endPage = (i + 1 < splitPoints.length) ? splitPoints[i + 1] - 1 : totalPages;
+      final endPage = (i + 1 < splitPoints.length)
+          ? splitPoints[i + 1] - 1
+          : totalPages;
 
       if (startPage > endPage || startPage > totalPages) continue;
 
@@ -968,7 +1032,8 @@ class SplitByTextEngine {
       for (int p = startPage; p <= endPage; p++) {
         final origPage = doc.pages[p - 1];
         segmentDoc.pageSettings.size = origPage.size;
-        segmentDoc.pageSettings.orientation = origPage.size.width > origPage.size.height
+        segmentDoc.pageSettings.orientation =
+            origPage.size.width > origPage.size.height
             ? sf.PdfPageOrientation.landscape
             : sf.PdfPageOrientation.portrait;
         final template = origPage.createTemplate();
@@ -1012,7 +1077,10 @@ class SplitByTextEngine {
         totalInputPages: totalPages,
         totalOutputFiles: outputFiles.length,
         totalInputSizeBytes: bytes.length,
-        totalOutputSizeBytes: outputFiles.fold(0, (sum, f) => sum + f.lengthSync()),
+        totalOutputSizeBytes: outputFiles.fold(
+          0,
+          (sum, f) => sum + f.lengthSync(),
+        ),
         durationMs: sw.elapsedMilliseconds,
         strategy: SplitStrategy.customRanges,
         chunkDescriptions: chunkDescriptions,

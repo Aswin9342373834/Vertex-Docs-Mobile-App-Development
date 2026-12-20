@@ -6,6 +6,7 @@ import 'package:vertexdoxs/core/localization/app_localizations.dart';
 import 'package:vertexdoxs/core/localization/locale_provider.dart';
 import 'package:vertexdoxs/core/storage/preference_storage.dart';
 import 'package:vertexdoxs/core/theme/theme_provider.dart';
+import 'package:vertexdoxs/features/ai_assistant/providers/ai_assistant_provider.dart';
 import 'package:vertexdoxs/features/auth/providers/auth_provider.dart';
 import 'package:vertexdoxs/features/dashboard/screens/dashboard_screen.dart';
 import 'package:vertexdoxs/features/documents/providers/document_provider.dart';
@@ -68,7 +69,10 @@ void main() {
       expect(loc.accountSettings, 'கணக்கு அமைப்புகள்');
       expect(loc.securityAndPrivacy, 'பாதுகாப்பு & தனியுரிமை');
       expect(loc.changePassword, 'கடவுச்சொல்லை மாற்றவும்');
-      expect(loc.activeSessionsAndDevices, 'செயலில் உள்ள அமர்வுகள் & சாதனங்கள்');
+      expect(
+        loc.activeSessionsAndDevices,
+        'செயலில் உள்ள அமர்வுகள் & சாதனங்கள்',
+      );
       expect(loc.backendConnectivity, 'பின்தள இணைப்பு');
       expect(loc.signOut, 'வெளியேறு');
     });
@@ -127,67 +131,76 @@ void main() {
   });
 
   group('Checkpoint 3A: Live Widget Translation Switching', () {
-    testWidgets('Dashboard Bottom Navigation updates dynamically when locale switches', (tester) async {
-      tester.view.physicalSize = const Size(1080, 2400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
+    testWidgets(
+      'Dashboard Bottom Navigation updates dynamically when locale switches',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 2400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
 
-      final themeProvider = ThemeProvider(initialMode: ThemeMode.light);
-      final localeProvider = LocaleProvider(initialLocale: const Locale('en'));
+        final themeProvider = ThemeProvider(initialMode: ThemeMode.light);
+        final localeProvider = LocaleProvider(
+          initialLocale: const Locale('en'),
+        );
 
-      await tester.pumpWidget(
-        MultiProvider(
-          providers: [
-            ChangeNotifierProvider.value(value: themeProvider),
-            ChangeNotifierProvider.value(value: localeProvider),
-            ChangeNotifierProvider(create: (_) => AuthProvider()),
-            ChangeNotifierProvider(create: (_) => DocumentProvider()),
-          ],
-          child: Consumer2<ThemeProvider, LocaleProvider>(
-            builder: (context, theme, locale, _) {
-              return MaterialApp(
-                locale: locale.locale,
-                themeMode: theme.themeMode,
-                supportedLocales: AppLocalizations.supportedLocales,
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                home: const DashboardScreen(),
-              );
-            },
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: themeProvider),
+              ChangeNotifierProvider.value(value: localeProvider),
+              ChangeNotifierProvider(create: (_) => AuthProvider()),
+              ChangeNotifierProvider(create: (_) => DocumentProvider()),
+              ChangeNotifierProvider(create: (_) => AiAssistantProvider()),
+            ],
+            child: Consumer2<ThemeProvider, LocaleProvider>(
+              builder: (context, theme, locale, _) {
+                return MaterialApp(
+                  locale: locale.locale,
+                  themeMode: theme.themeMode,
+                  supportedLocales: AppLocalizations.supportedLocales,
+                  localizationsDelegates:
+                      AppLocalizations.localizationsDelegates,
+                  home: const DashboardScreen(),
+                );
+              },
+            ),
           ),
-        ),
-      );
+        );
 
-      await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 200));
 
-      // English verification
-      expect(find.text('Home'), findsOneWidget);
-      expect(find.text('Documents'), findsOneWidget);
-      expect(find.text('Create'), findsOneWidget);
-      expect(find.text('Tools'), findsOneWidget);
-      expect(find.text('Profile'), findsOneWidget);
+        // English verification
+        expect(find.text('Home'), findsOneWidget);
+        expect(find.text('AI Agent'), findsOneWidget);
+        expect(find.text('Create'), findsOneWidget);
+        expect(find.text('Tools'), findsOneWidget);
+        expect(find.text('Profile'), findsOneWidget);
 
-      // Switch to Tamil
-      await localeProvider.setLanguageCode('ta');
-      await tester.pump(const Duration(milliseconds: 200));
+        // Switch to Tamil
+        await localeProvider.setLanguageCode('ta');
+        await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('முகப்பு'), findsOneWidget);
-      expect(find.text('ஆவணங்கள்'), findsOneWidget);
-      expect(find.text('உருவாக்கு'), findsOneWidget);
-      expect(find.text('கருவிகள்'), findsOneWidget);
-      expect(find.text('சுயவிவரம்'), findsOneWidget);
+        expect(find.text('முகப்பு'), findsOneWidget);
+        expect(find.text('AI முகவர்'), findsOneWidget);
+        expect(find.text('உருவாக்கு'), findsOneWidget);
+        expect(find.text('கருவிகள்'), findsOneWidget);
+        expect(find.text('சுயவிவரம்'), findsOneWidget);
 
-      // Switch to Hindi
-      await localeProvider.setLanguageCode('hi');
-      await tester.pump(const Duration(milliseconds: 200));
+        // Switch to Hindi
+        await localeProvider.setLanguageCode('hi');
+        await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('होम'), findsOneWidget);
-      expect(find.text('दस्तावेज़'), findsOneWidget);
-      expect(find.text('बनाएं'), findsOneWidget);
-      expect(find.text('उपकरण'), findsOneWidget);
-      expect(find.text('प्रोफ़ाइल'), findsOneWidget);
-    });
+        expect(find.text('होम'), findsOneWidget);
+        expect(find.text('AI एजेंट'), findsOneWidget);
+        expect(find.text('बनाएं'), findsOneWidget);
+        expect(find.text('उपकरण'), findsOneWidget);
+        expect(find.text('प्रोफ़ाइल'), findsOneWidget);
+      },
+    );
 
-    testWidgets('ProfileScreen options update immediately across en, ta, hi', (tester) async {
+    testWidgets('ProfileScreen options update immediately across en, ta, hi', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -250,63 +263,69 @@ void main() {
       expect(find.text('साइन आउट'), findsOneWidget);
     });
 
-    testWidgets('EditProfileScreen labels update dynamically across en, ta, hi', (tester) async {
-      tester.view.physicalSize = const Size(1080, 2400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
+    testWidgets(
+      'EditProfileScreen labels update dynamically across en, ta, hi',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 2400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
 
-      final themeProvider = ThemeProvider(initialMode: ThemeMode.light);
-      final localeProvider = LocaleProvider(initialLocale: const Locale('en'));
+        final themeProvider = ThemeProvider(initialMode: ThemeMode.light);
+        final localeProvider = LocaleProvider(
+          initialLocale: const Locale('en'),
+        );
 
-      await tester.pumpWidget(
-        MultiProvider(
-          providers: [
-            ChangeNotifierProvider.value(value: themeProvider),
-            ChangeNotifierProvider.value(value: localeProvider),
-            ChangeNotifierProvider(create: (_) => AuthProvider()),
-          ],
-          child: Consumer2<ThemeProvider, LocaleProvider>(
-            builder: (context, theme, locale, _) {
-              return MaterialApp(
-                locale: locale.locale,
-                themeMode: theme.themeMode,
-                supportedLocales: AppLocalizations.supportedLocales,
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                home: const EditProfileScreen(autoFetch: false),
-              );
-            },
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: themeProvider),
+              ChangeNotifierProvider.value(value: localeProvider),
+              ChangeNotifierProvider(create: (_) => AuthProvider()),
+            ],
+            child: Consumer2<ThemeProvider, LocaleProvider>(
+              builder: (context, theme, locale, _) {
+                return MaterialApp(
+                  locale: locale.locale,
+                  themeMode: theme.themeMode,
+                  supportedLocales: AppLocalizations.supportedLocales,
+                  localizationsDelegates:
+                      AppLocalizations.localizationsDelegates,
+                  home: const EditProfileScreen(autoFetch: false),
+                );
+              },
+            ),
           ),
-        ),
-      );
+        );
 
-      await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 200));
 
-      // English
-      expect(find.text('Edit Profile'), findsOneWidget);
-      expect(find.text('Personal Info'), findsOneWidget);
-      expect(find.text('Full Name'), findsOneWidget);
-      expect(find.text('Application Preferences'), findsOneWidget);
-      expect(find.text('Save Profile Changes'), findsOneWidget);
+        // English
+        expect(find.text('Edit Profile'), findsOneWidget);
+        expect(find.text('Personal Info'), findsOneWidget);
+        expect(find.text('Full Name'), findsOneWidget);
+        expect(find.text('Application Preferences'), findsOneWidget);
+        expect(find.text('Save Profile Changes'), findsOneWidget);
 
-      // Tamil
-      await localeProvider.setLanguageCode('ta');
-      await tester.pump(const Duration(milliseconds: 200));
+        // Tamil
+        await localeProvider.setLanguageCode('ta');
+        await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('சுயவிவரத்தைத் திருத்து'), findsOneWidget);
-      expect(find.text('தனிப்பட்ட தகவல்'), findsOneWidget);
-      expect(find.text('முழுப் பெயர்'), findsOneWidget);
-      expect(find.text('பயன்பாட்டு விருப்பத்தேர்வுகள்'), findsOneWidget);
-      expect(find.text('சுயவிவர மாற்றங்களைச் சேமி'), findsOneWidget);
+        expect(find.text('சுயவிவரத்தைத் திருத்து'), findsOneWidget);
+        expect(find.text('தனிப்பட்ட தகவல்'), findsOneWidget);
+        expect(find.text('முழுப் பெயர்'), findsOneWidget);
+        expect(find.text('பயன்பாட்டு விருப்பத்தேர்வுகள்'), findsOneWidget);
+        expect(find.text('சுயவிவர மாற்றங்களைச் சேமி'), findsOneWidget);
 
-      // Hindi
-      await localeProvider.setLanguageCode('hi');
-      await tester.pump(const Duration(milliseconds: 200));
+        // Hindi
+        await localeProvider.setLanguageCode('hi');
+        await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('प्रोफ़ाइल संपादित करें'), findsOneWidget);
-      expect(find.text('व्यक्तिगत जानकारी'), findsOneWidget);
-      expect(find.text('पूरा नाम'), findsOneWidget);
-      expect(find.text('एप्लिकेशन प्राथमिकताएं'), findsOneWidget);
-      expect(find.text('प्रोफ़ाइल परिवर्तन सहेजें'), findsOneWidget);
-    });
+        expect(find.text('प्रोफ़ाइल संपादित करें'), findsOneWidget);
+        expect(find.text('व्यक्तिगत जानकारी'), findsOneWidget);
+        expect(find.text('पूरा नाम'), findsOneWidget);
+        expect(find.text('एप्लिकेशन प्राथमिकताएं'), findsOneWidget);
+        expect(find.text('प्रोफ़ाइल परिवर्तन सहेजें'), findsOneWidget);
+      },
+    );
   });
 }

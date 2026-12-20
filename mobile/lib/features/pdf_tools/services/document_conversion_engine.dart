@@ -18,22 +18,11 @@ import 'unicode_pdf_font_helper.dart';
 // DATA MODELS & RESULT WRAPPERS FOR PHASE F CONVERSIONS
 // ============================================================================
 
-enum DocumentPageSizePreset {
-  a4,
-  letter,
-  legal,
-}
+enum DocumentPageSizePreset { a4, letter, legal }
 
-enum DocumentOrientationPreset {
-  portrait,
-  landscape,
-}
+enum DocumentOrientationPreset { portrait, landscape }
 
-enum TxtFontFamilyPreset {
-  helvetica,
-  timesRoman,
-  courier,
-}
+enum TxtFontFamilyPreset { helvetica, timesRoman, courier }
 
 /// Metadata and extracted content items for ZIP archives
 class ZipEntryItem {
@@ -131,7 +120,8 @@ class DocumentConversionEngine {
     // Configure page settings
     final pageSettings = pdfDoc.pageSettings;
     pageSettings.margins.all = margin;
-    pageSettings.orientation = orientation == DocumentOrientationPreset.landscape
+    pageSettings.orientation =
+        orientation == DocumentOrientationPreset.landscape
         ? sf.PdfPageOrientation.landscape
         : sf.PdfPageOrientation.portrait;
 
@@ -174,13 +164,14 @@ class DocumentConversionEngine {
 
     final page = pdfDoc.pages.add();
     final clientSize = page.getClientSize();
-    final layoutBounds = Rect.fromLTWH(0, 0, clientSize.width, clientSize.height);
-
-    textElement.draw(
-      page: page,
-      bounds: layoutBounds,
-      format: layoutFormat,
+    final layoutBounds = Rect.fromLTWH(
+      0,
+      0,
+      clientSize.width,
+      clientSize.height,
     );
+
+    textElement.draw(page: page, bounds: layoutBounds, format: layoutFormat);
 
     final totalPages = pdfDoc.pages.count;
     onProgress?.call(0.85, 'Saving $totalPages-page PDF to Local Vault...');
@@ -241,7 +232,9 @@ class DocumentConversionEngine {
 
     final header = latin1.decode(rawBytes.sublist(0, min(rawBytes.length, 10)));
     if (!header.startsWith('{\\rtf')) {
-      throw FormatException('File does not have a valid RTF signature ({\\rtf).');
+      throw FormatException(
+        'File does not have a valid RTF signature ({\\rtf).',
+      );
     }
 
     onProgress?.call(0.3, 'Parsing RTF syntax and formatting runs...');
@@ -249,7 +242,9 @@ class DocumentConversionEngine {
     final parsedParagraphs = _parseRtfText(rtfString);
 
     if (parsedParagraphs.isEmpty) {
-      throw FormatException('Could not extract readable text from RTF document.');
+      throw FormatException(
+        'Could not extract readable text from RTF document.',
+      );
     }
 
     onProgress?.call(0.5, 'Constructing paginated PDF document...');
@@ -447,16 +442,26 @@ class DocumentConversionEngine {
 
       // Locate section XML files (Contents/section0.xml, etc.)
       final sectionFiles = archive.files
-          .where((f) => f.isFile && f.name.toLowerCase().contains('section') && f.name.endsWith('.xml'))
+          .where(
+            (f) =>
+                f.isFile &&
+                f.name.toLowerCase().contains('section') &&
+                f.name.endsWith('.xml'),
+          )
           .toList();
 
       if (sectionFiles.isEmpty) {
-        throw FormatException('HWPX archive contains no readable document sections.');
+        throw FormatException(
+          'HWPX archive contains no readable document sections.',
+        );
       }
 
       onProgress?.call(0.5, 'Extracting Korean paragraphs from HWPX markup...');
       for (final sec in sectionFiles) {
-        final xmlContent = utf8.decode(sec.content as List<int>, allowMalformed: true);
+        final xmlContent = utf8.decode(
+          sec.content as List<int>,
+          allowMalformed: true,
+        );
         final doc = xml.XmlDocument.parse(xmlContent);
 
         // Find all text elements <hp:t> or <t>
@@ -474,11 +479,17 @@ class DocumentConversionEngine {
       // HWP 5.0 (OLE Compound Document File)
       // ----------------------------------------------------
       onProgress?.call(0.2, 'Checking HWP 5.0 OLE Compound File Header...');
-      final headerStr = latin1.decode(rawBytes.sublist(0, min(64, rawBytes.length)));
+      final headerStr = latin1.decode(
+        rawBytes.sublist(0, min(64, rawBytes.length)),
+      );
 
       // Check standard HWP 5.0 signature
-      final isHwp5 = headerStr.contains('HWP Document File') ||
-          (rawBytes[0] == 0xD0 && rawBytes[1] == 0xCF && rawBytes[2] == 0x11 && rawBytes[3] == 0xE0);
+      final isHwp5 =
+          headerStr.contains('HWP Document File') ||
+          (rawBytes[0] == 0xD0 &&
+              rawBytes[1] == 0xCF &&
+              rawBytes[2] == 0x11 &&
+              rawBytes[3] == 0xE0);
 
       if (!isHwp5) {
         throw FormatException(
@@ -487,7 +498,10 @@ class DocumentConversionEngine {
         );
       }
 
-      onProgress?.call(0.4, 'Extracting BodyText streams from HWP container...');
+      onProgress?.call(
+        0.4,
+        'Extracting BodyText streams from HWP container...',
+      );
       final extractedKorean = _extractHwp5BodyText(rawBytes);
       if (extractedKorean.isEmpty) {
         throw FormatException(
@@ -498,7 +512,9 @@ class DocumentConversionEngine {
     }
 
     if (paragraphs.isEmpty) {
-      throw FormatException('Hangul document contains no readable text content.');
+      throw FormatException(
+        'Hangul document contains no readable text content.',
+      );
     }
 
     onProgress?.call(0.7, 'Rendering Korean typography onto PDF...');
@@ -509,7 +525,10 @@ class DocumentConversionEngine {
         : sf.PdfPageSize.a4;
 
     // Use Korean standard CJK font for genuine Korean typography support
-    final font = sf.PdfCjkStandardFont(sf.PdfCjkFontFamily.hanyangSystemsGothicMedium, 11);
+    final font = sf.PdfCjkStandardFont(
+      sf.PdfCjkFontFamily.hanyangSystemsGothicMedium,
+      11,
+    );
     final fullText = paragraphs.join('\n\n');
 
     final textElement = sf.PdfTextElement(
@@ -572,14 +591,21 @@ class DocumentConversionEngine {
 
     // Scan for Deflate stream signatures (0x78 0x9C, 0x78 0x01, 0x78 0xDA)
     for (int i = 512; i < bytes.length - 100; i++) {
-      if (bytes[i] == 0x78 && (bytes[i + 1] == 0x9C || bytes[i + 1] == 0xDA || bytes[i + 1] == 0x01)) {
+      if (bytes[i] == 0x78 &&
+          (bytes[i + 1] == 0x9C ||
+              bytes[i + 1] == 0xDA ||
+              bytes[i + 1] == 0x01)) {
         try {
           final decompressed = ZLibDecoder().decodeBytes(bytes.sublist(i));
           if (decompressed.isNotEmpty) {
             // Attempt UTF-16LE Korean decode
             final text = _decodeHwpUtf16Le(Uint8List.fromList(decompressed));
             if (text.length > 5) {
-              lines.addAll(text.split(RegExp(r'[\r\n]+')).where((s) => s.trim().isNotEmpty));
+              lines.addAll(
+                text
+                    .split(RegExp(r'[\r\n]+'))
+                    .where((s) => s.trim().isNotEmpty),
+              );
             }
           }
         } catch (_) {}
@@ -589,7 +615,9 @@ class DocumentConversionEngine {
     // Direct UTF-16LE scan fallback if streams were not compressed
     if (lines.isEmpty) {
       final fallback = _decodeHwpUtf16Le(bytes);
-      lines.addAll(fallback.split(RegExp(r'[\r\n]+')).where((s) => s.trim().length > 3));
+      lines.addAll(
+        fallback.split(RegExp(r'[\r\n]+')).where((s) => s.trim().length > 3),
+      );
     }
 
     return lines;
@@ -643,7 +671,9 @@ class DocumentConversionEngine {
     onProgress?.call(0.2, 'Locating OPF package metadata...');
     final containerFile = archive.files.firstWhere(
       (f) => f.name == 'META-INF/container.xml',
-      orElse: () => throw FormatException('EPUB is missing META-INF/container.xml manifest.'),
+      orElse: () => throw FormatException(
+        'EPUB is missing META-INF/container.xml manifest.',
+      ),
     );
 
     final containerXml = utf8.decode(containerFile.content as List<int>);
@@ -654,13 +684,17 @@ class DocumentConversionEngine {
     }
 
     final opfPath = rootfileElem.getAttribute('full-path') ?? 'content.opf';
-    final opfDir = opfPath.contains('/') ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1) : '';
+    final opfDir = opfPath.contains('/')
+        ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1)
+        : '';
 
     // 2. Parse OPF package document
     onProgress?.call(0.35, 'Parsing OPF manifest and chapter spine...');
     final opfFile = archive.files.firstWhere(
       (f) => f.name == opfPath,
-      orElse: () => throw FormatException('Could not find OPF package document at $opfPath.'),
+      orElse: () => throw FormatException(
+        'Could not find OPF package document at $opfPath.',
+      ),
     );
 
     final opfXml = utf8.decode(opfFile.content as List<int>);
@@ -688,14 +722,21 @@ class DocumentConversionEngine {
     if (spineItems.isEmpty) {
       // Fallback: collect all html/xhtml files in archive
       final htmlFiles = archive.files
-          .where((f) => f.isFile && (f.name.endsWith('.html') || f.name.endsWith('.xhtml')))
+          .where(
+            (f) =>
+                f.isFile &&
+                (f.name.endsWith('.html') || f.name.endsWith('.xhtml')),
+          )
           .map((f) => f.name)
           .toList();
       spineItems.addAll(htmlFiles);
     }
 
     // 3. Extract chapters in spine order
-    onProgress?.call(0.5, 'Extracting text and structure across ${spineItems.length} chapters...');
+    onProgress?.call(
+      0.5,
+      'Extracting text and structure across ${spineItems.length} chapters...',
+    );
     final chapterTexts = <String>[];
 
     for (final href in spineItems) {
@@ -711,7 +752,10 @@ class DocumentConversionEngine {
       }
 
       if (chapterFile != null) {
-        final contentStr = utf8.decode(chapterFile.content as List<int>, allowMalformed: true);
+        final contentStr = utf8.decode(
+          chapterFile.content as List<int>,
+          allowMalformed: true,
+        );
         final cleanText = _stripHtmlToReadableText(contentStr);
         if (cleanText.trim().isNotEmpty) {
           chapterTexts.add(cleanText);
@@ -720,7 +764,9 @@ class DocumentConversionEngine {
     }
 
     if (chapterTexts.isEmpty) {
-      throw FormatException('Could not extract any readable chapter text from EPUB.');
+      throw FormatException(
+        'Could not extract any readable chapter text from EPUB.',
+      );
     }
 
     // 4. Construct PDF
@@ -808,9 +854,29 @@ class DocumentConversionEngine {
   /// Strips HTML tags and preserves readable paragraphs and headings
   static String _stripHtmlToReadableText(String html) {
     var text = html
-        .replaceAll(RegExp(r'<style[^>]*?>.*?</style>', caseSensitive: false, dotAll: true), '')
-        .replaceAll(RegExp(r'<script[^>]*?>.*?</script>', caseSensitive: false, dotAll: true), '')
-        .replaceAll(RegExp(r'</?(?:p|div|h[1-6]|li|blockquote)[^>]*?>', caseSensitive: false), '\n\n')
+        .replaceAll(
+          RegExp(
+            r'<style[^>]*?>.*?</style>',
+            caseSensitive: false,
+            dotAll: true,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'<script[^>]*?>.*?</script>',
+            caseSensitive: false,
+            dotAll: true,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'</?(?:p|div|h[1-6]|li|blockquote)[^>]*?>',
+            caseSensitive: false,
+          ),
+          '\n\n',
+        )
         .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
         .replaceAll(RegExp(r'<[^>]*>'), ' ')
         .replaceAll('&nbsp;', ' ')
@@ -850,7 +916,9 @@ class DocumentConversionEngine {
     try {
       archive = ZipDecoder().decodeBytes(rawBytes);
     } catch (e) {
-      throw FormatException('ZIP archive is corrupted or password-protected: $e');
+      throw FormatException(
+        'ZIP archive is corrupted or password-protected: $e',
+      );
     }
 
     final items = <ZipEntryItem>[];
@@ -858,18 +926,44 @@ class DocumentConversionEngine {
 
     const maxAllowedDecompressedSize = 250 * 1024 * 1024; // 250 MB
     const supportedExtensions = {
-      'pdf', 'png', 'jpg', 'jpeg', 'webp',
-      'txt', 'csv', 'md', 'docx', 'odt', 'ods', 'odp',
+      'pdf',
+      'png',
+      'jpg',
+      'jpeg',
+      'webp',
+      'txt',
+      'csv',
+      'md',
+      'docx',
+      'odt',
+      'ods',
+      'odp',
     };
-    const dangerousExtensions = {'exe', 'bat', 'cmd', 'sh', 'apk', 'jar', 'js', 'py', 'vbs', 'dll', 'so'};
+    const dangerousExtensions = {
+      'exe',
+      'bat',
+      'cmd',
+      'sh',
+      'apk',
+      'jar',
+      'js',
+      'py',
+      'vbs',
+      'dll',
+      'so',
+    };
 
     for (final entry in archive.files) {
       if (!entry.isFile) continue;
 
       // 1. Path traversal defense
       final cleanName = entry.name.replaceAll('\\', '/');
-      if (cleanName.contains('../') || cleanName.startsWith('/') || cleanName.contains(':')) {
-        throw SecurityException('ZIP archive contains illegal path traversal sequences: ${entry.name}');
+      if (cleanName.contains('../') ||
+          cleanName.startsWith('/') ||
+          cleanName.contains(':')) {
+        throw SecurityException(
+          'ZIP archive contains illegal path traversal sequences: ${entry.name}',
+        );
       }
 
       // 2. Archive bomb defense
@@ -880,11 +974,15 @@ class DocumentConversionEngine {
         );
       }
 
-      final ext = cleanName.contains('.') ? cleanName.split('.').last.toLowerCase() : '';
+      final ext = cleanName.contains('.')
+          ? cleanName.split('.').last.toLowerCase()
+          : '';
 
       // 3. Executable file protection
       if (dangerousExtensions.contains(ext)) {
-        debugPrint('Warning: Potentially dangerous file in archive skipped: $cleanName');
+        debugPrint(
+          'Warning: Potentially dangerous file in archive skipped: $cleanName',
+        );
       }
 
       final isSupported = supportedExtensions.contains(ext);
@@ -892,18 +990,22 @@ class DocumentConversionEngine {
       try {
         entryBytes = entry.content as List<int>;
       } catch (e) {
-        throw FormatException('ZIP entry "$cleanName" is password-protected or corrupted.');
+        throw FormatException(
+          'ZIP entry "$cleanName" is password-protected or corrupted.',
+        );
       }
 
-      items.add(ZipEntryItem(
-        name: cleanName.split('/').last,
-        cleanPath: cleanName,
-        compressedSize: entry.rawContent?.length ?? entry.size,
-        uncompressedSize: entry.size,
-        extension: ext,
-        isSupported: isSupported,
-        bytes: Uint8List.fromList(entryBytes),
-      ));
+      items.add(
+        ZipEntryItem(
+          name: cleanName.split('/').last,
+          cleanPath: cleanName,
+          compressedSize: entry.rawContent?.length ?? entry.size,
+          uncompressedSize: entry.size,
+          extension: ext,
+          isSupported: isSupported,
+          bytes: Uint8List.fromList(entryBytes),
+        ),
+      );
     }
 
     if (items.isEmpty) {
@@ -923,10 +1025,19 @@ class DocumentConversionEngine {
     onProgress?.call(0.1, 'Auditing ZIP archive security posture...');
     final items = await inspectZipArchive(file);
 
-    final selected = ((selectedPaths != null && selectedPaths.isNotEmpty)
-        ? items.where((i) => selectedPaths.contains(i.cleanPath) && i.isSupported).toList()
-        : items.where((i) => i.isSupported).toList())
-      ..sort((a, b) => a.cleanPath.toLowerCase().compareTo(b.cleanPath.toLowerCase()));
+    final selected =
+        ((selectedPaths != null && selectedPaths.isNotEmpty)
+              ? items
+                    .where(
+                      (i) =>
+                          selectedPaths.contains(i.cleanPath) && i.isSupported,
+                    )
+                    .toList()
+              : items.where((i) => i.isSupported).toList())
+          ..sort(
+            (a, b) =>
+                a.cleanPath.toLowerCase().compareTo(b.cleanPath.toLowerCase()),
+          );
 
     if (selected.isEmpty) {
       final unsupportedNames = items.map((e) => e.name).take(5).join(', ');
@@ -1041,13 +1152,18 @@ class DocumentConversionEngine {
             item.extension == 'odp' ||
             item.extension == 'csv') {
           try {
-            final safeEntryName = item.name.replaceAll(RegExp(r'[^\w.\-]+'), '_');
+            final safeEntryName = item.name.replaceAll(
+              RegExp(r'[^\w.\-]+'),
+              '_',
+            );
             final tmpInput = File('${tempDir.path}/entry_${i}_$safeEntryName');
             await tmpInput.writeAsBytes(item.bytes, flush: true);
 
             LocalPdfResult? convRes;
             if (item.extension == 'docx') {
-              convRes = await LocalPdfService.convertWordToPdfOnDevice(file: tmpInput);
+              convRes = await LocalPdfService.convertWordToPdfOnDevice(
+                file: tmpInput,
+              );
             } else if (item.extension == 'odt') {
               convRes = await convertOdtToPdf(file: tmpInput);
             } else if (item.extension == 'ods') {
@@ -1186,7 +1302,10 @@ class DocumentConversionEngine {
         ? orientation == DocumentOrientationPreset.landscape
         : columnCount > 5;
 
-    onProgress?.call(0.3, 'Configuring PDF table grid (${rows.length} rows, $columnCount columns)...');
+    onProgress?.call(
+      0.3,
+      'Configuring PDF table grid (${rows.length} rows, $columnCount columns)...',
+    );
     final pdfDoc = sf.PdfDocument();
     pdfDoc.pageSettings.margins.all = margin;
     pdfDoc.pageSettings.orientation = isLandscape
@@ -1202,7 +1321,10 @@ class DocumentConversionEngine {
     // Apply clean styling
     grid.style = sf.PdfGridStyle(
       cellPadding: sf.PdfPaddings(left: 6, right: 6, top: 4, bottom: 4),
-      font: sf.PdfStandardFont(sf.PdfFontFamily.helvetica, columnCount > 8 ? 8 : 9),
+      font: sf.PdfStandardFont(
+        sf.PdfFontFamily.helvetica,
+        columnCount > 8 ? 8 : 9,
+      ),
     );
 
     int startRow = 0;
@@ -1214,8 +1336,12 @@ class DocumentConversionEngine {
       for (int c = 0; c < columnCount; c++) {
         final val = c < headerData.length ? headerData[c] : '';
         headerRow.cells[c].value = val;
-        headerRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(107, 78, 255)); // Primary Purple
-        headerRow.cells[c].style.textBrush = sf.PdfSolidBrush(sf.PdfColor(255, 255, 255));
+        headerRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(
+          sf.PdfColor(107, 78, 255),
+        ); // Primary Purple
+        headerRow.cells[c].style.textBrush = sf.PdfSolidBrush(
+          sf.PdfColor(255, 255, 255),
+        );
         headerRow.cells[c].style.font = sf.PdfStandardFont(
           sf.PdfFontFamily.helvetica,
           columnCount > 8 ? 8 : 9,
@@ -1225,7 +1351,10 @@ class DocumentConversionEngine {
       startRow = 1;
     }
 
-    onProgress?.call(0.6, 'Populating table cells and alternating row styles...');
+    onProgress?.call(
+      0.6,
+      'Populating table cells and alternating row styles...',
+    );
     for (int r = startRow; r < rows.length; r++) {
       final rowData = rows[r];
       final gridRow = grid.rows.add();
@@ -1235,7 +1364,9 @@ class DocumentConversionEngine {
         final val = c < rowData.length ? rowData[c] : '';
         gridRow.cells[c].value = val;
         if (isEven) {
-          gridRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(248, 248, 252));
+          gridRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(
+            sf.PdfColor(248, 248, 252),
+          );
         }
       }
     }
@@ -1244,7 +1375,12 @@ class DocumentConversionEngine {
     final page = pdfDoc.pages.add();
     grid.draw(
       page: page,
-      bounds: Rect.fromLTWH(0, 0, page.getClientSize().width, page.getClientSize().height),
+      bounds: Rect.fromLTWH(
+        0,
+        0,
+        page.getClientSize().width,
+        page.getClientSize().height,
+      ),
       format: sf.PdfLayoutFormat(
         layoutType: sf.PdfLayoutType.paginate,
         breakType: sf.PdfLayoutBreakType.fitPage,
@@ -1382,66 +1518,143 @@ class DocumentConversionEngine {
     String quality = 'high',
     Function(double progress, String step)? onProgress,
   }) async {
-    if (!file.existsSync()) {
+    final packageDirectory = Directory(file.path);
+    final isDirectoryBundle = packageDirectory.existsSync();
+    if (!file.existsSync() && !isDirectoryBundle) {
       throw ArgumentError('Input Pages file does not exist: ${file.path}');
     }
 
     onProgress?.call(0.1, 'Inspecting Apple Pages package structure...');
-    final rawBytes = await file.readAsBytes();
-
-    if (!_isZipArchive(rawBytes)) {
-      throw FormatException(
-        'Unsupported Pages format. Only Pages 2013+ packages containing QuickLook previews '
-        'are supported. Legacy pre-2013 binary Pages documents cannot be parsed on-device.',
-      );
-    }
-
-    final archive = ZipDecoder().decodeBytes(rawBytes);
-
-    // Look for QuickLook/Preview.pdf (genuine vector PDF generated by Pages)
-    onProgress?.call(0.3, 'Searching for Apple QuickLook vector preview...');
-    ArchiveFile? previewFile;
-    for (final f in archive.files) {
-      if (f.name == 'QuickLook/Preview.pdf' || f.name.endsWith('/Preview.pdf')) {
-        previewFile = f;
-        break;
-      }
-    }
-
     Uint8List? pdfBytes;
+    if (isDirectoryBundle) {
+      final indexFile = File(
+        '${file.path}${Platform.pathSeparator}Index${Platform.pathSeparator}Document.iwa',
+      );
+      if (!indexFile.existsSync()) {
+        throw FormatException(
+          'The selected directory does not contain an Apple Pages document structure.',
+        );
+      }
 
-    if (previewFile != null && (previewFile.content as List<int>).isNotEmpty) {
-      pdfBytes = Uint8List.fromList(previewFile.content as List<int>);
+      final previewFile = File(
+        '${file.path}${Platform.pathSeparator}QuickLook${Platform.pathSeparator}Preview.pdf',
+      );
+      if (previewFile.existsSync()) {
+        pdfBytes = await previewFile.readAsBytes();
+      } else {
+        final quickLook = Directory(
+          '${file.path}${Platform.pathSeparator}QuickLook',
+        );
+        if (quickLook.existsSync()) {
+          final imageFiles =
+              quickLook
+                  .listSync()
+                  .whereType<File>()
+                  .where(
+                    (candidate) => RegExp(
+                      r'\.(jpg|jpeg|png)$',
+                      caseSensitive: false,
+                    ).hasMatch(candidate.path),
+                  )
+                  .toList()
+                ..sort((a, b) => a.path.compareTo(b.path));
+          final imageBytes = <Uint8List>[];
+          for (final imageFile in imageFiles) {
+            imageBytes.add(await imageFile.readAsBytes());
+          }
+          pdfBytes = _pagesImagesToPdf(imageBytes);
+        }
+      }
     } else {
-      // Look for QuickLook/Thumbnail.jpg or preview.jpg fallback
-      onProgress?.call(0.5, 'Searching for embedded high-resolution page previews...');
-      ArchiveFile? imagePreview;
-      for (final f in archive.files) {
-        if (f.name.toLowerCase().contains('preview') && (f.name.endsWith('.jpg') || f.name.endsWith('.png'))) {
-          imagePreview = f;
+      final rawBytes = await file.readAsBytes();
+      if (rawBytes.isEmpty) {
+        throw FormatException(
+          'The selected Pages file is empty (0 bytes). Re-download it or export it again from Apple Pages.',
+        );
+      }
+      if (rawBytes.length >= 5 &&
+          rawBytes[0] == 0x25 &&
+          rawBytes[1] == 0x50 &&
+          rawBytes[2] == 0x44 &&
+          rawBytes[3] == 0x46 &&
+          rawBytes[4] == 0x2D) {
+        throw FormatException(
+          'This is a PDF document that has been renamed with a .pages extension.',
+        );
+      }
+      if (!_isZipArchive(rawBytes)) {
+        if (rawBytes.length >= 2 &&
+            rawBytes[0] == 0x1F &&
+            rawBytes[1] == 0x8B) {
+          throw FormatException(
+            'Unsupported legacy Pages format (pre-2013). '
+            'Pre-2013 binary documents cannot be parsed on-device. '
+            'Use File > Export To > PDF in Apple Pages.',
+          );
+        }
+        throw FormatException(
+          'Unsupported Pages format. Only Pages 2013+ packages containing QuickLook previews '
+          'are supported. Use File > Export To > PDF in Apple Pages.',
+        );
+      }
+
+      final archive = ZipDecoder().decodeBytes(rawBytes);
+      final hasPagesStructure = archive.files.any((entry) {
+        final name = entry.name.replaceAll('\\', '/').toLowerCase();
+        return name == 'index/document.iwa' ||
+            name == 'metadata/documentmetadata.iwa';
+      });
+
+      onProgress?.call(0.3, 'Searching for Apple QuickLook vector preview...');
+      ArchiveFile? previewFile;
+      for (final entry in archive.files) {
+        final name = entry.name.replaceAll('\\', '/').toLowerCase();
+        if (name == 'preview.pdf' || name.endsWith('/preview.pdf')) {
+          previewFile = entry;
           break;
         }
       }
+      if (previewFile != null) {
+        final contents = previewFile.content as List<int>;
+        if (contents.isNotEmpty) {
+          pdfBytes = Uint8List.fromList(contents);
+        }
+      }
 
-      if (imagePreview != null) {
-        final imgBytes = Uint8List.fromList(imagePreview.content as List<int>);
-        final doc = sf.PdfDocument();
-        final page = doc.pages.add();
-        final bitmap = sf.PdfBitmap(imgBytes);
-        final clientSize = page.getClientSize();
-        page.graphics.drawImage(
-          bitmap,
-          Rect.fromLTWH(0, 0, clientSize.width, clientSize.height),
+      if (pdfBytes == null) {
+        if (!hasPagesStructure) {
+          throw FormatException(
+            'The selected archive does not contain an Apple Pages document structure.',
+          );
+        }
+        onProgress?.call(
+          0.5,
+          'Searching for embedded high-resolution page previews...',
         );
-        pdfBytes = Uint8List.fromList(doc.saveSync());
-        doc.dispose();
+        final imageFiles = <ArchiveFile>[];
+        for (final entry in archive.files) {
+          final name = entry.name.replaceAll('\\', '/').toLowerCase();
+          final isQuickLookImage =
+              name.startsWith('quicklook/') || name.contains('/quicklook/');
+          final isImage = RegExp(r'\.(jpg|jpeg|png)$').hasMatch(name);
+          if (isQuickLookImage && isImage) imageFiles.add(entry);
+        }
+        imageFiles.sort((a, b) => a.name.compareTo(b.name));
+        if (imageFiles.isNotEmpty) {
+          pdfBytes = _pagesImagesToPdf(
+            imageFiles.map((entry) {
+              return Uint8List.fromList(entry.content as List<int>);
+            }).toList(),
+          );
+        }
       }
     }
 
     if (pdfBytes == null || pdfBytes.isEmpty) {
       throw FormatException(
         'Apple Pages document does not contain an embedded QuickLook preview or readable vector stream. '
-        'In Apple Pages, ensure "Include Preview in Document" is enabled when saving.',
+        'In Apple Pages, ensure "Include Preview in Document" is enabled when saving, '
+        'or use File > Export To > PDF.',
       );
     }
 
@@ -1450,7 +1663,10 @@ class DocumentConversionEngine {
     int totalPages = testDoc.pages.count;
 
     if (pageRange != null && pageRange.trim().isNotEmpty && totalPages > 1) {
-      final keepPages = PageRangeParser.parse(pageRange.trim(), totalPages).toList()..sort();
+      final keepPages = PageRangeParser.parse(
+        pageRange.trim(),
+        totalPages,
+      ).toList()..sort();
       if (keepPages.isNotEmpty && keepPages.length < totalPages) {
         final trimmedDoc = sf.PdfDocument();
         trimmedDoc.pageSettings.margins.all = 0;
@@ -1460,7 +1676,11 @@ class DocumentConversionEngine {
           sec.pageSettings.size = srcPage.size;
           sec.pageSettings.margins.all = 0;
           final outPage = sec.pages.add();
-          outPage.graphics.drawPdfTemplate(srcPage.createTemplate(), Offset.zero, srcPage.size);
+          outPage.graphics.drawPdfTemplate(
+            srcPage.createTemplate(),
+            Offset.zero,
+            srcPage.size,
+          );
         }
         pdfBytes = Uint8List.fromList(await trimmedDoc.save());
         trimmedDoc.dispose();
@@ -1495,6 +1715,28 @@ class DocumentConversionEngine {
       pageCount: totalPages,
       sizeBytes: pdfBytes.length,
     );
+  }
+
+  static Uint8List? _pagesImagesToPdf(List<Uint8List> imageBytes) {
+    if (imageBytes.isEmpty) return null;
+
+    final document = sf.PdfDocument();
+    try {
+      for (final bytes in imageBytes) {
+        if (bytes.isEmpty) continue;
+        final page = document.pages.add();
+        final bitmap = sf.PdfBitmap(bytes);
+        final size = page.getClientSize();
+        page.graphics.drawImage(
+          bitmap,
+          Rect.fromLTWH(0, 0, size.width, size.height),
+        );
+      }
+      if (document.pages.count == 0) return null;
+      return Uint8List.fromList(document.saveSync());
+    } finally {
+      document.dispose();
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -1540,10 +1782,14 @@ class DocumentConversionEngine {
     onProgress?.call(0.3, 'Parsing ODT content.xml markup...');
     final contentFile = archive.files.firstWhere(
       (f) => f.name == 'content.xml',
-      orElse: () => throw FormatException('ODT archive is missing content.xml.'),
+      orElse: () =>
+          throw FormatException('ODT archive is missing content.xml.'),
     );
 
-    final contentXml = utf8.decode(contentFile.content as List<int>, allowMalformed: true);
+    final contentXml = utf8.decode(
+      contentFile.content as List<int>,
+      allowMalformed: true,
+    );
     final doc = xml.XmlDocument.parse(contentXml);
 
     await UnicodePdfFontHelper.ensureLoaded();
@@ -1553,7 +1799,9 @@ class DocumentConversionEngine {
     for (final entry in archive.files) {
       if (entry.isFile && entry.name.startsWith('Pictures/')) {
         try {
-          archiveImages[entry.name] = Uint8List.fromList(entry.content as List<int>);
+          archiveImages[entry.name] = Uint8List.fromList(
+            entry.content as List<int>,
+          );
         } catch (_) {}
       }
     }
@@ -1578,10 +1826,19 @@ class DocumentConversionEngine {
       }
     }
 
-    void drawParagraph(String text, {double size = 11, bool bold = false, double spacingAfter = 8}) {
+    void drawParagraph(
+      String text, {
+      double size = 11,
+      bool bold = false,
+      double spacingAfter = 8,
+    }) {
       if (text.trim().isEmpty) return;
       hasContent = true;
-      final font = UnicodePdfFontHelper.selectFont(text: text, size: size, bold: bold);
+      final font = UnicodePdfFontHelper.selectFont(
+        text: text,
+        size: size,
+        bold: bold,
+      );
       final element = sf.PdfTextElement(
         text: text,
         font: font,
@@ -1636,7 +1893,10 @@ class DocumentConversionEngine {
       final grid = sf.PdfGrid();
       grid.columns.add(count: colCount);
       final allText = rows.expand((r) => r).join(' ');
-      final cellFont = UnicodePdfFontHelper.selectFont(text: allText, size: colCount > 5 ? 8.5 : 9.5);
+      final cellFont = UnicodePdfFontHelper.selectFont(
+        text: allText,
+        size: colCount > 5 ? 8.5 : 9.5,
+      );
       grid.style = sf.PdfGridStyle(
         cellPadding: sf.PdfPaddings(left: 5, right: 5, top: 4, bottom: 4),
         font: cellFont,
@@ -1646,7 +1906,9 @@ class DocumentConversionEngine {
         for (int c = 0; c < colCount; c++) {
           gridRow.cells[c].value = c < rows[r].length ? rows[r][c] : '';
           if (r == 0) {
-            gridRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(232, 245, 238));
+            gridRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(
+              sf.PdfColor(232, 245, 238),
+            );
             gridRow.cells[c].style.font = UnicodePdfFontHelper.selectFont(
               text: gridRow.cells[c].value.toString(),
               size: colCount > 5 ? 8.5 : 9.5,
@@ -1671,8 +1933,13 @@ class DocumentConversionEngine {
     }
 
     void drawInlineImages(xml.XmlElement el) {
-      for (final imgEl in el.descendants.whereType<xml.XmlElement>().where((e) => e.name.local == 'image')) {
-        final href = imgEl.getAttribute('xlink:href') ?? imgEl.getAttribute('href') ?? '';
+      for (final imgEl in el.descendants.whereType<xml.XmlElement>().where(
+        (e) => e.name.local == 'image',
+      )) {
+        final href =
+            imgEl.getAttribute('xlink:href') ??
+            imgEl.getAttribute('href') ??
+            '';
         final rawImg = archiveImages[href];
         if (rawImg == null || rawImg.isEmpty) continue;
         try {
@@ -1699,15 +1966,30 @@ class DocumentConversionEngine {
       for (final child in officeText.children.whereType<xml.XmlElement>()) {
         final local = child.name.local;
         if (local == 'h') {
-          final level = int.tryParse(child.getAttribute('text:outline-level') ?? '1') ?? 1;
+          final level =
+              int.tryParse(child.getAttribute('text:outline-level') ?? '1') ??
+              1;
           final size = level == 1 ? 16.0 : (level == 2 ? 13.5 : 12.0);
-          drawParagraph(child.innerText.trim(), size: size, bold: true, spacingAfter: 10);
+          drawParagraph(
+            child.innerText.trim(),
+            size: size,
+            bold: true,
+            spacingAfter: 10,
+          );
           drawInlineImages(child);
         } else if (local == 'p') {
-          drawParagraph(child.innerText.trim(), size: 11, bold: false, spacingAfter: 8);
+          drawParagraph(
+            child.innerText.trim(),
+            size: 11,
+            bold: false,
+            spacingAfter: 8,
+          );
           drawInlineImages(child);
         } else if (local == 'list') {
-          for (final item in child.descendants.whereType<xml.XmlElement>().where((e) => e.name.local == 'p')) {
+          for (final item
+              in child.descendants.whereType<xml.XmlElement>().where(
+                (e) => e.name.local == 'p',
+              )) {
             final t = item.innerText.trim();
             if (t.isNotEmpty) {
               drawParagraph('• $t', size: 11, bold: false, spacingAfter: 5);
@@ -1722,16 +2004,28 @@ class DocumentConversionEngine {
     } else {
       for (final node in doc.descendants.whereType<xml.XmlElement>()) {
         if (node.name.local == 'h') {
-          drawParagraph(node.innerText.trim(), size: 15, bold: true, spacingAfter: 10);
+          drawParagraph(
+            node.innerText.trim(),
+            size: 15,
+            bold: true,
+            spacingAfter: 10,
+          );
         } else if (node.name.local == 'p') {
-          drawParagraph(node.innerText.trim(), size: 11, bold: false, spacingAfter: 8);
+          drawParagraph(
+            node.innerText.trim(),
+            size: 11,
+            bold: false,
+            spacingAfter: 8,
+          );
         }
       }
     }
 
     if (!hasContent) {
       pdfDoc.dispose();
-      throw FormatException('OpenDocument Text document contains no readable content.');
+      throw FormatException(
+        'OpenDocument Text document contains no readable content.',
+      );
     }
 
     final totalPages = pdfDoc.pages.count;
@@ -1780,13 +2074,16 @@ class DocumentConversionEngine {
 
     final rawBytes = await file.readAsBytes();
     if (!_isZipArchive(rawBytes)) {
-      throw FormatException('File is not a valid OpenDocument Spreadsheet ZIP archive.');
+      throw FormatException(
+        'File is not a valid OpenDocument Spreadsheet ZIP archive.',
+      );
     }
 
     final archive = ZipDecoder().decodeBytes(rawBytes);
     final contentFile = archive.files.firstWhere(
       (f) => f.name == 'content.xml',
-      orElse: () => throw FormatException('ODS archive is missing content.xml.'),
+      orElse: () =>
+          throw FormatException('ODS archive is missing content.xml.'),
     );
 
     final contentXml = utf8.decode(contentFile.content as List<int>);
@@ -1794,7 +2091,8 @@ class DocumentConversionEngine {
 
     final sheets = <OdsSheetInfo>[];
     for (final table in doc.findAllElements('table:table')) {
-      final name = table.getAttribute('table:name') ?? 'Sheet ${sheets.length + 1}';
+      final name =
+          table.getAttribute('table:name') ?? 'Sheet ${sheets.length + 1}';
       final rows = table.findAllElements('table:table-row').length;
       sheets.add(OdsSheetInfo(name: name, rowCount: rows, columnCount: 0));
     }
@@ -1819,17 +2117,23 @@ class DocumentConversionEngine {
     onProgress?.call(0.1, 'Validating OpenDocument Spreadsheet archive...');
     final rawBytes = await file.readAsBytes();
     if (!_isZipArchive(rawBytes)) {
-      throw FormatException('File is not a valid OpenDocument Spreadsheet ZIP archive.');
+      throw FormatException(
+        'File is not a valid OpenDocument Spreadsheet ZIP archive.',
+      );
     }
 
     final archive = ZipDecoder().decodeBytes(rawBytes);
     final contentFile = archive.files.firstWhere(
       (f) => f.name == 'content.xml',
-      orElse: () => throw FormatException('ODS archive is missing content.xml.'),
+      orElse: () =>
+          throw FormatException('ODS archive is missing content.xml.'),
     );
 
     onProgress?.call(0.3, 'Extracting spreadsheet tables and cell values...');
-    final contentXml = utf8.decode(contentFile.content as List<int>, allowMalformed: true);
+    final contentXml = utf8.decode(
+      contentFile.content as List<int>,
+      allowMalformed: true,
+    );
     final doc = xml.XmlDocument.parse(contentXml);
 
     await UnicodePdfFontHelper.ensureLoaded();
@@ -1841,7 +2145,8 @@ class DocumentConversionEngine {
 
     final pdfDoc = sf.PdfDocument();
     pdfDoc.pageSettings.margins.all = margin;
-    pdfDoc.pageSettings.orientation = orientation == DocumentOrientationPreset.landscape
+    pdfDoc.pageSettings.orientation =
+        orientation == DocumentOrientationPreset.landscape
         ? sf.PdfPageOrientation.landscape
         : sf.PdfPageOrientation.portrait;
     pdfDoc.pageSettings.size = pageSize == DocumentPageSizePreset.letter
@@ -1852,7 +2157,9 @@ class DocumentConversionEngine {
 
     for (final table in tables) {
       final sheetName = table.getAttribute('table:name') ?? 'Sheet';
-      if (selectedSheetName != null && selectedSheetName.isNotEmpty && sheetName != selectedSheetName) {
+      if (selectedSheetName != null &&
+          selectedSheetName.isNotEmpty &&
+          sheetName != selectedSheetName) {
         continue;
       }
 
@@ -1861,12 +2168,18 @@ class DocumentConversionEngine {
 
       for (final rowElem in table.findAllElements('table:table-row')) {
         final rowRepeatStr = rowElem.getAttribute('table:number-rows-repeated');
-        final rowRepeat = min((rowRepeatStr != null ? int.tryParse(rowRepeatStr) : 1) ?? 1, 50);
+        final rowRepeat = min(
+          (rowRepeatStr != null ? int.tryParse(rowRepeatStr) : 1) ?? 1,
+          50,
+        );
 
         final rowData = <String>[];
         for (final cellElem in rowElem.findAllElements('table:table-cell')) {
-          final repeatStr = cellElem.getAttribute('table:number-columns-repeated');
-          final repeatCount = (repeatStr != null ? int.tryParse(repeatStr) : 1) ?? 1;
+          final repeatStr = cellElem.getAttribute(
+            'table:number-columns-repeated',
+          );
+          final repeatCount =
+              (repeatStr != null ? int.tryParse(repeatStr) : 1) ?? 1;
 
           final textBuffer = StringBuffer();
           for (final p in cellElem.findAllElements('text:p')) {
@@ -1875,14 +2188,17 @@ class DocumentConversionEngine {
           }
           String val = textBuffer.toString().trim();
           if (val.isEmpty) {
-            val = cellElem.getAttribute('office:value') ??
+            val =
+                cellElem.getAttribute('office:value') ??
                 cellElem.getAttribute('office:date-value') ??
                 cellElem.getAttribute('office:string-value') ??
                 '';
           }
 
           // Skip trailing empty repeated columns (e.g. 1024-col template padding)
-          final effectiveRepeat = val.isEmpty ? min(repeatCount, 8) : min(repeatCount, 50);
+          final effectiveRepeat = val.isEmpty
+              ? min(repeatCount, 8)
+              : min(repeatCount, 50);
           for (int rep = 0; rep < effectiveRepeat; rep++) {
             rowData.add(val);
           }
@@ -1906,9 +2222,14 @@ class DocumentConversionEngine {
       final columnCount = rows.map((r) => r.length).reduce(max);
       if (columnCount == 0) continue;
 
-      final allSheetText = '$sheetName ${rows.take(30).expand((r) => r).join(' ')}';
+      final allSheetText =
+          '$sheetName ${rows.take(30).expand((r) => r).join(' ')}';
       const maxColsPerSlice = 10;
-      for (int colStart = 0; colStart < columnCount; colStart += maxColsPerSlice) {
+      for (
+        int colStart = 0;
+        colStart < columnCount;
+        colStart += maxColsPerSlice
+      ) {
         final colEnd = min(colStart + maxColsPerSlice, columnCount);
         final sliceColCount = colEnd - colStart;
         final fontSize = sliceColCount > 7 ? 8.0 : 9.0;
@@ -1917,7 +2238,10 @@ class DocumentConversionEngine {
         grid.columns.add(count: sliceColCount);
         grid.style = sf.PdfGridStyle(
           cellPadding: sf.PdfPaddings(left: 5, right: 5, top: 4, bottom: 4),
-          font: UnicodePdfFontHelper.selectFont(text: allSheetText, size: fontSize),
+          font: UnicodePdfFontHelper.selectFont(
+            text: allSheetText,
+            size: fontSize,
+          ),
         );
 
         // Add Header Row
@@ -1929,8 +2253,12 @@ class DocumentConversionEngine {
           final srcIdx = colStart + c;
           final val = srcIdx < firstRow.length ? firstRow[srcIdx] : '';
           headerRow.cells[c].value = val;
-          headerRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(0, 143, 69));
-          headerRow.cells[c].style.textBrush = sf.PdfSolidBrush(sf.PdfColor(255, 255, 255));
+          headerRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(
+            sf.PdfColor(0, 143, 69),
+          );
+          headerRow.cells[c].style.textBrush = sf.PdfSolidBrush(
+            sf.PdfColor(255, 255, 255),
+          );
           headerRow.cells[c].style.font = UnicodePdfFontHelper.selectFont(
             text: val,
             size: fontSize,
@@ -1949,10 +2277,15 @@ class DocumentConversionEngine {
             final val = srcIdx < rowData.length ? rowData[srcIdx] : '';
             gridRow.cells[c].value = val;
             if (val.isNotEmpty) {
-              gridRow.cells[c].style.font = UnicodePdfFontHelper.selectFont(text: val, size: fontSize);
+              gridRow.cells[c].style.font = UnicodePdfFontHelper.selectFont(
+                text: val,
+                size: fontSize,
+              );
             }
             if (isEven) {
-              gridRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(244, 249, 246));
+              gridRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(
+                sf.PdfColor(244, 249, 246),
+              );
             }
           }
         }
@@ -1965,14 +2298,23 @@ class DocumentConversionEngine {
 
         page.graphics.drawString(
           sliceTitle,
-          UnicodePdfFontHelper.selectFont(text: sliceTitle, size: 12, bold: true),
+          UnicodePdfFontHelper.selectFont(
+            text: sliceTitle,
+            size: 12,
+            bold: true,
+          ),
           brush: sf.PdfSolidBrush(sf.PdfColor(20, 35, 26)),
           bounds: Rect.fromLTWH(0, 0, clientSize.width, 20),
         );
 
         grid.draw(
           page: page,
-          bounds: Rect.fromLTWH(0, 24, clientSize.width, clientSize.height - 24),
+          bounds: Rect.fromLTWH(
+            0,
+            24,
+            clientSize.width,
+            clientSize.height - 24,
+          ),
           format: sf.PdfLayoutFormat(
             layoutType: sf.PdfLayoutType.paginate,
             breakType: sf.PdfLayoutBreakType.fitPage,
@@ -2041,7 +2383,9 @@ class DocumentConversionEngine {
     onProgress?.call(0.1, 'Validating OpenDocument Presentation archive...');
     final rawBytes = await file.readAsBytes();
     if (!_isZipArchive(rawBytes)) {
-      throw FormatException('File is not a valid OpenDocument Presentation ZIP archive.');
+      throw FormatException(
+        'File is not a valid OpenDocument Presentation ZIP archive.',
+      );
     }
 
     final archive = ZipDecoder().decodeBytes(rawBytes);
@@ -2054,19 +2398,29 @@ class DocumentConversionEngine {
       }
     }
     if (mimeFile != null) {
-      final mime = utf8.decode(mimeFile.content as List<int>, allowMalformed: true).trim();
-      if (mime.isNotEmpty && !mime.contains('presentation') && !mime.contains('opendocument')) {
-        throw FormatException('Archive mimetype "$mime" is not an OpenDocument Presentation.');
+      final mime = utf8
+          .decode(mimeFile.content as List<int>, allowMalformed: true)
+          .trim();
+      if (mime.isNotEmpty &&
+          !mime.contains('presentation') &&
+          !mime.contains('opendocument')) {
+        throw FormatException(
+          'Archive mimetype "$mime" is not an OpenDocument Presentation.',
+        );
       }
     }
 
     final contentFile = archive.files.firstWhere(
       (f) => f.name == 'content.xml',
-      orElse: () => throw FormatException('ODP archive is missing content.xml.'),
+      orElse: () =>
+          throw FormatException('ODP archive is missing content.xml.'),
     );
 
     onProgress?.call(0.3, 'Parsing ODP slide deck XML...');
-    final xmlStr = utf8.decode(contentFile.content as List<int>, allowMalformed: true);
+    final xmlStr = utf8.decode(
+      contentFile.content as List<int>,
+      allowMalformed: true,
+    );
     final xmlDoc = xml.XmlDocument.parse(xmlStr);
 
     await UnicodePdfFontHelper.ensureLoaded();
@@ -2076,19 +2430,22 @@ class DocumentConversionEngine {
     for (final entry in archive.files) {
       if (entry.isFile && entry.name.startsWith('Pictures/')) {
         try {
-          archiveImages[entry.name] = Uint8List.fromList(entry.content as List<int>);
+          archiveImages[entry.name] = Uint8List.fromList(
+            entry.content as List<int>,
+          );
         } catch (_) {}
       }
     }
 
-    final slideElements = xmlDoc
-        .descendants
+    final slideElements = xmlDoc.descendants
         .whereType<xml.XmlElement>()
         .where((e) => e.name.local == 'page' && e.name.prefix == 'draw')
         .toList();
 
     if (slideElements.isEmpty) {
-      throw FormatException('No presentation slides (<draw:page>) found in ODP file.');
+      throw FormatException(
+        'No presentation slides (<draw:page>) found in ODP file.',
+      );
     }
 
     final pdfDoc = sf.PdfDocument();
@@ -2096,8 +2453,8 @@ class DocumentConversionEngine {
     pdfDoc.pageSettings.size = pageSize == DocumentPageSizePreset.letter
         ? sf.PdfPageSize.letter
         : pageSize == DocumentPageSizePreset.legal
-            ? sf.PdfPageSize.legal
-            : sf.PdfPageSize.a4;
+        ? sf.PdfPageSize.legal
+        : sf.PdfPageSize.a4;
     pdfDoc.pageSettings.margins.all = margin;
 
     final titleBrush = sf.PdfSolidBrush(sf.PdfColor(17, 24, 39));
@@ -2111,7 +2468,8 @@ class DocumentConversionEngine {
         'Rendering slide ${i + 1} of ${slideElements.length}...',
       );
       final slide = slideElements[i];
-      final slideName = slide.getAttribute('name', namespace: '*') ??
+      final slideName =
+          slide.getAttribute('name', namespace: '*') ??
           slide.getAttribute('draw:name') ??
           'Slide ${i + 1}';
 
@@ -2126,13 +2484,15 @@ class DocumentConversionEngine {
           return;
         }
         if (el.name.local == 'image') {
-          final href = el.getAttribute('xlink:href') ?? el.getAttribute('href') ?? '';
+          final href =
+              el.getAttribute('xlink:href') ?? el.getAttribute('href') ?? '';
           if (href.isNotEmpty) slideImageHrefs.add(href);
         }
         for (final child in el.children.whereType<xml.XmlElement>()) {
           collectSlideContent(child);
         }
       }
+
       collectSlideContent(slide);
 
       final page = pdfDoc.pages.add();
@@ -2140,18 +2500,21 @@ class DocumentConversionEngine {
       double y = 0;
 
       final headerTitle = lines.isNotEmpty ? lines.first : slideName;
-      final titleFont = UnicodePdfFontHelper.selectFont(text: headerTitle, size: 18, bold: true);
+      final titleFont = UnicodePdfFontHelper.selectFont(
+        text: headerTitle,
+        size: 18,
+        bold: true,
+      );
       final titleLayout = sf.PdfTextElement(
         text: headerTitle,
         font: titleFont,
         brush: titleBrush,
-      ).draw(
-        page: page,
-        bounds: Rect.fromLTWH(0, y, pageSizePx.width, 52),
-      );
+      ).draw(page: page, bounds: Rect.fromLTWH(0, y, pageSizePx.width, 52));
       y = (titleLayout?.bounds.bottom ?? 28) + 14;
 
-      final textWidth = slideImageHrefs.isNotEmpty ? pageSizePx.width * 0.56 : pageSizePx.width;
+      final textWidth = slideImageHrefs.isNotEmpty
+          ? pageSizePx.width * 0.56
+          : pageSizePx.width;
       final bodyLines = lines.length > 1 ? lines.sublist(1) : <String>[];
       if (bodyLines.isEmpty && lines.isEmpty && slideImageHrefs.isEmpty) {
         page.graphics.drawString(
@@ -2163,14 +2526,20 @@ class DocumentConversionEngine {
       } else {
         for (final line in bodyLines) {
           if (y > pageSizePx.height - 32) break;
-          final res = sf.PdfTextElement(
-            text: '• $line',
-            font: UnicodePdfFontHelper.selectFont(text: line, size: 12),
-            brush: bodyBrush,
-          ).draw(
-            page: page,
-            bounds: Rect.fromLTWH(8, y, textWidth - 16, pageSizePx.height - y - 24),
-          );
+          final res =
+              sf.PdfTextElement(
+                text: '• $line',
+                font: UnicodePdfFontHelper.selectFont(text: line, size: 12),
+                brush: bodyBrush,
+              ).draw(
+                page: page,
+                bounds: Rect.fromLTWH(
+                  8,
+                  y,
+                  textWidth - 16,
+                  pageSizePx.height - y - 24,
+                ),
+              );
           y = (res?.bounds.bottom ?? (y + 18)) + 8;
         }
       }
@@ -2193,7 +2562,10 @@ class DocumentConversionEngine {
           }
           if (drawH > 20) {
             final drawX = pageSizePx.width - drawW;
-            page.graphics.drawImage(bitmap, Rect.fromLTWH(drawX, imgY, drawW, drawH));
+            page.graphics.drawImage(
+              bitmap,
+              Rect.fromLTWH(drawX, imgY, drawW, drawH),
+            );
             imgY += drawH + 10;
           }
         } catch (_) {}
@@ -2248,13 +2620,19 @@ class DocumentConversionEngine {
   /// Checks if bytes start with standard PK ZIP header (0x50, 0x4B, 0x03, 0x04)
   static bool _isZipArchive(Uint8List bytes) {
     if (bytes.length < 4) return false;
-    return bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04;
+    return bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        bytes[2] == 0x03 &&
+        bytes[3] == 0x04;
   }
 
   /// Checks if bytes represent an empty ZIP archive (End of Central Directory PK\x05\x06)
   static bool _isEmptyZipArchive(Uint8List bytes) {
     if (bytes.length < 4) return false;
-    return bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x05 && bytes[3] == 0x06;
+    return bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        bytes[2] == 0x05 &&
+        bytes[3] == 0x06;
   }
 }
 

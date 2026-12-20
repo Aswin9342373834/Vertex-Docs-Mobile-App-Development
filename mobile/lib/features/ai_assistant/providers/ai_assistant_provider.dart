@@ -16,11 +16,7 @@ import '../../pdf_intelligence/models/pdf_translation_model.dart';
 import '../../pdf_intelligence/services/local_ai_history_service.dart';
 import '../../pdf_intelligence/services/translation/translation_model_manager.dart';
 
-enum AiProviderType {
-  gemini,
-  openai,
-  ollama,
-}
+enum AiProviderType { gemini, openai, ollama }
 
 extension AiProviderTypeExtension on AiProviderType {
   String get displayName {
@@ -145,14 +141,13 @@ class AiAssistantProvider extends ChangeNotifier {
           }
         }
         _messages[i] = m.copyWith(
-          content: reason ?? 'Operation cancelled because the selected document changed.',
+          content:
+              reason ??
+              'Operation cancelled because the selected document changed.',
           status: 'CANCELLED',
           clearExecutionStage: true,
           clearConvertedFilePath: true,
-          toolCall: {
-            ...?tc,
-            'status': 'CANCELLED',
-          },
+          toolCall: {...?tc, 'status': 'CANCELLED'},
         );
       }
     }
@@ -190,7 +185,8 @@ class AiAssistantProvider extends ChangeNotifier {
   bool get attachedDocumentIsLocal => _attachedDocumentIsLocal;
   String? get attachedDocumentLocalPath => _attachedDocumentLocalPath;
   int? get attachedDocumentSizeBytes => _attachedDocumentSizeBytes;
-  List<Map<String, dynamic>> get attachedFiles => List.unmodifiable(_attachedFiles);
+  List<Map<String, dynamic>> get attachedFiles =>
+      List.unmodifiable(_attachedFiles);
   int get attachedFileCount => _attachedFiles.length;
   List<File> get attachedLocalFiles => _attachedFiles
       .map((f) => f['localPath']?.toString())
@@ -209,9 +205,9 @@ class AiAssistantProvider extends ChangeNotifier {
   AssistantUsageModel? get usage => _usage;
   UsageLimitReachedException? get quotaLimitError => _quotaLimitError;
   bool get isLimitReached =>
-      _quotaLimitError != null || (_usage != null && _usage!.messageLimitReached);
-  bool get isVoiceLimitReached =>
-      _usage != null && _usage!.voiceLimitReached;
+      _quotaLimitError != null ||
+      (_usage != null && _usage!.messageLimitReached);
+  bool get isVoiceLimitReached => _usage != null && _usage!.voiceLimitReached;
 
   // VertexAI Provider Getters
   AiProviderType get selectedProvider => _selectedProvider;
@@ -314,14 +310,16 @@ class AiAssistantProvider extends ChangeNotifier {
   }
 
   bool get pendingToolRequiresMultipleFiles =>
-      _pendingToolIntent != null && _isMultiFileTool(_pendingToolIntent!.toolId);
+      _pendingToolIntent != null &&
+      _isMultiFileTool(_pendingToolIntent!.toolId);
 
   /// Validates a candidate attachment map (existence, readability, non-empty size).
   String? validateAttachmentCandidate(Map<String, dynamic> doc) {
     final title = doc['title']?.toString().trim() ?? '';
     if (title.isEmpty) return 'Attachment has no filename.';
     final localPath = (doc['localPath'] ?? doc['storagePath'])?.toString();
-    final isLocal = doc['isLocal'] == true || (localPath != null && localPath.isNotEmpty);
+    final isLocal =
+        doc['isLocal'] == true || (localPath != null && localPath.isNotEmpty);
     final id = doc['id']?.toString();
     if (isLocal) {
       if (localPath == null || localPath.isEmpty) {
@@ -362,7 +360,8 @@ class AiAssistantProvider extends ChangeNotifier {
       'id': id,
       'isLocal': isLocal || (localPath != null && localPath.isNotEmpty),
       'localPath': localPath,
-      'sizeBytes': sizeBytes ??
+      'sizeBytes':
+          sizeBytes ??
           (localPath != null && File(localPath).existsSync()
               ? File(localPath).lengthSync()
               : null),
@@ -395,7 +394,10 @@ class AiAssistantProvider extends ChangeNotifier {
   }
 
   /// Attaches multiple documents at once (for Merge PDF / Compare PDF / Alternate & Mix / Images to PDF)
-  void attachMultipleDocuments(List<Map<String, dynamic>> docs, {bool replace = true}) {
+  void attachMultipleDocuments(
+    List<Map<String, dynamic>> docs, {
+    bool replace = true,
+  }) {
     final validDocs = <Map<String, dynamic>>[];
     for (final doc in docs) {
       final lp = doc['localPath']?.toString();
@@ -514,14 +516,15 @@ class AiAssistantProvider extends ChangeNotifier {
     String title = _currentConversation?.title ?? '';
     if (title.isEmpty || title == 'New Conversation') {
       final firstUserMsg = _messages.where((m) => m.isUser).firstOrNull;
-      final raw = firstUserMsg?.content.trim() ??
+      final raw =
+          firstUserMsg?.content.trim() ??
           _attachedDocumentTitle ??
           'VertexAI Chat';
       title = raw.length > 40 ? '${raw.substring(0, 37)}...' : raw;
     }
 
-    final convId = _currentConversation?.id ??
-        'local_conv_${now.microsecondsSinceEpoch}';
+    final convId =
+        _currentConversation?.id ?? 'local_conv_${now.microsecondsSinceEpoch}';
 
     final updatedConv = AiConversationModel(
       id: convId,
@@ -605,8 +608,9 @@ class AiAssistantProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final localConv =
-          await LocalAiConversationService.getConversation(conversationId);
+      final localConv = await LocalAiConversationService.getConversation(
+        conversationId,
+      );
       AiConversationModel? conv;
 
       if (conversationId.startsWith('local_conv_')) {
@@ -615,12 +619,16 @@ class AiAssistantProvider extends ChangeNotifier {
         try {
           final remoteConv = await AiApiService.getConversation(conversationId);
           if (localConv != null && localConv.messages.isNotEmpty) {
-            final mergedMsgs = remoteConv.messages.length >= localConv.messages.length
+            final mergedMsgs =
+                remoteConv.messages.length >= localConv.messages.length
                 ? remoteConv.messages.map((rm) {
                     final match = localConv.messages
-                        .where((lm) =>
-                            lm.id == rm.id ||
-                            (lm.sender == rm.sender && lm.content == rm.content))
+                        .where(
+                          (lm) =>
+                              lm.id == rm.id ||
+                              (lm.sender == rm.sender &&
+                                  lm.content == rm.content),
+                        )
                         .firstOrNull;
                     return match ?? rm;
                   }).toList()
@@ -911,10 +919,7 @@ class AiAssistantProvider extends ChangeNotifier {
       if (m.status == 'WAITING_FOR_ATTACHMENT') {
         _messages[i] = m.copyWith(
           status: 'RESOLVED',
-          toolCall: {
-            ...?m.toolCall,
-            'status': 'RESOLVED',
-          },
+          toolCall: {...?m.toolCall, 'status': 'RESOLVED'},
         );
       }
     }
@@ -977,8 +982,8 @@ class AiAssistantProvider extends ChangeNotifier {
       final actionLabel = toolIntent.toolId == 'pdf_alternate_mix'
           ? 'interleave them with Alternate & Mix'
           : toolIntent.toolId == 'pdf_compare'
-              ? 'compare them for differences'
-              : 'merge them for you';
+          ? 'compare them for differences'
+          : 'merge them for you';
       _messages.add(
         AiMessageModel(
           id: 'msg_${DateTime.now().millisecondsSinceEpoch}',
@@ -1028,9 +1033,11 @@ class AiAssistantProvider extends ChangeNotifier {
 
     if (toolIntent.toolId == 'pdf_compress') {
       final firstFile = files.first;
-      final prefillBytes = (toolIntent.params['prefillTargetSizeBytes'] as num?)?.toInt();
+      final prefillBytes = (toolIntent.params['prefillTargetSizeBytes'] as num?)
+          ?.toInt();
       final operationId = _nextOperationId('pdf_compress');
-      final msgId = 'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
+      final msgId =
+          'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
       _activeOperations[operationId] = {
         'toolId': 'pdf_compress',
         'filePath': firstFile.path,
@@ -1066,7 +1073,8 @@ class AiAssistantProvider extends ChangeNotifier {
       final firstFile = files.first;
       final prefillRange = toolIntent.params['prefillRange']?.toString();
       final operationId = _nextOperationId('pdf_split');
-      final msgId = 'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
+      final msgId =
+          'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
       _activeOperations[operationId] = {
         'toolId': 'pdf_split',
         'filePath': firstFile.path,
@@ -1101,7 +1109,8 @@ class AiAssistantProvider extends ChangeNotifier {
     if (toolIntent.toolId == 'pdf_translate') {
       final firstFile = files.first;
       final operationId = _nextOperationId('pdf_translate');
-      final msgId = 'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
+      final msgId =
+          'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
       _activeOperations[operationId] = {
         'toolId': 'pdf_translate',
         'filePath': firstFile.path,
@@ -1229,15 +1238,15 @@ class AiAssistantProvider extends ChangeNotifier {
     final attachedSnapshot = _attachedFiles.isNotEmpty
         ? _attachedFiles.map((f) => Map<String, dynamic>.from(f)).toList()
         : (hasAttachedDocument
-            ? [
-                {
-                  'title': attachedDocumentTitle ?? 'Document',
-                  'sizeBytes': _attachedDocumentSizeBytes,
-                  'mimeType': _attachedDocumentMimeType,
-                  'localPath': _attachedDocumentLocalPath,
-                }
-              ]
-            : null);
+              ? [
+                  {
+                    'title': attachedDocumentTitle ?? 'Document',
+                    'sizeBytes': _attachedDocumentSizeBytes,
+                    'mimeType': _attachedDocumentMimeType,
+                    'localPath': _attachedDocumentLocalPath,
+                  },
+                ]
+              : null);
 
     final userMsg = AiMessageModel(
       id: 'local_${DateTime.now().millisecondsSinceEpoch}',
@@ -1287,16 +1296,13 @@ class AiAssistantProvider extends ChangeNotifier {
       final localToolIntent = AiToolOrchestrator.detectIntent(cleanText);
       if (localToolIntent != null &&
           localToolIntent.toolId == 'ai_document_history') {
-        _pendingWorkspaceLaunch = {
-          'toolId': localToolIntent.toolId,
-        };
+        _pendingWorkspaceLaunch = {'toolId': localToolIntent.toolId};
         _messages.add(
           AiMessageModel(
             id: 'msg_${DateTime.now().millisecondsSinceEpoch}',
             conversationId: _currentConversation?.id ?? '',
             sender: 'ASSISTANT',
-            content:
-                'Opening AI Document History so you can view, search, preview, download, and share your processed documents.',
+            content: 'Opening AI Document History so you can view, search, preview, download, and share your processed documents.',
             status: 'COMPLETED',
             modelName: 'VertexAI',
             navigationRoute: '/ai/document-history',
@@ -1326,7 +1332,8 @@ class AiAssistantProvider extends ChangeNotifier {
       }
     }
 
-    final int usedVoiceSeconds = voiceDurationSeconds ?? _lastVoiceDurationSeconds;
+    final int usedVoiceSeconds =
+        voiceDurationSeconds ?? _lastVoiceDurationSeconds;
     bool usageChargedForThisTurn = false;
 
     try {
@@ -1336,8 +1343,7 @@ class AiAssistantProvider extends ChangeNotifier {
         docContext = {
           if (_attachedDocumentId != null && _attachedDocumentId!.isNotEmpty)
             'id': _attachedDocumentId,
-          if (attachedDocumentTitle != null)
-            'fileName': attachedDocumentTitle,
+          if (attachedDocumentTitle != null) 'fileName': attachedDocumentTitle,
           if (_attachedDocumentMimeType != null)
             'mimeType': _attachedDocumentMimeType,
           if (_attachedDocumentSizeBytes != null)
@@ -1354,10 +1360,7 @@ class AiAssistantProvider extends ChangeNotifier {
         conversationId: _currentConversation?.id,
         documentContext: docContext,
         voiceDurationSeconds: usedVoiceSeconds,
-        inputType: inputType ??
-            (usedVoiceSeconds > 0
-                ? 'voice'
-                : 'text'),
+        inputType: inputType ?? (usedVoiceSeconds > 0 ? 'voice' : 'text'),
         language: _selectedLocale,
       );
 
@@ -1422,25 +1425,30 @@ class AiAssistantProvider extends ChangeNotifier {
           (data['message'] as String).trim() != cleanText) {
         assistantContent = (data['message'] as String).trim();
       } else {
-        assistantContent =
-            'I received your request. How can I assist you with your documents?';
+        assistantContent = 'I received your request. How can I assist you with your documents?';
       }
 
       // 3. Identify conversion / PDF tool intent via prompt + Gemini recommendation
-      DiscoveredToolIntent? toolIntent = AiToolOrchestrator.detectIntent(cleanText);
+      DiscoveredToolIntent? toolIntent = AiToolOrchestrator.detectIntent(
+        cleanText,
+      );
       if (toolIntent == null && !_isExploratoryQuestion(cleanText)) {
         final recFeature = data['recommendedFeature'];
         final featureId = recFeature is Map<String, dynamic>
             ? recFeature['id']?.toString()
             : null;
         if (featureId != null && featureId.isNotEmpty) {
-          toolIntent = AiToolOrchestrator.intentFromFeatureId(featureId, cleanText);
+          toolIntent = AiToolOrchestrator.intentFromFeatureId(
+            featureId,
+            cleanText,
+          );
         }
       }
 
       if (toolIntent != null) {
         final files = await resolveAttachedFilesForExecution();
-        final isInteractiveOrPrompt = toolIntent.toolId == 'pdf_compress' ||
+        final isInteractiveOrPrompt =
+            toolIntent.toolId == 'pdf_compress' ||
             toolIntent.toolId == 'pdf_split' ||
             toolIntent.toolId == 'pdf_translate' ||
             _interactiveToolIds.contains(toolIntent.toolId);
@@ -1451,7 +1459,8 @@ class AiAssistantProvider extends ChangeNotifier {
           toolIntent,
           files,
           convId: convId,
-          releaseUsageOnFailure: !isInteractiveOrPrompt && usageChargedForThisTurn,
+          releaseUsageOnFailure:
+              !isInteractiveOrPrompt && usageChargedForThisTurn,
           voiceSecondsCharged: usedVoiceSeconds,
         );
         return;
@@ -1469,9 +1478,10 @@ class AiAssistantProvider extends ChangeNotifier {
         workflowSteps: (data['workflowSteps'] as List<dynamic>?)
             ?.whereType<Map<String, dynamic>>()
             .toList(),
-        clarificationQuestions: (data['clarificationQuestions'] as List<dynamic>?)
-            ?.map((e) => e.toString())
-            .toList(),
+        clarificationQuestions:
+            (data['clarificationQuestions'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toList(),
         createdAt: DateTime.now(),
       );
 
@@ -1502,9 +1512,7 @@ class AiAssistantProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _releaseFailedOrCancelledUsage({
-    int voiceSeconds = 0,
-  }) async {
+  Future<void> _releaseFailedOrCancelledUsage({int voiceSeconds = 0}) async {
     final released = await AiApiService.releaseUsage(
       messages: 1,
       voiceSeconds: voiceSeconds,
@@ -1512,8 +1520,14 @@ class AiAssistantProvider extends ChangeNotifier {
     if (released != null) {
       _usage = released;
     } else if (_usage != null) {
-      final nextUsed = (_usage!.messagesUsed - 1).clamp(0, _usage!.dailyMessageLimit);
-      final nextRemaining = (_usage!.messagesRemaining + 1).clamp(0, _usage!.dailyMessageLimit);
+      final nextUsed = (_usage!.messagesUsed - 1).clamp(
+        0,
+        _usage!.dailyMessageLimit,
+      );
+      final nextRemaining = (_usage!.messagesRemaining + 1).clamp(
+        0,
+        _usage!.dailyMessageLimit,
+      );
       _usage = AssistantUsageModel(
         plan: _usage!.plan,
         tierName: _usage!.tierName,
@@ -1548,7 +1562,9 @@ class AiAssistantProvider extends ChangeNotifier {
     String? existingMessageId,
   }) async {
     final inputFile = files.first;
-    final additionalFiles = files.length > 1 ? files.sublist(1) : const <File>[];
+    final additionalFiles = files.length > 1
+        ? files.sublist(1)
+        : const <File>[];
     final assistantMsgId =
         existingMessageId ?? 'msg_${DateTime.now().millisecondsSinceEpoch}';
 
@@ -1564,7 +1580,9 @@ class AiAssistantProvider extends ChangeNotifier {
     };
 
     if (existingMessageId != null) {
-      final existingIdx = _messages.indexWhere((m) => m.id == existingMessageId);
+      final existingIdx = _messages.indexWhere(
+        (m) => m.id == existingMessageId,
+      );
       if (existingIdx != -1) {
         _messages[existingIdx] = _messages[existingIdx].copyWith(
           content: toolIntent.acknowledgment,
@@ -1609,7 +1627,8 @@ class AiAssistantProvider extends ChangeNotifier {
       final idx = _messages.indexWhere((m) => m.id == assistantMsgId);
       if (idx != -1) {
         // Verify output files actually exist on disk before reporting completion
-        bool outputVerified = execResult.success &&
+        bool outputVerified =
+            execResult.success &&
             execResult.outputFilePath != null &&
             File(execResult.outputFilePath!).existsSync() &&
             File(execResult.outputFilePath!).lengthSync() > 0;
@@ -1629,7 +1648,9 @@ class AiAssistantProvider extends ChangeNotifier {
           } else {
             for (final gf in genFiles) {
               final p = gf['path']?.toString() ?? '';
-              if (p.isEmpty || !File(p).existsSync() || File(p).lengthSync() <= 0) {
+              if (p.isEmpty ||
+                  !File(p).existsSync() ||
+                  File(p).lengthSync() <= 0) {
                 outputVerified = false;
                 break;
               }
@@ -1642,7 +1663,8 @@ class AiAssistantProvider extends ChangeNotifier {
             outputVerified &&
             !execResult.targetMet &&
             toolIntent.params['acceptSmallest'] != true) {
-          final explanation = execResult.targetExplanation ??
+          final explanation =
+              execResult.targetExplanation ??
               'The requested target size could not be reached without destroying readability.';
           final opId = _nextOperationId('pdf_compress');
           _activeOperations[opId] = {
@@ -1661,7 +1683,8 @@ class AiAssistantProvider extends ChangeNotifier {
               'status': 'AWAITING_COMPRESS_CONFIRMATION',
               'pendingOutputPath': execResult.outputFilePath,
               'pendingOutputName': execResult.outputFileName,
-              'originalSize': execResult.originalFileSize ?? inputFile.lengthSync(),
+              'originalSize':
+                  execResult.originalFileSize ?? inputFile.lengthSync(),
               if (execResult.requestedTargetSizeBytes != null)
                 'requestedSize': execResult.requestedTargetSizeBytes,
               'outputSize': execResult.outputFileSize,
@@ -1708,7 +1731,8 @@ class AiAssistantProvider extends ChangeNotifier {
               'status': 'COMPLETED',
             },
           );
-          if (execResult.toolId == 'pdf_reader' && execResult.outputFilePath != null) {
+          if (execResult.toolId == 'pdf_reader' &&
+              execResult.outputFilePath != null) {
             _pendingWorkspaceLaunch = {
               'toolId': 'pdf_reader',
               'filePath': execResult.outputFilePath,
@@ -1721,11 +1745,13 @@ class AiAssistantProvider extends ChangeNotifier {
                 toolId: execResult.toolId,
                 toolName: execResult.toolName,
                 originalFileName: inName,
-                generatedFileName: execResult.outputFileName ??
+                generatedFileName:
+                    execResult.outputFileName ??
                     execResult.outputFilePath!.split(RegExp(r'[/\\]')).last,
                 outputFilePath: execResult.outputFilePath!,
                 fileSizeBytes: execResult.outputFileSize ?? 0,
-                textPreview: execResult.textContent ?? execResult.completionMessage,
+                textPreview:
+                    execResult.textContent ?? execResult.completionMessage,
                 storageTarget: 'Local Vault',
               ),
             );
@@ -1803,9 +1829,7 @@ class AiAssistantProvider extends ChangeNotifier {
         );
       }
       if (releaseUsageOnFailure) {
-        await _releaseFailedOrCancelledUsage(
-          voiceSeconds: voiceSecondsCharged,
-        );
+        await _releaseFailedOrCancelledUsage(voiceSeconds: voiceSecondsCharged);
       }
     } finally {
       await _persistCurrentConversation();
@@ -1821,8 +1845,11 @@ class AiAssistantProvider extends ChangeNotifier {
     final toolId = toolCall['toolId']?.toString() ?? '';
     if (toolId.isEmpty) return;
 
-    final inputPath = toolCall['inputFilePath']?.toString() ?? _attachedDocumentLocalPath;
-    if (inputPath == null || inputPath.isEmpty || !File(inputPath).existsSync()) {
+    final inputPath =
+        toolCall['inputFilePath']?.toString() ?? _attachedDocumentLocalPath;
+    if (inputPath == null ||
+        inputPath.isEmpty ||
+        !File(inputPath).existsSync()) {
       final idx = _messages.indexWhere((m) => m.id == failedMessage.id);
       if (idx != -1) {
         _messages[idx] = _messages[idx].copyWith(
@@ -1845,8 +1872,8 @@ class AiAssistantProvider extends ChangeNotifier {
     final params = paramsRaw is Map<String, dynamic>
         ? paramsRaw
         : (paramsRaw is Map
-            ? Map<String, dynamic>.from(paramsRaw)
-            : const <String, dynamic>{});
+              ? Map<String, dynamic>.from(paramsRaw)
+              : const <String, dynamic>{});
 
     if (toolId == 'add-shapes' || toolId == 'pdf_add_shapes') {
       _addInteractiveToolPrompt(
@@ -1902,17 +1929,21 @@ class AiAssistantProvider extends ChangeNotifier {
   }) async {
     if (_isSending) return;
     final msgIdx = _messages.indexWhere((m) => m.id == messageId);
-    if (msgIdx == -1 || _messages[msgIdx].status != 'AWAITING_COMPRESS_PARAMS') {
+    if (msgIdx == -1 ||
+        _messages[msgIdx].status != 'AWAITING_COMPRESS_PARAMS') {
       return;
     }
 
     final expectedOpId = _messages[msgIdx].toolCall?['operationId']?.toString();
     final resolvedOpId = operationId ?? expectedOpId;
     if (expectedOpId != null &&
-        (resolvedOpId != expectedOpId || !_activeOperations.containsKey(expectedOpId))) {
+        (resolvedOpId != expectedOpId ||
+            !_activeOperations.containsKey(expectedOpId))) {
       return;
     }
-    final activeOp = expectedOpId != null ? _activeOperations[expectedOpId] : null;
+    final activeOp = expectedOpId != null
+        ? _activeOperations[expectedOpId]
+        : null;
     if (activeOp != null && activeOp['filePath'] != filePath) {
       return;
     }
@@ -1949,11 +1980,7 @@ class AiAssistantProvider extends ChangeNotifier {
     _pendingToolIntent = null;
     notifyListeners();
     try {
-      await _executeToolInChat(
-        intent,
-        [file],
-        existingMessageId: messageId,
-      );
+      await _executeToolInChat(intent, [file], existingMessageId: messageId);
     } finally {
       _isSending = false;
       notifyListeners();
@@ -1978,10 +2005,13 @@ class AiAssistantProvider extends ChangeNotifier {
     final expectedOpId = _messages[msgIdx].toolCall?['operationId']?.toString();
     final resolvedOpId = operationId ?? expectedOpId;
     if (expectedOpId != null &&
-        (resolvedOpId != expectedOpId || !_activeOperations.containsKey(expectedOpId))) {
+        (resolvedOpId != expectedOpId ||
+            !_activeOperations.containsKey(expectedOpId))) {
       return;
     }
-    final activeOp = expectedOpId != null ? _activeOperations[expectedOpId] : null;
+    final activeOp = expectedOpId != null
+        ? _activeOperations[expectedOpId]
+        : null;
     if (activeOp != null && activeOp['filePath'] != filePath) {
       return;
     }
@@ -2019,11 +2049,7 @@ class AiAssistantProvider extends ChangeNotifier {
     _pendingToolIntent = null;
     notifyListeners();
     try {
-      await _executeToolInChat(
-        intent,
-        [file],
-        existingMessageId: messageId,
-      );
+      await _executeToolInChat(intent, [file], existingMessageId: messageId);
     } finally {
       _isSending = false;
       notifyListeners();
@@ -2105,9 +2131,14 @@ class AiAssistantProvider extends ChangeNotifier {
       'toolId': toolId,
       'toolName': tc['toolName']?.toString() ?? toolId,
       'label': tc['label']?.toString() ?? toolId,
-      'inputFilePath': tc['inputFilePath']?.toString() ?? _attachedDocumentLocalPath ?? '',
-      'fileName': tc['fileName']?.toString() ?? _attachedDocumentTitle ?? 'Document.pdf',
-      'originalSizeBytes': tc['originalSizeBytes'] ?? _attachedDocumentSizeBytes ?? 0,
+      'inputFilePath':
+          tc['inputFilePath']?.toString() ?? _attachedDocumentLocalPath ?? '',
+      'fileName':
+          tc['fileName']?.toString() ??
+          _attachedDocumentTitle ??
+          'Document.pdf',
+      'originalSizeBytes':
+          tc['originalSizeBytes'] ?? _attachedDocumentSizeBytes ?? 0,
       'prefillParams': tc['prefillParams'] is Map
           ? Map<String, dynamic>.from(tc['prefillParams'] as Map)
           : const <String, dynamic>{},
@@ -2133,7 +2164,9 @@ class AiAssistantProvider extends ChangeNotifier {
     final idx = _messages.indexWhere((m) => m.id == messageId);
     final convId = _currentConversation?.id ?? '';
     final updated = AiMessageModel(
-      id: idx != -1 ? _messages[idx].id : 'msg_${DateTime.now().millisecondsSinceEpoch}',
+      id: idx != -1
+          ? _messages[idx].id
+          : 'msg_${DateTime.now().millisecondsSinceEpoch}',
       conversationId: convId,
       sender: 'ASSISTANT',
       content: success
@@ -2183,10 +2216,13 @@ class AiAssistantProvider extends ChangeNotifier {
     final expectedOpId = _messages[msgIdx].toolCall?['operationId']?.toString();
     final resolvedOpId = operationId ?? expectedOpId;
     if (expectedOpId != null &&
-        (resolvedOpId != expectedOpId || !_activeOperations.containsKey(expectedOpId))) {
+        (resolvedOpId != expectedOpId ||
+            !_activeOperations.containsKey(expectedOpId))) {
       return;
     }
-    final activeOp = expectedOpId != null ? _activeOperations[expectedOpId] : null;
+    final activeOp = expectedOpId != null
+        ? _activeOperations[expectedOpId]
+        : null;
     final isMultiFile = _isMultiFileTool(toolId);
     if (!isMultiFile &&
         toolId != 'pdf_scan_to_pdf' &&
@@ -2267,13 +2303,15 @@ class AiAssistantProvider extends ChangeNotifier {
   }) async {
     if (_isSending) return;
     final msgIdx = _messages.indexWhere((m) => m.id == messageId);
-    if (msgIdx == -1 || _messages[msgIdx].status != 'AWAITING_TRANSLATE_PARAMS') {
+    if (msgIdx == -1 ||
+        _messages[msgIdx].status != 'AWAITING_TRANSLATE_PARAMS') {
       return;
     }
     final expectedOpId = _messages[msgIdx].toolCall?['operationId']?.toString();
     final resolvedOpId = operationId ?? expectedOpId;
     if (expectedOpId != null &&
-        (resolvedOpId != expectedOpId || !_activeOperations.containsKey(expectedOpId))) {
+        (resolvedOpId != expectedOpId ||
+            !_activeOperations.containsKey(expectedOpId))) {
       return;
     }
     final file = File(filePath);
@@ -2305,11 +2343,7 @@ class AiAssistantProvider extends ChangeNotifier {
     _isSending = true;
     notifyListeners();
     try {
-      await _executeToolInChat(
-        intent,
-        [file],
-        existingMessageId: messageId,
-      );
+      await _executeToolInChat(intent, [file], existingMessageId: messageId);
     } finally {
       _isSending = false;
       notifyListeners();
@@ -2325,7 +2359,8 @@ class AiAssistantProvider extends ChangeNotifier {
 
     final origSize = (tc['originalSize'] as num?)?.toInt() ?? 0;
     final requestedSize = (tc['requestedSize'] as num?)?.toInt();
-    final outSize = (tc['outputSize'] as num?)?.toInt() ?? File(outPath).lengthSync();
+    final outSize =
+        (tc['outputSize'] as num?)?.toInt() ?? File(outPath).lengthSync();
     final reduction = (tc['reductionPercentage'] as num?)?.toDouble() ?? 0.0;
 
     final opId = tc['operationId']?.toString();
@@ -2357,7 +2392,11 @@ class AiAssistantProvider extends ChangeNotifier {
   }
 
   /// Cancels an interactive tool prompt or unachievable compression confirmation.
-  void switchPendingTool(AiMessageModel msg, String targetToolId, String filePath) {
+  void switchPendingTool(
+    AiMessageModel msg,
+    String targetToolId,
+    String filePath,
+  ) {
     final opId = msg.toolCall?['operationId']?.toString();
     if (opId != null) _activeOperations.remove(opId);
     final idx = _messages.indexWhere((m) => m.id == msg.id);
@@ -2400,10 +2439,7 @@ class AiAssistantProvider extends ChangeNotifier {
         status: 'CANCELLED',
         clearExecutionStage: true,
         clearConvertedFilePath: true,
-        toolCall: {
-          ...?tc,
-          'status': 'CANCELLED',
-        },
+        toolCall: {...?tc, 'status': 'CANCELLED'},
       );
       notifyListeners();
     }
@@ -2459,14 +2495,16 @@ class AiAssistantProvider extends ChangeNotifier {
     final File targetFile = resolvedFiles.first;
 
     // Compress PDF and Split PDF must always show their fresh configuration cards first
-    final hasValidCompressTarget = (params?['targetSizeBytes'] as num?)?.toInt() != null &&
+    final hasValidCompressTarget =
+        (params?['targetSizeBytes'] as num?)?.toInt() != null &&
         (params?['targetSizeBytes'] as num?)!.toInt() > 0;
     if (toolId == 'pdf_compress' &&
         (params?['confirmed'] != true || !hasValidCompressTarget)) {
       _isSending = false;
       _pendingToolIntent = null;
       final opId = _nextOperationId('pdf_compress');
-      final msgId = 'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
+      final msgId =
+          'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
       _activeOperations[opId] = {
         'toolId': 'pdf_compress',
         'filePath': targetFile.path,
@@ -2499,7 +2537,8 @@ class AiAssistantProvider extends ChangeNotifier {
     }
 
     final splitModeParam = params?['splitMode']?.toString() ?? '';
-    final hasValidSplitMode = splitModeParam == 'every_page' ||
+    final hasValidSplitMode =
+        splitModeParam == 'every_page' ||
         splitModeParam == 'two_halves' ||
         ((splitModeParam == 'by_range' || splitModeParam == 'custom_ranges') &&
             ((params?['rangeString']?.toString().trim().isNotEmpty ?? false) ||
@@ -2510,7 +2549,8 @@ class AiAssistantProvider extends ChangeNotifier {
       _isSending = false;
       _pendingToolIntent = null;
       final opId = _nextOperationId('pdf_split');
-      final msgId = 'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
+      final msgId =
+          'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
       _activeOperations[opId] = {
         'toolId': 'pdf_split',
         'filePath': targetFile.path,
@@ -2546,7 +2586,8 @@ class AiAssistantProvider extends ChangeNotifier {
       _isSending = false;
       _pendingToolIntent = null;
       final opId = _nextOperationId('pdf_translate');
-      final msgId = 'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
+      final msgId =
+          'msg_${DateTime.now().millisecondsSinceEpoch}_$_operationSeq';
       _activeOperations[opId] = {
         'toolId': 'pdf_translate',
         'filePath': targetFile.path,
@@ -2641,7 +2682,7 @@ class AiAssistantProvider extends ChangeNotifier {
 
     try {
       final additionalFiles = file == null
-          ? attachedLocalFiles.where((f) => f.path != targetFile!.path).toList()
+          ? attachedLocalFiles.where((f) => f.path != targetFile.path).toList()
           : const <File>[];
       final execResult = await AiToolOrchestrator.executeTool(
         toolId: toolId,
@@ -2651,9 +2692,7 @@ class AiAssistantProvider extends ChangeNotifier {
         onStageChange: (stage) {
           final idx = _messages.indexWhere((m) => m.id == assistantMsgId);
           if (idx != -1) {
-            _messages[idx] = _messages[idx].copyWith(
-              executionStage: stage,
-            );
+            _messages[idx] = _messages[idx].copyWith(executionStage: stage);
             notifyListeners();
           }
         },
@@ -2674,14 +2713,16 @@ class AiAssistantProvider extends ChangeNotifier {
             toolCall: {
               'toolId': execResult.toolId,
               'toolName': execResult.toolName,
-              'originalSize': execResult.originalFileSize ?? targetFile.lengthSync(),
+              'originalSize':
+                  execResult.originalFileSize ?? targetFile.lengthSync(),
               'outputSize': execResult.outputFileSize,
               'reductionPercentage': execResult.reductionPercentage,
               'status': 'COMPLETED',
             },
           );
           // Context chaining:
-          if (execResult.toolId == 'pdf_reader' && execResult.outputFilePath != null) {
+          if (execResult.toolId == 'pdf_reader' &&
+              execResult.outputFilePath != null) {
             _pendingWorkspaceLaunch = {
               'toolId': 'pdf_reader',
               'filePath': execResult.outputFilePath,
@@ -2694,11 +2735,13 @@ class AiAssistantProvider extends ChangeNotifier {
                 toolId: execResult.toolId,
                 toolName: execResult.toolName,
                 originalFileName: originalName,
-                generatedFileName: execResult.outputFileName ??
+                generatedFileName:
+                    execResult.outputFileName ??
                     execResult.outputFilePath!.split(RegExp(r'[/\\]')).last,
                 outputFilePath: execResult.outputFilePath!,
                 fileSizeBytes: execResult.outputFileSize ?? 0,
-                textPreview: execResult.textContent ?? execResult.completionMessage,
+                textPreview:
+                    execResult.textContent ?? execResult.completionMessage,
                 storageTarget: 'Local Vault',
               ),
             );
@@ -2722,7 +2765,9 @@ class AiAssistantProvider extends ChangeNotifier {
               'toolName': toolId,
               'params': params ?? const <String, dynamic>{},
               'inputFilePath': targetFile.path,
-              'additionalFilePaths': additionalFiles.map((f) => f.path).toList(),
+              'additionalFilePaths': additionalFiles
+                  .map((f) => f.path)
+                  .toList(),
               'status': 'FAILED',
               'errorMessage': errMsg,
               if (execResult.extraData != null) ...execResult.extraData!,
@@ -2808,12 +2853,15 @@ class AiAssistantProvider extends ChangeNotifier {
   }
 
   /// Downloads a missing offline ML Kit translation model and retries the failed translation.
-  Future<void> downloadTranslationModelAndRetry(AiMessageModel failedMessage) async {
+  Future<void> downloadTranslationModelAndRetry(
+    AiMessageModel failedMessage,
+  ) async {
     if (_isSending) return;
     final toolCall = failedMessage.toolCall;
     if (toolCall == null) return;
     final langCode = toolCall['missingOfflineLanguageCode']?.toString() ?? '';
-    final langName = toolCall['missingOfflineLanguageName']?.toString() ?? langCode;
+    final langName =
+        toolCall['missingOfflineLanguageName']?.toString() ?? langCode;
     if (langCode.isEmpty) return;
 
     final lang = findLanguageByCode(langCode);
@@ -2837,7 +2885,8 @@ class AiAssistantProvider extends ChangeNotifier {
       if (!ok) {
         if (idx != -1) {
           _messages[idx] = _messages[idx].copyWith(
-            content: '❌ Could not download the offline model for $langName. Please check your connection and storage.',
+            content:
+                '❌ Could not download the offline model for $langName. Please check your connection and storage.',
             status: 'FAILED',
             clearExecutionStage: true,
           );
@@ -2860,7 +2909,10 @@ class AiAssistantProvider extends ChangeNotifier {
   }
 
   /// Renames an existing conversation locally and in memory
-  Future<void> renameConversation(String conversationId, String newTitle) async {
+  Future<void> renameConversation(
+    String conversationId,
+    String newTitle,
+  ) async {
     final trimmed = newTitle.trim();
     if (trimmed.isEmpty) return;
     final idx = _conversations.indexWhere((c) => c.id == conversationId);

@@ -27,8 +27,12 @@ class _FakePathProvider extends Fake
   Future<String?> getTemporaryPath() async => rootPath;
 }
 
-Future<File> _createSamplePdf(Directory dir, String name, int pages,
-    {bool withAnnotation = false}) async {
+Future<File> _createSamplePdf(
+  Directory dir,
+  String name,
+  int pages, {
+  bool withAnnotation = false,
+}) async {
   final doc = sf.PdfDocument();
   final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 14);
   for (int i = 0; i < pages; i++) {
@@ -70,12 +74,16 @@ void _assertValidPdf(String? path, {int? expectedPages}) {
   }
 }
 
-File _createZipWithEntries(Directory dir, String name, Map<String, List<int>> entries) {
+File _createZipWithEntries(
+  Directory dir,
+  String name,
+  Map<String, List<int>> entries,
+) {
   final archive = Archive();
   entries.forEach((entryName, data) {
     archive.addFile(ArchiveFile(entryName, data.length, data));
   });
-  final encoded = ZipEncoder().encode(archive)!;
+  final encoded = ZipEncoder().encode(archive);
   final f = File('${dir.path}/$name');
   f.writeAsBytesSync(encoded, flush: true);
   return f;
@@ -102,34 +110,112 @@ void main() {
 
   group('Assigned 24 Tools (49-72) Intent & Feature Mapping', () {
     test('Detects English, Tamil, and Thanglish intents for all 24 tools', () {
-      expect(AiToolOrchestrator.detectIntent('flip pdf horizontally')?.toolId, 'pdf_flip');
+      expect(
+        AiToolOrchestrator.detectIntent('flip pdf horizontally')?.toolId,
+        'pdf_flip',
+      );
       expect(AiToolOrchestrator.detectIntent('flip pannu')?.toolId, 'pdf_flip');
-      expect(AiToolOrchestrator.detectIntent('convert to grayscale')?.toolId, 'pdf_grayscale');
-      expect(AiToolOrchestrator.detectIntent('add header and footer')?.toolId, 'pdf_header_footer');
-      expect(AiToolOrchestrator.detectIntent('header podu')?.toolId, 'pdf_header_footer');
-      expect(AiToolOrchestrator.detectIntent('make 4-up pdf')?.toolId, 'pdf_nup');
-      expect(AiToolOrchestrator.detectIntent('rename pdf to FinalReport')?.toolId, 'pdf_rename');
-      expect(AiToolOrchestrator.detectIntent('peru mathu')?.toolId, 'pdf_rename');
-      expect(AiToolOrchestrator.detectIntent('resize pdf to a4')?.toolId, 'pdf_resize');
-      expect(AiToolOrchestrator.detectIntent('remove annotations')?.toolId, 'pdf_remove_annotations');
-      expect(AiToolOrchestrator.detectIntent('deskew scanned pdf')?.toolId, 'pdf_deskew');
-      expect(AiToolOrchestrator.detectIntent('convert pdf to png')?.toolId, 'pdf_to_png');
-      expect(AiToolOrchestrator.detectIntent('convert txt to pdf')?.toolId, 'txt_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert rtf to pdf')?.toolId, 'rtf_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert hwp to pdf')?.toolId, 'hwp_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert epub to pdf')?.toolId, 'epub_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert zip to pdf')?.toolId, 'zip_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert csv to pdf')?.toolId, 'csv_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert pages to pdf')?.toolId, 'pages_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert odt to pdf')?.toolId, 'odt_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert ods to pdf')?.toolId, 'ods_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('convert odp to pdf')?.toolId, 'odp_to_pdf');
-      expect(AiToolOrchestrator.detectIntent('annotate pdf')?.toolId, 'pdf_annotator');
-      expect(AiToolOrchestrator.detectIntent('open pdf reader')?.toolId, 'pdf_reader');
+      expect(
+        AiToolOrchestrator.detectIntent('convert to grayscale')?.toolId,
+        'pdf_grayscale',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('add header and footer')?.toolId,
+        'pdf_header_footer',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('header podu')?.toolId,
+        'pdf_header_footer',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('make 4-up pdf')?.toolId,
+        'pdf_nup',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('rename pdf to FinalReport')?.toolId,
+        'pdf_rename',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('peru mathu')?.toolId,
+        'pdf_rename',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('resize pdf to a4')?.toolId,
+        'pdf_resize',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('remove annotations')?.toolId,
+        'pdf_remove_annotations',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('deskew scanned pdf')?.toolId,
+        'pdf_deskew',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert pdf to png')?.toolId,
+        'pdf_to_png',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert txt to pdf')?.toolId,
+        'txt_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert rtf to pdf')?.toolId,
+        'rtf_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert hwp to pdf')?.toolId,
+        'hwp_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert epub to pdf')?.toolId,
+        'epub_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert zip to pdf')?.toolId,
+        'zip_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert csv to pdf')?.toolId,
+        'csv_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert pages to pdf')?.toolId,
+        'pages_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert odt to pdf')?.toolId,
+        'odt_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert ods to pdf')?.toolId,
+        'ods_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('convert odp to pdf')?.toolId,
+        'odp_to_pdf',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('annotate pdf')?.toolId,
+        'pdf_annotator',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('open pdf reader')?.toolId,
+        'pdf_reader',
+      );
       expect(AiToolOrchestrator.detectIntent('share pdf')?.toolId, 'pdf_share');
-      expect(AiToolOrchestrator.detectIntent('request signatures')?.toolId, 'request_signatures');
-      expect(AiToolOrchestrator.detectIntent('generate questions from pdf')?.toolId, 'ai_question_generator');
-      expect(AiToolOrchestrator.detectIntent('questions podu')?.toolId, 'ai_question_generator');
+      expect(
+        AiToolOrchestrator.detectIntent('request signatures')?.toolId,
+        'request_signatures',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('generate questions from pdf')?.toolId,
+        'ai_question_generator',
+      );
+      expect(
+        AiToolOrchestrator.detectIntent('questions podu')?.toolId,
+        'ai_question_generator',
+      );
     });
 
     test('Maps feature IDs (underscore and hyphenated) for all 24 tools', () {
@@ -201,7 +287,12 @@ void main() {
       final res = await AiToolOrchestrator.executeTool(
         toolId: 'pdf_nup',
         inputFile: pdf,
-        params: {'confirmed': true, 'layout': 'twoUp', 'standard': 'a4', 'drawBorders': true},
+        params: {
+          'confirmed': true,
+          'layout': 'twoUp',
+          'standard': 'a4',
+          'drawBorders': true,
+        },
       );
       expect(res.success, isTrue, reason: res.errorMessage);
       _assertValidPdf(res.outputFilePath, expectedPages: 1);
@@ -225,14 +316,23 @@ void main() {
       final res = await AiToolOrchestrator.executeTool(
         toolId: 'pdf_resize',
         inputFile: pdf,
-        params: {'confirmed': true, 'standard': 'letter', 'orientation': 'portrait'},
+        params: {
+          'confirmed': true,
+          'standard': 'letter',
+          'orientation': 'portrait',
+        },
       );
       expect(res.success, isTrue, reason: res.errorMessage);
       _assertValidPdf(res.outputFilePath, expectedPages: 1);
     });
 
     test('55. Remove Annotations removes embedded annotations', () async {
-      final pdf = await _createSamplePdf(tempDir, 'annot_src.pdf', 1, withAnnotation: true);
+      final pdf = await _createSamplePdf(
+        tempDir,
+        'annot_src.pdf',
+        1,
+        withAnnotation: true,
+      );
       final res = await AiToolOrchestrator.executeTool(
         toolId: 'pdf_remove_annotations',
         inputFile: pdf,
@@ -243,7 +343,8 @@ void main() {
     });
 
     test('58. TXT to PDF & 63. CSV to PDF & 59. RTF to PDF', () async {
-      final txt = File('${tempDir.path}/sample.txt')..writeAsStringSync('Hello Vertex Docs!\nLine 2.');
+      final txt = File('${tempDir.path}/sample.txt')
+        ..writeAsStringSync('Hello Vertex Docs!\nLine 2.');
       final txtRes = await AiToolOrchestrator.executeTool(
         toolId: 'txt_to_pdf',
         inputFile: txt,
@@ -251,7 +352,8 @@ void main() {
       expect(txtRes.success, isTrue, reason: txtRes.errorMessage);
       _assertValidPdf(txtRes.outputFilePath);
 
-      final csv = File('${tempDir.path}/sample.csv')..writeAsStringSync('Name,Role\nAnu,Tester\nDev,Engineer');
+      final csv = File('${tempDir.path}/sample.csv')
+        ..writeAsStringSync('Name,Role\nAnu,Tester\nDev,Engineer');
       final csvRes = await AiToolOrchestrator.executeTool(
         toolId: 'csv_to_pdf',
         inputFile: csv,
@@ -260,7 +362,9 @@ void main() {
       _assertValidPdf(csvRes.outputFilePath);
 
       final rtf = File('${tempDir.path}/sample.rtf')
-        ..writeAsStringSync(r'{\rtf1\ansi{\b Vertex Docs} RTF test paragraph.\par Second line.}');
+        ..writeAsStringSync(
+          r'{\rtf1\ansi{\b Vertex Docs} RTF test paragraph.\par Second line.}',
+        );
       final rtfRes = await AiToolOrchestrator.executeTool(
         toolId: 'rtf_to_pdf',
         inputFile: rtf,
@@ -269,67 +373,109 @@ void main() {
       _assertValidPdf(rtfRes.outputFilePath);
     });
 
-    test('60. HWPX, 61. EPUB, 62. ZIP, 65. ODT, 66. ODS, 67. ODP to PDF', () async {
-      final hwpx = _createZipWithEntries(tempDir, 'sample.hwpx', {
-        'Contents/section0.xml': utf8.encode('<hs:sec><hp:p><hp:run><hp:t>Hangul Test</hp:t></hp:run></hp:p></hs:sec>'),
-      });
-      final hwpRes = await AiToolOrchestrator.executeTool(toolId: 'hwp_to_pdf', inputFile: hwpx);
-      expect(hwpRes.success, isTrue, reason: hwpRes.errorMessage);
-      _assertValidPdf(hwpRes.outputFilePath);
+    test(
+      '60. HWPX, 61. EPUB, 62. ZIP, 65. ODT, 66. ODS, 67. ODP to PDF',
+      () async {
+        final hwpx = _createZipWithEntries(tempDir, 'sample.hwpx', {
+          'Contents/section0.xml': utf8.encode(
+            '<hs:sec><hp:p><hp:run><hp:t>Hangul Test</hp:t></hp:run></hp:p></hs:sec>',
+          ),
+        });
+        final hwpRes = await AiToolOrchestrator.executeTool(
+          toolId: 'hwp_to_pdf',
+          inputFile: hwpx,
+        );
+        expect(hwpRes.success, isTrue, reason: hwpRes.errorMessage);
+        _assertValidPdf(hwpRes.outputFilePath);
 
-      final epub = _createZipWithEntries(tempDir, 'sample.epub', {
-        'mimetype': utf8.encode('application/epub+zip'),
-        'META-INF/container.xml': utf8.encode(
-          '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
-        ),
-        'OEBPS/content.opf': utf8.encode(
-          '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>',
-        ),
-        'OEBPS/ch1.xhtml': utf8.encode('<html><body><h1>Chapter 1</h1><p>Hello EPUB</p></body></html>'),
-      });
-      final epubRes = await AiToolOrchestrator.executeTool(toolId: 'epub_to_pdf', inputFile: epub);
-      expect(epubRes.success, isTrue, reason: epubRes.errorMessage);
-      _assertValidPdf(epubRes.outputFilePath);
+        final epub = _createZipWithEntries(tempDir, 'sample.epub', {
+          'mimetype': utf8.encode('application/epub+zip'),
+          'META-INF/container.xml': utf8.encode(
+            '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+          ),
+          'OEBPS/content.opf': utf8.encode(
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>',
+          ),
+          'OEBPS/ch1.xhtml': utf8.encode(
+            '<html><body><h1>Chapter 1</h1><p>Hello EPUB</p></body></html>',
+          ),
+        });
+        final epubRes = await AiToolOrchestrator.executeTool(
+          toolId: 'epub_to_pdf',
+          inputFile: epub,
+        );
+        expect(epubRes.success, isTrue, reason: epubRes.errorMessage);
+        _assertValidPdf(epubRes.outputFilePath);
 
-      final previewPdf = await _createSamplePdf(tempDir, 'pages_preview.pdf', 1);
-      final pages = _createZipWithEntries(tempDir, 'sample.pages', {
-        'QuickLook/Preview.pdf': previewPdf.readAsBytesSync(),
-      });
-      final pagesRes = await AiToolOrchestrator.executeTool(toolId: 'pages_to_pdf', inputFile: pages);
-      expect(pagesRes.success, isTrue, reason: pagesRes.errorMessage);
-      _assertValidPdf(pagesRes.outputFilePath, expectedPages: 1);
+        final previewPdf = await _createSamplePdf(
+          tempDir,
+          'pages_preview.pdf',
+          1,
+        );
+        final pages = _createZipWithEntries(tempDir, 'sample.pages', {
+          'QuickLook/Preview.pdf': previewPdf.readAsBytesSync(),
+        });
+        final pagesRes = await AiToolOrchestrator.executeTool(
+          toolId: 'pages_to_pdf',
+          inputFile: pages,
+        );
+        expect(pagesRes.success, isTrue, reason: pagesRes.errorMessage);
+        _assertValidPdf(pagesRes.outputFilePath, expectedPages: 1);
 
-      final zip = _createZipWithEntries(tempDir, 'sample.zip', {
-        'readme.txt': utf8.encode('Inside ZIP archive'),
-      });
-      final zipRes = await AiToolOrchestrator.executeTool(toolId: 'zip_to_pdf', inputFile: zip);
-      expect(zipRes.success, isTrue, reason: zipRes.errorMessage);
-      _assertValidPdf(zipRes.outputFilePath);
+        final zip = _createZipWithEntries(tempDir, 'sample.zip', {
+          'readme.txt': utf8.encode('Inside ZIP archive'),
+        });
+        final zipRes = await AiToolOrchestrator.executeTool(
+          toolId: 'zip_to_pdf',
+          inputFile: zip,
+        );
+        expect(zipRes.success, isTrue, reason: zipRes.errorMessage);
+        _assertValidPdf(zipRes.outputFilePath);
 
-      final odt = _createZipWithEntries(tempDir, 'sample.odt', {
-        'mimetype': utf8.encode('application/vnd.oasis.opendocument.text'),
-        'content.xml': utf8.encode('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:h>Title</text:h><text:p>ODT body text</text:p></office:text></office:body></office:document-content>'),
-      });
-      final odtRes = await AiToolOrchestrator.executeTool(toolId: 'odt_to_pdf', inputFile: odt);
-      expect(odtRes.success, isTrue, reason: odtRes.errorMessage);
-      _assertValidPdf(odtRes.outputFilePath);
+        final odt = _createZipWithEntries(tempDir, 'sample.odt', {
+          'mimetype': utf8.encode('application/vnd.oasis.opendocument.text'),
+          'content.xml': utf8.encode(
+            '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:h>Title</text:h><text:p>ODT body text</text:p></office:text></office:body></office:document-content>',
+          ),
+        });
+        final odtRes = await AiToolOrchestrator.executeTool(
+          toolId: 'odt_to_pdf',
+          inputFile: odt,
+        );
+        expect(odtRes.success, isTrue, reason: odtRes.errorMessage);
+        _assertValidPdf(odtRes.outputFilePath);
 
-      final ods = _createZipWithEntries(tempDir, 'sample.ods', {
-        'mimetype': utf8.encode('application/vnd.oasis.opendocument.spreadsheet'),
-        'content.xml': utf8.encode('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Sheet1"><table:table-row><table:table-cell><text:p>Col1</text:p></table:table-cell><table:table-cell><text:p>Col2</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>'),
-      });
-      final odsRes = await AiToolOrchestrator.executeTool(toolId: 'ods_to_pdf', inputFile: ods);
-      expect(odsRes.success, isTrue, reason: odsRes.errorMessage);
-      _assertValidPdf(odsRes.outputFilePath);
+        final ods = _createZipWithEntries(tempDir, 'sample.ods', {
+          'mimetype': utf8.encode(
+            'application/vnd.oasis.opendocument.spreadsheet',
+          ),
+          'content.xml': utf8.encode(
+            '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Sheet1"><table:table-row><table:table-cell><text:p>Col1</text:p></table:table-cell><table:table-cell><text:p>Col2</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>',
+          ),
+        });
+        final odsRes = await AiToolOrchestrator.executeTool(
+          toolId: 'ods_to_pdf',
+          inputFile: ods,
+        );
+        expect(odsRes.success, isTrue, reason: odsRes.errorMessage);
+        _assertValidPdf(odsRes.outputFilePath);
 
-      final odp = _createZipWithEntries(tempDir, 'sample.odp', {
-        'mimetype': utf8.encode('application/vnd.oasis.opendocument.presentation'),
-        'content.xml': utf8.encode('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:presentation><draw:page draw:name="Slide 1"><draw:frame><draw:text-box><text:p>Slide Title</text:p><text:p>Bullet 1</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>'),
-      });
-      final odpRes = await AiToolOrchestrator.executeTool(toolId: 'odp_to_pdf', inputFile: odp);
-      expect(odpRes.success, isTrue, reason: odpRes.errorMessage);
-      _assertValidPdf(odpRes.outputFilePath, expectedPages: 1);
-    });
+        final odp = _createZipWithEntries(tempDir, 'sample.odp', {
+          'mimetype': utf8.encode(
+            'application/vnd.oasis.opendocument.presentation',
+          ),
+          'content.xml': utf8.encode(
+            '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:presentation><draw:page draw:name="Slide 1"><draw:frame><draw:text-box><text:p>Slide Title</text:p><text:p>Bullet 1</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>',
+          ),
+        });
+        final odpRes = await AiToolOrchestrator.executeTool(
+          toolId: 'odp_to_pdf',
+          inputFile: odp,
+        );
+        expect(odpRes.success, isTrue, reason: odpRes.errorMessage);
+        _assertValidPdf(odpRes.outputFilePath, expectedPages: 1);
+      },
+    );
 
     test('68. PDF Annotator & 69. PDF Reader & 71. Request Signatures & 72. AI Question Generator', () async {
       final pdf = await _createSamplePdf(tempDir, 'interactive_src.pdf', 1);
@@ -359,28 +505,29 @@ void main() {
       );
       expect(unconfirmedSig.success, isFalse);
 
-      SignatureRequestService.createRequestOverride = ({
-        required Uint8List fileBytes,
-        required String fileName,
-        required String title,
-        String? message,
-        required SigningOrder signingOrder,
-        int expiresInDays = 14,
-        required List<SignatureRecipientItem> recipients,
-        required List<SignatureFieldItem> fields,
-      }) async {
-        return SignatureRequestItem(
-          id: 'sig_req_test_1',
-          title: title,
-          originalFileName: fileName,
-          status: RequestStatus.sent,
-          signingOrder: signingOrder,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-          recipients: recipients,
-          fields: fields,
-        );
-      };
+      SignatureRequestService.createRequestOverride =
+          ({
+            required Uint8List fileBytes,
+            required String fileName,
+            required String title,
+            String? message,
+            required SigningOrder signingOrder,
+            int expiresInDays = 14,
+            required List<SignatureRecipientItem> recipients,
+            required List<SignatureFieldItem> fields,
+          }) async {
+            return SignatureRequestItem(
+              id: 'sig_req_test_1',
+              title: title,
+              originalFileName: fileName,
+              status: RequestStatus.sent,
+              signingOrder: signingOrder,
+              createdAt: DateTime.now(),
+              updatedAt: DateTime.now(),
+              recipients: recipients,
+              fields: fields,
+            );
+          };
 
       final sigRes = await AiToolOrchestrator.executeTool(
         toolId: 'request_signatures',
