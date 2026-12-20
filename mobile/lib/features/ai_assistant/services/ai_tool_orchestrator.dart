@@ -427,11 +427,22 @@ class AiToolOrchestrator {
     }
 
     if (lower.contains('txt to pdf') || lower.contains('text to pdf')) {
-      return const DiscoveredToolIntent(
+      String? inlineText;
+      final colonIdx = prompt.indexOf(':');
+      final nlIdx = prompt.indexOf('\n');
+      if (colonIdx != -1 && colonIdx + 1 < prompt.length) {
+        final candidate = prompt.substring(colonIdx + 1).trim();
+        if (candidate.isNotEmpty) inlineText = candidate;
+      } else if (nlIdx != -1 && nlIdx + 1 < prompt.length) {
+        final candidate = prompt.substring(nlIdx + 1).trim();
+        if (candidate.isNotEmpty) inlineText = candidate;
+      }
+      return DiscoveredToolIntent(
         toolId: 'txt_to_pdf',
         toolName: 'Text to PDF',
         label: 'Convert Text to PDF',
         category: 'convert_to',
+        params: inlineText != null ? {'inlineText': inlineText} : const {},
         targetFormat: 'pdf',
         acknowledgment: "I'll format your plain text into a PDF document.",
       );
@@ -456,12 +467,18 @@ class AiToolOrchestrator {
         lower.contains('make smaller') ||
         lower.contains('shrink')) {
       String level = 'medium';
-      if (lower.contains('high') || lower.contains('maximum') || lower.contains('extreme')) {
+      if (lower.contains('extreme') || lower.contains('ultra') || lower.contains('minimum')) {
+        level = 'extreme';
+      } else if (lower.contains('high') || lower.contains('maximum')) {
         level = 'high';
       } else if (lower.contains('low') || lower.contains('light')) {
         level = 'low';
       }
-      final compressParams = <String, dynamic>{'level': level};
+      final compressParams = <String, dynamic>{
+        'level': level,
+        if (lower.contains('grayscale') || lower.contains('black and white'))
+          'grayscale': true,
+      };
       final sizeMatch = RegExp(r'(\d+(?:\.\d+)?)\s*(kb|mb)\b').firstMatch(lower);
       if (sizeMatch != null) {
         final numVal = double.tryParse(sizeMatch.group(1) ?? '');
@@ -2932,13 +2949,19 @@ class AiToolOrchestrator {
               ? CompressionPreset.low
               : (levelStr == 'high'
                   ? CompressionPreset.high
-                  : CompressionPreset.medium);
+                  : (levelStr == 'extreme'
+                      ? CompressionPreset.extreme
+                      : CompressionPreset.medium));
+          final useGray = params['grayscale'] == true;
+          final baseAdv = AdvancedCompressionSettings.fromPreset(preset);
           final res = await CompressPdfEngine.executeSmartCompression(
             file: inputFile,
             config: CompressPdfConfig(
               preset: preset,
               targetSizeBytes: targetSizeBytes,
-              advanced: AdvancedCompressionSettings.fromPreset(preset),
+              advanced: useGray
+                  ? baseAdv.copyWith(convertToGrayscale: true)
+                  : baseAdv,
             ),
             outputTitle: '${cleanBaseName}_Compressed_${DateTime.now().millisecondsSinceEpoch % 10000}',
           );
@@ -3692,9 +3715,13 @@ class AiToolOrchestrator {
           );
           final pnFormat = params['format']?.toString() ?? 'Page {n} of {total}';
           final pnStart = (params['startNumber'] as num?)?.toInt() ?? 1;
+          final pnFontFamily = params['fontFamily']?.toString() ?? 'Helvetica';
           final pnFontSize = (params['fontSize'] as num?)?.toDouble() ?? 12.0;
+          final pnMargin = (params['margin'] as num?)?.toDouble() ?? 24.0;
           final pnColorVal = (params['colorValue'] as num?)?.toInt();
-          final pnColor = pnColorVal != null ? Color(pnColorVal) : const Color(0xFF000000);
+          final pnColor = pnColorVal != null ? Color(pnColorVal) : const Color(0xFF16A34A);
+          final pnBgColorVal = (params['backgroundColorValue'] as num?)?.toInt();
+          final pnBgColor = pnBgColorVal != null ? Color(pnBgColorVal) : null;
           final pnPagesRaw = params['pages'] as List?;
           final pnPages = pnPagesRaw?.map((e) => (e as num).toInt()).toList();
           final pnRes = await LocalPdfService.addPageNumbersAdvanced(
@@ -3703,8 +3730,11 @@ class AiToolOrchestrator {
               position: pnPos,
               format: pnFormat,
               startNumber: pnStart,
+              fontFamily: pnFontFamily,
               fontSize: pnFontSize,
               color: pnColor,
+              backgroundColor: pnBgColor,
+              margin: pnMargin,
               pages: pnPages,
             ),
           );

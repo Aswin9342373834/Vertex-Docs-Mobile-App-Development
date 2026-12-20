@@ -1283,6 +1283,8 @@ class ChatBubble extends StatelessWidget {
                   ),
                   child: Text(
                     'Save (${_formatBytes(outSize)})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
                   ),
                 ),

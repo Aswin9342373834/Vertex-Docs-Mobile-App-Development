@@ -129,6 +129,27 @@ class OcrLanguage {
     script: 'latin',
   );
 
+  static const OcrLanguage chinese = OcrLanguage(
+    code: 'chi_sim',
+    name: 'Chinese',
+    nativeName: '中文',
+    script: 'chinese',
+  );
+
+  static const OcrLanguage japanese = OcrLanguage(
+    code: 'jpn',
+    name: 'Japanese',
+    nativeName: '日本語',
+    script: 'japanese',
+  );
+
+  static const OcrLanguage korean = OcrLanguage(
+    code: 'kor',
+    name: 'Korean',
+    nativeName: '한국어',
+    script: 'korean',
+  );
+
   /// Google ML Kit's on-device text recognition only ships models for Latin,
   /// Devanagari, Chinese, Japanese and Korean scripts. Tamil, Telugu,
   /// Malayalam and Kannada have no ML Kit model, so scanned pages in those
@@ -167,6 +188,9 @@ class OcrLanguage {
     spanish,
     french,
     german,
+    chinese,
+    japanese,
+    korean,
   ];
 
   static OcrLanguage fromCode(String code) {
@@ -334,6 +358,16 @@ class OcrAdvancedOptions {
   );
 }
 
+class OcrExtractedTable {
+  final int pageNumber;
+  final List<List<String>> rows;
+
+  const OcrExtractedTable({
+    required this.pageNumber,
+    required this.rows,
+  });
+}
+
 class OcrProcessingResult {
   final DocumentModel document;
   final List<OcrPageOutput> pages;
@@ -341,6 +375,9 @@ class OcrProcessingResult {
   final String searchablePdfPath;
   final String? txtFilePath;
   final String? docxFilePath;
+  final String? xlsxFilePath;
+  final List<OcrExtractedTable> extractedTables;
+  final double? averageConfidence;
   final int totalWords;
   final int scannedPagesCount;
   final int durationMs;
@@ -355,6 +392,9 @@ class OcrProcessingResult {
     required this.searchablePdfPath,
     this.txtFilePath,
     this.docxFilePath,
+    this.xlsxFilePath,
+    this.extractedTables = const [],
+    this.averageConfidence,
     required this.totalWords,
     required this.scannedPagesCount,
     required this.durationMs,
