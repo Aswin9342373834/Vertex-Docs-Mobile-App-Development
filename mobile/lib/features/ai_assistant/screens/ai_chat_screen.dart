@@ -1056,7 +1056,8 @@ class _AiChatScreenState extends State<AiChatScreen>
       const allowedExts = {
         'pdf', 'doc', 'docx', 'xlsx', 'xls', 'pptx', 'ppt',
         'jpg', 'jpeg', 'png', 'webp', 'txt', 'csv', 'epub',
-        'zip', 'odt', 'ods', 'odp', 'rtf', 'html', 'htm', 'pages', 'hwp', 'md',
+        'zip', 'odt', 'ods', 'odp', 'rtf', 'html', 'htm',
+        'pages', 'hwp', 'hwpx', 'md',
       };
 
       final picked = <Map<String, dynamic>>[];
@@ -2161,47 +2162,83 @@ class _AiChatScreenState extends State<AiChatScreen>
     );
   }
 
+  int _visibleMessageWindow = 50;
+
   Widget _buildMessageList(BuildContext context, AiAssistantProvider provider) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final allMessages = provider.messages;
+    final totalCount = allMessages.length;
+    final startIdx = totalCount > _visibleMessageWindow
+        ? totalCount - _visibleMessageWindow
+        : 0;
+    final visibleMessages =
+        startIdx > 0 ? allMessages.sublist(startIdx) : allMessages;
+    final hasEarlier = startIdx > 0;
 
     return ListView.builder(
       controller: _scrollController,
+      cacheExtent: 600,
+      addAutomaticKeepAlives: false,
       padding: const EdgeInsets.symmetric(vertical: 12),
-      itemCount: provider.messages.length + 1,
+      itemCount: visibleMessages.length + 1,
       itemBuilder: (ctx, idx) {
         if (idx == 0) {
-          return Center(
-            child: Container(
-              margin: const EdgeInsets.only(top: 4, bottom: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF101A14) : const Color(0xFFE9F8EE),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: AiAgentTheme.primaryGreen.withValues(alpha: 0.25),
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (hasEarlier)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: TextButton.icon(
+                    onPressed: () {
+                      setState(() {
+                        _visibleMessageWindow += 50;
+                      });
+                    },
+                    icon: const Icon(Icons.expand_less_rounded, size: 18),
+                    label: Text(
+                      'Load earlier messages ($startIdx older)',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              Center(
+                child: Container(
+                  margin: const EdgeInsets.only(top: 4, bottom: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF101A14) : const Color(0xFFE9F8EE),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: AiAgentTheme.primaryGreen.withValues(alpha: 0.25),
+                    ),
+                  ),
+                  child: Text(
+                    'Today',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: isDark ? AiAgentTheme.neonGreen : AiAgentTheme.primaryGreen,
+                    ),
+                  ),
                 ),
               ),
-              child: Text(
-                'Today',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: isDark ? AiAgentTheme.neonGreen : AiAgentTheme.primaryGreen,
-                ),
-              ),
-            ),
+            ],
           );
         }
-        final message = provider.messages[idx - 1];
-        return ChatBubble(
-          message: message,
-          onSuggestionTap: (query) {
-            _inputController.text = query;
-            _handleSendMessage();
-          },
-          onRegenerate: (_) {
-            provider.regenerateLastResponse();
-          },
+        final message = visibleMessages[idx - 1];
+        return RepaintBoundary(
+          key: ValueKey('msg_${message.id}'),
+          child: ChatBubble(
+            message: message,
+            onSuggestionTap: (query) {
+              _inputController.text = query;
+              _handleSendMessage();
+            },
+            onRegenerate: (_) {
+              provider.regenerateLastResponse();
+            },
+          ),
         );
       },
     );

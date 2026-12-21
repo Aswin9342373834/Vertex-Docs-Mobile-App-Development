@@ -584,38 +584,97 @@ class CompressPdfEngine {
       }
     }
 
-    // Helper: Structural Re-encoding & Stream Compaction via Syncfusion (with safe fallback)
-    Future<List<int>?> trySyncfusionCompress(Uint8List sourceBytes) async {
-      sf.PdfDocument? wDoc;
-      sf.PdfDocument? vDoc;
+    // Helper: Flate-compress any uncompressed non-image streams in PDF bytes
+    List<int>? compressUncompressedStreams(List<int> sourceBytes) {
       try {
-        wDoc = sf.PdfDocument(inputBytes: sourceBytes);
-        wDoc.fileStructure.incrementalUpdate = false;
-        wDoc.fileStructure.crossReferenceType =
-            sf.PdfCrossReferenceType.crossReferenceTable;
-        if (config.advanced.removeMetadata) {
-          wDoc.documentInformation.title = '';
-          wDoc.documentInformation.author = '';
-          wDoc.documentInformation.subject = '';
-          wDoc.documentInformation.keywords = '';
-          wDoc.documentInformation.creator = '';
-          wDoc.documentInformation.producer = 'Vertex Docs Mobile';
+        final rawStr = latin1.decode(sourceBytes, allowInvalid: true);
+        final streamReg = RegExp(r'<<((?:(?!<<|>>).)*?)>>\s*stream\r?\n', dotAll: true);
+        final matches = streamReg.allMatches(rawStr).toList();
+        if (matches.isEmpty) return null;
+
+        final bufferList = List<int>.from(sourceBytes);
+        int replaced = 0;
+
+        for (final m in matches.reversed) {
+          final dictBody = m.group(1) ?? '';
+          if (dictBody.contains('/Filter') || dictBody.contains('/Subtype /Image') || dictBody.contains('/Subtype/Image')) {
+            continue;
+          }
+          final streamHeaderEnd = m.end;
+          final endStreamIdx = rawStr.indexOf('endstream', streamHeaderEnd);
+          if (endStreamIdx == -1 || endStreamIdx <= streamHeaderEnd) continue;
+
+          int streamEnd = endStreamIdx;
+          if (streamEnd > streamHeaderEnd && bufferList[streamEnd - 1] == 10) streamEnd--;
+          if (streamEnd > streamHeaderEnd && bufferList[streamEnd - 1] == 13) streamEnd--;
+
+          final rawStream = bufferList.sublist(streamHeaderEnd, streamEnd);
+          if (rawStream.length < 64) continue;
+
+          final deflated = zlib.encode(rawStream);
+          if (deflated.length + 24 >= rawStream.length) continue;
+
+          var newDict = '<<$dictBody>>'
+              .replaceAll(RegExp(r'/Length\s+\d+(?:\s+\d+\s+R)?'), '/Length ${deflated.length}');
+          if (!newDict.contains('/Filter')) {
+            newDict = newDict.replaceFirst('<<', '<< /Filter /FlateDecode ');
+          }
+          final newBlock = [
+            ...latin1.encode(newDict),
+            ...'stream\r\n'.codeUnits,
+            ...deflated,
+            ...'\r\nendstream'.codeUnits,
+          ];
+          bufferList.replaceRange(m.start, endStreamIdx + 'endstream'.length, newBlock);
+          replaced++;
         }
-        wDoc.compressionLevel = config.preset == CompressionPreset.low
-            ? sf.PdfCompressionLevel.normal
-            : sf.PdfCompressionLevel.best;
-        final saved = await wDoc.save();
-        vDoc = sf.PdfDocument(inputBytes: saved);
-        if (vDoc.pages.count == pageCount) {
-          return saved;
-        }
-        return null;
+
+        if (replaced == 0) return null;
+        return _rebuildXrefTable(bufferList);
       } catch (_) {
         return null;
-      } finally {
-        wDoc?.dispose();
-        vDoc?.dispose();
       }
+    }
+
+    // Helper: Structural Re-encoding & Stream Compaction via Syncfusion (with safe fallback)
+    Future<List<int>?> trySyncfusionCompress(Uint8List sourceBytes) async {
+      List<int>? smallestValid;
+      for (final xrefType in [
+        sf.PdfCrossReferenceType.crossReferenceStream,
+        sf.PdfCrossReferenceType.crossReferenceTable,
+      ]) {
+        sf.PdfDocument? wDoc;
+        sf.PdfDocument? vDoc;
+        try {
+          wDoc = sf.PdfDocument(inputBytes: sourceBytes);
+          wDoc.fileStructure.incrementalUpdate = false;
+          wDoc.fileStructure.crossReferenceType = xrefType;
+          if (config.advanced.removeMetadata) {
+            wDoc.documentInformation.title = '';
+            wDoc.documentInformation.author = '';
+            wDoc.documentInformation.subject = '';
+            wDoc.documentInformation.keywords = '';
+            wDoc.documentInformation.creator = '';
+            wDoc.documentInformation.producer = '';
+          }
+          wDoc.compressionLevel = config.preset == CompressionPreset.low
+              ? sf.PdfCompressionLevel.normal
+              : sf.PdfCompressionLevel.best;
+          final saved = await wDoc.save();
+          vDoc = sf.PdfDocument(inputBytes: saved);
+          if (vDoc.pages.count == pageCount) {
+            if (smallestValid == null || saved.length < smallestValid.length) {
+              smallestValid = saved;
+            }
+          }
+        } catch (_) {
+          // Try next xrefType
+        } finally {
+          wDoc?.dispose();
+          vDoc?.dispose();
+        }
+      }
+      return smallestValid;
     }
 
     // Normalize PDF 1.5+ XRef streams into standard XRef tables if needed so
@@ -763,6 +822,12 @@ class CompressPdfEngine {
       }
 
       if (candidate != null) {
+        final streamPacked = compressUncompressedStreams(candidate);
+        if (streamPacked != null &&
+            streamPacked.length < candidate.length &&
+            await isValidPdfBytes(streamPacked)) {
+          candidate = streamPacked;
+        }
         if (bestCompressedBytes == null || candidate.length < bestCompressedBytes.length) {
           bestCompressedBytes = candidate;
           imagesOptimized = passImagesOptimized;

@@ -57,6 +57,22 @@ class AiAssistantProvider extends ChangeNotifier {
   // Operation-scoped state management for Compress PDF & Split PDF
   int _operationSeq = 0;
   final Map<String, Map<String, dynamic>> _activeOperations = {};
+  final Set<String> _inFlightToolKeys = {};
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _inFlightToolKeys.clear();
+    super.dispose();
+  }
 
   String _nextOperationId(String toolId) {
     _operationSeq++;
@@ -303,6 +319,10 @@ class AiAssistantProvider extends ChangeNotifier {
     if (lower.endsWith('.txt')) return 'text/plain';
     if (lower.endsWith('.md')) return 'text/markdown';
     if (lower.endsWith('.csv')) return 'text/csv';
+    if (lower.endsWith('.rtf')) return 'application/rtf';
+    if (lower.endsWith('.hwp')) return 'application/x-hwp';
+    if (lower.endsWith('.hwpx')) return 'application/hwp+zip';
+    if (lower.endsWith('.pages')) return 'application/vnd.apple.pages';
     if (lower.endsWith('.epub')) return 'application/epub+zip';
     return 'application/octet-stream';
   }
@@ -551,12 +571,17 @@ class AiAssistantProvider extends ChangeNotifier {
     _errorMessage = null;
     notifyListeners();
 
-    final localConvs = await LocalAiConversationService.getConversations();
+    final deletedIds = await LocalAiConversationService.getDeletedIds();
+    final localConvs = (await LocalAiConversationService.getConversations())
+        .where((c) => !deletedIds.contains(c.id))
+        .toList();
     List<AiConversationModel> remoteConvs = [];
     String? remoteError;
 
     try {
-      remoteConvs = await AiApiService.getConversations();
+      remoteConvs = (await AiApiService.getConversations())
+          .where((c) => !deletedIds.contains(c.id))
+          .toList();
     } catch (e) {
       remoteError = e.toString().replaceFirst('Exception: ', '');
     }
@@ -1000,6 +1025,24 @@ class AiAssistantProvider extends ChangeNotifier {
         ),
       );
       return false;
+    }
+
+    if (files.isEmpty &&
+        toolIntent.toolId == 'txt_to_pdf' &&
+        (toolIntent.params['inlineText']?.toString().trim().isNotEmpty ?? false)) {
+      final inlineText = toolIntent.params['inlineText'].toString().trim();
+      final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+      final tmpTxt = File(
+        '${vaultDir.path}/text_input_${DateTime.now().millisecondsSinceEpoch}.txt',
+      );
+      await tmpTxt.writeAsString(inlineText, flush: true);
+      await _executeToolInChat(
+        toolIntent,
+        [tmpTxt],
+        releaseUsageOnFailure: releaseUsageOnFailure,
+        voiceSecondsCharged: voiceSecondsCharged,
+      );
+      return true;
     }
 
     if (files.isEmpty && toolIntent.toolId != 'pdf_scan_to_pdf') {
@@ -1549,6 +1592,11 @@ class AiAssistantProvider extends ChangeNotifier {
   }) async {
     final inputFile = files.first;
     final additionalFiles = files.length > 1 ? files.sublist(1) : const <File>[];
+    final dedupKey = '${toolIntent.toolId}::${inputFile.path}::${existingMessageId ?? ''}';
+    if (_inFlightToolKeys.contains(dedupKey)) {
+      return;
+    }
+    _inFlightToolKeys.add(dedupKey);
     final assistantMsgId =
         existingMessageId ?? 'msg_${DateTime.now().millisecondsSinceEpoch}';
 
@@ -1599,7 +1647,7 @@ class AiAssistantProvider extends ChangeNotifier {
         params: toolIntent.params,
         onStageChange: (stage) {
           final idx = _messages.indexWhere((m) => m.id == assistantMsgId);
-          if (idx != -1) {
+          if (idx != -1 && _messages[idx].executionStage != stage) {
             _messages[idx] = _messages[idx].copyWith(executionStage: stage);
             notifyListeners();
           }
@@ -1808,6 +1856,7 @@ class AiAssistantProvider extends ChangeNotifier {
         );
       }
     } finally {
+      _inFlightToolKeys.remove(dedupKey);
       await _persistCurrentConversation();
     }
   }
@@ -2783,28 +2832,56 @@ class AiAssistantProvider extends ChangeNotifier {
     await sendMessage(lastUserText);
   }
 
-  /// Deletes a conversation
+  /// Deletes a single conversation locally and on the backend
   Future<void> deleteConversation(String conversationId) async {
-    try {
-      await LocalAiConversationService.deleteConversation(conversationId);
-      if (!conversationId.startsWith('local_conv_')) {
-        try {
-          await AiApiService.deleteConversation(conversationId);
-        } catch (_) {
-          // Local deletion still succeeds if offline or not synced remotely
-        }
-      }
-      _conversations.removeWhere((c) => c.id == conversationId);
+    await deleteConversations([conversationId]);
+  }
 
-      if (_currentConversation?.id == conversationId) {
-        _currentConversation = null;
-        _messages = [];
-      }
-      notifyListeners();
-    } catch (e) {
-      _errorMessage = e.toString().replaceFirst('Exception: ', '');
-      notifyListeners();
+  /// Bulk-deletes selected conversations locally and on the backend.
+  /// Returns `(deletedCount, failedRemoteCount)` so UI can report partial/full status.
+  Future<({int deletedCount, int failedRemoteCount})> deleteConversations(
+    List<String> conversationIds,
+  ) async {
+    final ids = conversationIds.where((id) => id.trim().isNotEmpty).toSet().toList();
+    if (ids.isEmpty) {
+      return (deletedCount: 0, failedRemoteCount: 0);
     }
+
+    _errorMessage = null;
+    int failedRemoteCount = 0;
+
+    // 1. Delete from local storage and mark tombstones immediately
+    await LocalAiConversationService.deleteConversations(ids);
+
+    // 2. Sync remote deletions in bounded batches
+    final remoteIds = ids.where((id) => !id.startsWith('local_conv_')).toList();
+    for (int i = 0; i < remoteIds.length; i += 5) {
+      final batch = remoteIds.sublist(i, (i + 5).clamp(0, remoteIds.length));
+      await Future.wait(
+        batch.map((id) async {
+          try {
+            await AiApiService.deleteConversation(id);
+          } catch (_) {
+            failedRemoteCount++;
+          }
+        }),
+      );
+    }
+
+    final idSet = ids.toSet();
+    _conversations.removeWhere((c) => idSet.contains(c.id));
+
+    if (_currentConversation != null && idSet.contains(_currentConversation!.id)) {
+      _currentConversation = null;
+      _messages = [];
+    }
+
+    if (failedRemoteCount > 0) {
+      _errorMessage =
+          '$failedRemoteCount conversation(s) removed locally; cloud sync will retry.';
+    }
+    notifyListeners();
+    return (deletedCount: ids.length, failedRemoteCount: failedRemoteCount);
   }
 
   /// Downloads a missing offline ML Kit translation model and retries the failed translation.
@@ -2878,16 +2955,16 @@ class AiAssistantProvider extends ChangeNotifier {
     }
   }
 
-  /// Clears all conversations
-  Future<void> clearAllConversations() async {
+  /// Clears all conversations locally and on the backend
+  Future<({int deletedCount, int failedRemoteCount})> clearAllConversations() async {
     final ids = _conversations.map((c) => c.id).toList();
-    for (final id in ids) {
-      await LocalAiConversationService.deleteConversation(id);
-    }
+    final res = await deleteConversations(ids);
+    await LocalAiConversationService.deleteAllConversations();
     _conversations.clear();
     _currentConversation = null;
     _messages = [];
     notifyListeners();
+    return res;
   }
 
   /// Explicitly requests indexing/ingestion of a document for AI chat

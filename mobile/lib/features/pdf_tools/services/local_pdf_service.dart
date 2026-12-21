@@ -176,10 +176,12 @@ enum PageNumberPosition {
 /// Page Number Configuration
 class PageNumberConfig {
   final PageNumberPosition position;
-  final String format; // e.g., 'Page {n} of {total}', '{n}/{total}', 'Page {n}', '{n}'
+  final String format; // '{n}', '{n:02}', '{roman}', '{ROMAN}', 'Page {n}', 'Page {n} of {total}', '{n}/{total}'
   final int startNumber;
+  final String fontFamily; // 'Helvetica', 'TimesRoman', 'Courier'
   final double fontSize;
   final Color color;
+  final Color? backgroundColor;
   final double margin;
   final List<int>? pages; // 1-based; null means all pages
 
@@ -187,11 +189,38 @@ class PageNumberConfig {
     this.position = PageNumberPosition.bottomCenter,
     this.format = 'Page {n} of {total}',
     this.startNumber = 1,
+    this.fontFamily = 'Helvetica',
     this.fontSize = 10,
-    this.color = const Color(0xFF666666),
+    this.color = const Color(0xFF16A34A),
+    this.backgroundColor,
     this.margin = 24,
     this.pages,
   });
+
+  static String toRoman(int number, {bool uppercase = false}) {
+    if (number <= 0) return number.toString();
+    const values = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+    const numerals = ['m', 'cm', 'd', 'cd', 'c', 'xc', 'l', 'xl', 'x', 'ix', 'v', 'iv', 'i'];
+    var rem = number;
+    final buf = StringBuffer();
+    for (int i = 0; i < values.length; i++) {
+      while (rem >= values[i]) {
+        buf.write(numerals[i]);
+        rem -= values[i];
+      }
+    }
+    final res = buf.toString();
+    return uppercase ? res.toUpperCase() : res;
+  }
+
+  static String formatNumber(int n, int total, String format) {
+    return format
+        .replaceAll('{n:02}', n.toString().padLeft(2, '0'))
+        .replaceAll('{roman}', toRoman(n, uppercase: false))
+        .replaceAll('{ROMAN}', toRoman(n, uppercase: true))
+        .replaceAll('{n}', n.toString())
+        .replaceAll('{total}', total.toString());
+  }
 }
 
 /// Watermark Configuration
@@ -2934,12 +2963,24 @@ class LocalPdfService {
     doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
 
-    final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, config.fontSize);
+    final sfFontFamily = config.fontFamily == 'TimesRoman'
+        ? sf.PdfFontFamily.timesRoman
+        : (config.fontFamily == 'Courier'
+            ? sf.PdfFontFamily.courier
+            : sf.PdfFontFamily.helvetica);
+    final font = sf.PdfStandardFont(sfFontFamily, config.fontSize);
     final brush = sf.PdfSolidBrush(sf.PdfColor(
       (config.color.r * 255).round(),
       (config.color.g * 255).round(),
       (config.color.b * 255).round(),
     ));
+    final sf.PdfSolidBrush? bgBrush = config.backgroundColor != null
+        ? sf.PdfSolidBrush(sf.PdfColor(
+            (config.backgroundColor!.r * 255).round(),
+            (config.backgroundColor!.g * 255).round(),
+            (config.backgroundColor!.b * 255).round(),
+          ))
+        : null;
 
     final targetPages = config.pages != null && config.pages!.isNotEmpty
         ? config.pages!
@@ -2950,50 +2991,63 @@ class LocalPdfService {
       if (pageNum < 1 || pageNum > count) continue;
 
       final page = doc.pages[pageNum - 1];
-      final pageSize = page.size;
+      final pageSize = page.getClientSize();
       final numberValue = config.startNumber + idx;
 
-      final text = config.format
-          .replaceAll('{n}', numberValue.toString())
-          .replaceAll('{total}', count.toString());
-
+      final text = PageNumberConfig.formatNumber(numberValue, count, config.format);
       final textSize = font.measureString(text);
+      final safeMargin = config.margin.clamp(6.0, (pageSize.width * 0.25).clamp(12.0, 96.0));
 
       double x = (pageSize.width - textSize.width) / 2;
-      double y = pageSize.height - config.margin - textSize.height;
+      double y = pageSize.height - safeMargin - textSize.height;
 
       switch (config.position) {
         case PageNumberPosition.topLeft:
-          x = config.margin;
-          y = config.margin;
+          x = safeMargin;
+          y = safeMargin;
           break;
         case PageNumberPosition.topCenter:
           x = (pageSize.width - textSize.width) / 2;
-          y = config.margin;
+          y = safeMargin;
           break;
         case PageNumberPosition.topRight:
-          x = pageSize.width - config.margin - textSize.width;
-          y = config.margin;
+          x = pageSize.width - safeMargin - textSize.width;
+          y = safeMargin;
           break;
         case PageNumberPosition.bottomLeft:
-          x = config.margin;
-          y = pageSize.height - config.margin - textSize.height;
+          x = safeMargin;
+          y = pageSize.height - safeMargin - textSize.height;
           break;
         case PageNumberPosition.bottomCenter:
           x = (pageSize.width - textSize.width) / 2;
-          y = pageSize.height - config.margin - textSize.height;
+          y = pageSize.height - safeMargin - textSize.height;
           break;
         case PageNumberPosition.bottomRight:
-          x = pageSize.width - config.margin - textSize.width;
-          y = pageSize.height - config.margin - textSize.height;
+          x = pageSize.width - safeMargin - textSize.width;
+          y = pageSize.height - safeMargin - textSize.height;
           break;
+      }
+
+      x = x.clamp(4.0, (pageSize.width - textSize.width - 4.0).clamp(4.0, pageSize.width));
+      y = y.clamp(4.0, (pageSize.height - textSize.height - 4.0).clamp(4.0, pageSize.height));
+
+      if (bgBrush != null) {
+        page.graphics.drawRectangle(
+          brush: bgBrush,
+          bounds: Rect.fromLTWH(
+            (x - 4).clamp(0.0, pageSize.width),
+            (y - 2).clamp(0.0, pageSize.height),
+            textSize.width + 8,
+            textSize.height + 4,
+          ),
+        );
       }
 
       page.graphics.drawString(
         text,
         font,
         brush: brush,
-        bounds: Rect.fromLTWH(x, y, textSize.width, textSize.height),
+        bounds: Rect.fromLTWH(x, y, textSize.width + 2, textSize.height + 2),
       );
     }
 
@@ -5028,9 +5082,10 @@ class LocalPdfService {
     final fileName = file.path.split(RegExp(r'[\\/]')).last;
     final bytes = await file.readAsBytes();
     final sf.PdfDocument doc = _loadPdf(bytes, fileName);
-    doc.compressionLevel = sf.PdfCompressionLevel.none;
+    doc.compressionLevel = sf.PdfCompressionLevel.normal;
     final count = doc.pages.count;
     int redactedOccurrences = 0;
+    final Set<int> affectedPages = <int>{};
 
     final blackBrush = sf.PdfSolidBrush(sf.PdfColor(0, 0, 0));
     final extractor = sf.PdfTextExtractor(doc);
@@ -5039,10 +5094,19 @@ class LocalPdfService {
       final matches = extractor.findText([target]);
       for (final match in matches) {
         if (match.pageIndex >= 0 && match.pageIndex < count) {
-          doc.pages[match.pageIndex].graphics.drawRectangle(
-            brush: blackBrush,
-            bounds: match.bounds,
+          final page = doc.pages[match.pageIndex];
+          // Slightly expand bounds by 1pt to ensure full glyph coverage
+          final b = Rect.fromLTRB(
+            (match.bounds.left - 1).clamp(0.0, page.getClientSize().width),
+            (match.bounds.top - 1).clamp(0.0, page.getClientSize().height),
+            (match.bounds.right + 1).clamp(0.0, page.getClientSize().width),
+            (match.bounds.bottom + 1).clamp(0.0, page.getClientSize().height),
           );
+          page.graphics.drawRectangle(
+            brush: blackBrush,
+            bounds: b,
+          );
+          affectedPages.add(match.pageIndex);
           redactedOccurrences++;
         }
       }
@@ -5053,6 +5117,7 @@ class LocalPdfService {
       doc.documentInformation.author = '';
       doc.documentInformation.subject = '';
       doc.documentInformation.keywords = '';
+      doc.documentInformation.creator = '';
       doc.documentInformation.producer = 'Vertex Docs Redaction Engine';
     }
 
@@ -5063,16 +5128,59 @@ class LocalPdfService {
       savedBytes = purgeTextFromPdfBytes(Uint8List.fromList(savedBytes), target);
     }
 
-    // Verify redacted strings are no longer recoverable via text extraction
-    final verifyDoc = sf.PdfDocument(inputBytes: savedBytes);
-    final verifyText = sf.PdfTextExtractor(verifyDoc).extractText();
-    verifyDoc.dispose();
-    for (final target in cleanTargets) {
-      if (verifyText.contains(target)) {
-        // Fallback: purge case-insensitive or partial token fragments if needed
-        savedBytes = purgeTextFromPdfBytes(Uint8List.fromList(savedBytes), target);
+    // Verify redacted strings are no longer recoverable via text extraction.
+    // For any affected page where CID/subset font encoding still exposes the text,
+    // flatten only that page to a 180 DPI raster image with the black redaction boxes baked in,
+    // preserving exact visual layout without any text overlapping or recoverable text layer.
+    try {
+      final verifyDoc = sf.PdfDocument(inputBytes: savedBytes);
+      final verifyExtractor = sf.PdfTextExtractor(verifyDoc);
+      final Set<int> pagesToFlatten = <int>{};
+      for (int p = 0; p < verifyDoc.pages.count; p++) {
+        if (!affectedPages.contains(p)) continue;
+        final pageText = verifyExtractor.extractText(startPageIndex: p, endPageIndex: p).toLowerCase();
+        for (final target in cleanTargets) {
+          if (pageText.contains(target.toLowerCase())) {
+            pagesToFlatten.add(p);
+            break;
+          }
+        }
       }
-    }
+      if (pagesToFlatten.isNotEmpty) {
+        final rebuiltDoc = sf.PdfDocument();
+        rebuiltDoc.pageSettings.margins.all = 0;
+        for (int p = 0; p < verifyDoc.pages.count; p++) {
+          if (pagesToFlatten.contains(p)) {
+            Uint8List? pagePng;
+            await for (final raster in Printing.raster(Uint8List.fromList(savedBytes), pages: [p], dpi: 180)) {
+              pagePng = await raster.toPng();
+              break;
+            }
+            if (pagePng != null) {
+              final origSize = verifyDoc.pages[p].size;
+              rebuiltDoc.pageSettings.size = origSize;
+              final newPage = rebuiltDoc.pages.add();
+              final bitmap = sf.PdfBitmap(pagePng);
+              newPage.graphics.drawImage(
+                bitmap,
+                Rect.fromLTWH(0, 0, newPage.getClientSize().width, newPage.getClientSize().height),
+              );
+              continue;
+            }
+          }
+          rebuiltDoc.pages.add().graphics.drawPdfTemplate(
+            verifyDoc.pages[p].createTemplate(),
+            Offset.zero,
+          );
+        }
+        if (sanitizeMetadata) {
+          rebuiltDoc.documentInformation.producer = 'Vertex Docs Redaction Engine';
+        }
+        savedBytes = await rebuiltDoc.save();
+        rebuiltDoc.dispose();
+      }
+      verifyDoc.dispose();
+    } catch (_) {}
 
     final vaultDir = await getLocalVaultDirectory();
     final timestamp = DateTime.now().millisecondsSinceEpoch;

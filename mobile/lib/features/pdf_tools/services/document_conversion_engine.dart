@@ -73,6 +73,28 @@ class CsvInspectionResult {
   });
 }
 
+class _RtfBlock {
+  final String text;
+  final bool bold;
+  final bool italic;
+  final double fontSize;
+  final sf.PdfColor? color;
+  final String align;
+  final List<List<String>>? tableRows;
+  final Uint8List? imageBytes;
+
+  const _RtfBlock({
+    this.text = '',
+    this.bold = false,
+    this.italic = false,
+    this.fontSize = 11.0,
+    this.color,
+    this.align = 'left',
+    this.tableRows,
+    this.imageBytes,
+  });
+}
+
 /// Parsed ODS sheet inspection summary
 class OdsSheetInfo {
   final String name;
@@ -117,15 +139,31 @@ class DocumentConversionEngine {
       throw FormatException('Cannot convert an empty text file.');
     }
 
-    // Decode UTF-8 with fallback to Latin-1
+    // Decode UTF-16 (LE/BE BOM), UTF-8 (with BOM strip), or Latin-1 fallback
     String textContent;
-    try {
-      textContent = utf8.decode(rawBytes);
-    } catch (_) {
-      textContent = latin1.decode(rawBytes);
+    if (rawBytes.length >= 2 && rawBytes[0] == 0xFF && rawBytes[1] == 0xFE) {
+      final units = <int>[];
+      for (int i = 2; i + 1 < rawBytes.length; i += 2) {
+        units.add(rawBytes[i] | (rawBytes[i + 1] << 8));
+      }
+      textContent = String.fromCharCodes(units);
+    } else if (rawBytes.length >= 2 && rawBytes[0] == 0xFE && rawBytes[1] == 0xFF) {
+      final units = <int>[];
+      for (int i = 2; i + 1 < rawBytes.length; i += 2) {
+        units.add((rawBytes[i] << 8) | rawBytes[i + 1]);
+      }
+      textContent = String.fromCharCodes(units);
+    } else {
+      try {
+        textContent = utf8.decode(rawBytes).replaceFirst('\uFEFF', '');
+      } catch (_) {
+        textContent = latin1.decode(rawBytes);
+      }
     }
+    textContent = textContent.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 
     onProgress?.call(0.25, 'Initializing PDF layout engine...');
+    await UnicodePdfFontHelper.ensureLoaded();
     final pdfDoc = sf.PdfDocument();
 
     // Configure page settings
@@ -143,18 +181,23 @@ class DocumentConversionEngine {
       pageSettings.size = sf.PdfPageSize.a4;
     }
 
-    // Determine font
+    // Determine font (use Unicode TrueType font for Tamil / Indic / non-ASCII text)
+    final hasNonAscii = textContent.runes.any((r) => r > 127);
     sf.PdfFont font;
-    switch (fontPreset) {
-      case TxtFontFamilyPreset.timesRoman:
-        font = sf.PdfStandardFont(sf.PdfFontFamily.timesRoman, fontSize);
-        break;
-      case TxtFontFamilyPreset.courier:
-        font = sf.PdfStandardFont(sf.PdfFontFamily.courier, fontSize);
-        break;
-      case TxtFontFamilyPreset.helvetica:
-        font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, fontSize);
-        break;
+    if (hasNonAscii && UnicodePdfFontHelper.hasUnicodeFonts) {
+      font = UnicodePdfFontHelper.selectFont(text: textContent, size: fontSize);
+    } else {
+      switch (fontPreset) {
+        case TxtFontFamilyPreset.timesRoman:
+          font = sf.PdfStandardFont(sf.PdfFontFamily.timesRoman, fontSize);
+          break;
+        case TxtFontFamilyPreset.courier:
+          font = sf.PdfStandardFont(sf.PdfFontFamily.courier, fontSize);
+          break;
+        case TxtFontFamilyPreset.helvetica:
+          font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, fontSize);
+          break;
+      }
     }
 
     onProgress?.call(0.4, 'Paginating text across sheets...');
@@ -185,7 +228,7 @@ class DocumentConversionEngine {
     final totalPages = pdfDoc.pages.count;
     onProgress?.call(0.85, 'Saving $totalPages-page PDF to Local Vault...');
 
-    final outBytes = pdfDoc.saveSync();
+    final outBytes = await pdfDoc.save();
     pdfDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true
@@ -244,50 +287,149 @@ class DocumentConversionEngine {
       throw FormatException('File does not have a valid RTF signature ({\\rtf).');
     }
 
-    onProgress?.call(0.3, 'Parsing RTF syntax and formatting runs...');
+    onProgress?.call(0.3, 'Parsing RTF syntax, formatting, tables & images...');
     final rtfString = latin1.decode(rawBytes, allowInvalid: true);
-    final parsedParagraphs = _parseRtfText(rtfString);
+    final parsedBlocks = _parseRtfRichBlocks(rtfString);
 
-    if (parsedParagraphs.isEmpty) {
-      throw FormatException('Could not extract readable text from RTF document.');
+    if (parsedBlocks.isEmpty) {
+      throw FormatException('Could not extract readable text or content from RTF document.');
     }
 
     onProgress?.call(0.5, 'Constructing paginated PDF document...');
+    await UnicodePdfFontHelper.ensureLoaded();
     final pdfDoc = sf.PdfDocument();
     pdfDoc.pageSettings.margins.all = margin;
     pdfDoc.pageSettings.size = pageSize == DocumentPageSizePreset.letter
         ? sf.PdfPageSize.letter
         : sf.PdfPageSize.a4;
 
-    final bodyFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 11);
+    var currentPage = pdfDoc.pages.add();
+    var clientSize = currentPage.getClientSize();
+    double cursorY = 0;
 
-    // Combine paragraphs with clean line separation
-    final fullText = parsedParagraphs.join('\n\n');
+    void ensureSpace(double needed) {
+      if (cursorY + needed > clientSize.height) {
+        currentPage = pdfDoc.pages.add();
+        clientSize = currentPage.getClientSize();
+        cursorY = 0;
+      }
+    }
 
-    final textElement = sf.PdfTextElement(
-      text: fullText,
-      font: bodyFont,
-      format: sf.PdfStringFormat(
-        lineSpacing: 1.2,
-        wordWrap: sf.PdfWordWrapType.word,
-      ),
-    );
+    for (final block in parsedBlocks) {
+      if (block.imageBytes != null) {
+        try {
+          final bitmap = sf.PdfBitmap(block.imageBytes!);
+          final double maxW = clientSize.width;
+          final double scale = bitmap.width > maxW ? (maxW / bitmap.width) : 1.0;
+          final double drawW = (bitmap.width * scale).clamp(24.0, maxW);
+          final double drawH = (bitmap.height * scale).clamp(24.0, clientSize.height * 0.65);
+          ensureSpace(drawH + 8);
+          currentPage.graphics.drawImage(
+            bitmap,
+            Rect.fromLTWH(0, cursorY, drawW, drawH),
+          );
+          cursorY += drawH + 10;
+        } catch (_) {}
+        continue;
+      }
 
-    final page = pdfDoc.pages.add();
-    final clientSize = page.getClientSize();
-    textElement.draw(
-      page: page,
-      bounds: Rect.fromLTWH(0, 0, clientSize.width, clientSize.height),
-      format: sf.PdfLayoutFormat(
-        layoutType: sf.PdfLayoutType.paginate,
-        breakType: sf.PdfLayoutBreakType.fitPage,
-      ),
-    );
+      if (block.tableRows != null && block.tableRows!.isNotEmpty) {
+        final colCount = block.tableRows!.map((r) => r.length).reduce(max);
+        if (colCount > 0) {
+          final grid = sf.PdfGrid();
+          grid.columns.add(count: colCount);
+          final colW = clientSize.width / colCount;
+          for (int c = 0; c < colCount; c++) {
+            grid.columns[c].width = colW;
+          }
+          grid.style = sf.PdfGridStyle(
+            cellPadding: sf.PdfPaddings(left: 5, right: 5, top: 4, bottom: 4),
+            font: sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10),
+          );
+          for (final row in block.tableRows!) {
+            final gr = grid.rows.add();
+            for (int c = 0; c < colCount; c++) {
+              gr.cells[c].value = c < row.length ? row[c] : '';
+            }
+          }
+          final res = grid.draw(
+            page: currentPage,
+            bounds: Rect.fromLTWH(0, cursorY, clientSize.width, clientSize.height - cursorY),
+            format: sf.PdfLayoutFormat(
+              layoutType: sf.PdfLayoutType.paginate,
+              breakType: sf.PdfLayoutBreakType.fitPage,
+            ),
+          );
+          if (res != null) {
+            currentPage = res.page;
+            clientSize = currentPage.getClientSize();
+            cursorY = res.bounds.bottom + 8;
+          }
+        }
+        continue;
+      }
+
+      final text = block.text.trim();
+      if (text.isEmpty) {
+        cursorY += 8;
+        continue;
+      }
+
+      final hasNonAscii = text.runes.any((r) => r > 127);
+      final double fSize = block.fontSize.clamp(8.0, 28.0);
+      final sf.PdfFont font = (hasNonAscii && UnicodePdfFontHelper.hasUnicodeFonts)
+          ? UnicodePdfFontHelper.selectFont(text: text, size: fSize)
+          : sf.PdfStandardFont(
+              sf.PdfFontFamily.helvetica,
+              fSize,
+              style: block.bold && block.italic
+                  ? sf.PdfFontStyle.bold
+                  : (block.bold
+                      ? sf.PdfFontStyle.bold
+                      : (block.italic ? sf.PdfFontStyle.italic : sf.PdfFontStyle.regular)),
+            );
+      final brush = block.color != null
+          ? sf.PdfSolidBrush(block.color!)
+          : sf.PdfSolidBrush(sf.PdfColor(15, 23, 42));
+
+      final sf.PdfTextAlignment align = block.align == 'center'
+          ? sf.PdfTextAlignment.center
+          : (block.align == 'right'
+              ? sf.PdfTextAlignment.right
+              : (block.align == 'justify'
+                  ? sf.PdfTextAlignment.justify
+                  : sf.PdfTextAlignment.left));
+
+      final el = sf.PdfTextElement(
+        text: text,
+        font: font,
+        brush: brush,
+        format: sf.PdfStringFormat(
+          alignment: align,
+          lineSpacing: 1.2,
+          wordWrap: sf.PdfWordWrapType.word,
+        ),
+      );
+
+      final res = el.draw(
+        page: currentPage,
+        bounds: Rect.fromLTWH(0, cursorY, clientSize.width, clientSize.height - cursorY),
+        format: sf.PdfLayoutFormat(
+          layoutType: sf.PdfLayoutType.paginate,
+          breakType: sf.PdfLayoutBreakType.fitPage,
+        ),
+      );
+      if (res != null) {
+        currentPage = res.page;
+        clientSize = currentPage.getClientSize();
+        cursorY = res.bounds.bottom + (block.fontSize >= 14 ? 10 : 6);
+      }
+    }
 
     final totalPages = pdfDoc.pages.count;
     onProgress?.call(0.85, 'Finalizing RTF-generated PDF...');
 
-    final outBytes = pdfDoc.saveSync();
+    final outBytes = await pdfDoc.save();
     pdfDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true
@@ -318,41 +460,140 @@ class DocumentConversionEngine {
     );
   }
 
-  /// Internal lightweight RTF parser extracting plain paragraphs and decoding escapes
-  static List<String> _parseRtfText(String rtf) {
-    final paragraphs = <String>[];
+  static List<_RtfBlock> _parseRtfRichBlocks(String rtf) {
+    final blocks = <_RtfBlock>[];
+    final colorTable = <sf.PdfColor>[sf.PdfColor(15, 23, 42)];
+
+    // Extract \colortbl entries if present
+    final colorTblMatch = RegExp(r'\{\\colortbl\s*;?([^}]*)\}').firstMatch(rtf);
+    if (colorTblMatch != null) {
+      final rawColors = (colorTblMatch.group(1) ?? '').split(';');
+      for (final c in rawColors) {
+        if (c.trim().isEmpty) continue;
+        final r = int.tryParse(RegExp(r'\\red(\d+)').firstMatch(c)?.group(1) ?? '0') ?? 0;
+        final g = int.tryParse(RegExp(r'\\green(\d+)').firstMatch(c)?.group(1) ?? '0') ?? 0;
+        final b = int.tryParse(RegExp(r'\\blue(\d+)').firstMatch(c)?.group(1) ?? '0') ?? 0;
+        colorTable.add(sf.PdfColor(r.clamp(0, 255), g.clamp(0, 255), b.clamp(0, 255)));
+      }
+    }
+
     final buffer = StringBuffer();
+    final stack = <({bool bold, bool italic, double fontSize, sf.PdfColor? color, String align})>[];
+    bool bold = false;
+    bool italic = false;
+    double fontSize = 11.0;
+    sf.PdfColor? color;
+    String align = 'left';
+
+    bool inTable = false;
+    List<String> currentRow = [];
+    List<List<String>> pendingTableRows = [];
+
     int i = 0;
     int groupDepth = 0;
     bool skipGroup = false;
     int skipDepth = 0;
+    bool inPict = false;
+    int pictDepth = 0;
+    bool pictIsSupportedImage = false;
+    final pictHexBuf = StringBuffer();
+
+    void flushParagraph() {
+      final txt = buffer.toString().trim();
+      buffer.clear();
+      if (txt.isEmpty) return;
+      blocks.add(_RtfBlock(
+        text: txt,
+        bold: bold,
+        italic: italic,
+        fontSize: fontSize,
+        color: color,
+        align: align,
+      ));
+    }
+
+    void flushTable() {
+      if (pendingTableRows.isNotEmpty) {
+        blocks.add(_RtfBlock(tableRows: List<List<String>>.from(pendingTableRows)));
+        pendingTableRows.clear();
+      }
+      inTable = false;
+    }
 
     while (i < rtf.length) {
       final ch = rtf[i];
 
       if (ch == '{') {
+        stack.add((bold: bold, italic: italic, fontSize: fontSize, color: color, align: align));
         groupDepth++;
-        // Check if next control is ignorable group like {\fonttbl or {\colortbl or {\pict
         if (i + 1 < rtf.length && rtf[i + 1] == '\\') {
-          final nextSlice = rtf.substring(i + 1, min(i + 20, rtf.length));
-          if (nextSlice.startsWith(r'\fonttbl') ||
+          final nextSlice = rtf.substring(i + 1, min(i + 24, rtf.length));
+          if (nextSlice.startsWith(r'\pict')) {
+            inPict = true;
+            pictDepth = groupDepth;
+            pictIsSupportedImage = nextSlice.contains(r'\pngblip') || nextSlice.contains(r'\jpegblip');
+            pictHexBuf.clear();
+          } else if (nextSlice.startsWith(r'\fonttbl') ||
               nextSlice.startsWith(r'\colortbl') ||
               nextSlice.startsWith(r'\stylesheet') ||
-              nextSlice.startsWith(r'\pict') ||
-              nextSlice.startsWith(r'\info')) {
+              nextSlice.startsWith(r'\info') ||
+              nextSlice.startsWith(r'\header') ||
+              nextSlice.startsWith(r'\footer')) {
             skipGroup = true;
             skipDepth = groupDepth;
           }
         }
         i++;
       } else if (ch == '}') {
+        if (inPict && groupDepth == pictDepth) {
+          inPict = false;
+          if (pictIsSupportedImage && pictHexBuf.length >= 16) {
+            final hexStr = pictHexBuf.toString().replaceAll(RegExp(r'[^0-9a-fA-F]'), '');
+            final bytes = <int>[];
+            for (int h = 0; h + 1 < hexStr.length; h += 2) {
+              bytes.add(int.parse(hexStr.substring(h, h + 2), radix: 16));
+            }
+            if (bytes.isNotEmpty) {
+              flushParagraph();
+              blocks.add(_RtfBlock(imageBytes: Uint8List.fromList(bytes)));
+            }
+          }
+          pictHexBuf.clear();
+        }
         if (skipGroup && groupDepth == skipDepth) {
           skipGroup = false;
         }
         groupDepth--;
+        if (stack.isNotEmpty) {
+          final prev = stack.removeLast();
+          bold = prev.bold;
+          italic = prev.italic;
+          fontSize = prev.fontSize;
+          color = prev.color;
+          align = prev.align;
+        }
         i++;
       } else if (skipGroup) {
         i++;
+      } else if (inPict) {
+        if (ch == '\\') {
+          i++;
+          while (i < rtf.length && RegExp(r'[a-zA-Z0-9\-]').hasMatch(rtf[i])) {
+            final ws = i;
+            while (i < rtf.length && RegExp(r'[a-zA-Z0-9\-]').hasMatch(rtf[i])) {
+              i++;
+            }
+            final w = rtf.substring(ws, i);
+            if (w == 'pngblip' || w == 'jpegblip') pictIsSupportedImage = true;
+            if (i < rtf.length && rtf[i] == ' ') i++;
+            break;
+          }
+        } else {
+          if (RegExp(r'[0-9a-fA-F]').hasMatch(ch)) {
+            pictHexBuf.write(ch);
+          }
+          i++;
+        }
       } else if (ch == '\\') {
         i++;
         if (i >= rtf.length) break;
@@ -362,7 +603,6 @@ class DocumentConversionEngine {
           buffer.write(nextCh);
           i++;
         } else if (nextCh == "'") {
-          // Hex escaped character: \'xx
           i++;
           if (i + 2 <= rtf.length) {
             final hex = rtf.substring(i, i + 2);
@@ -371,29 +611,70 @@ class DocumentConversionEngine {
             i += 2;
           }
         } else {
-          // Control word: e.g. \par, \line, \b, \u1234?
           final wordStart = i;
           while (i < rtf.length && RegExp(r'[a-zA-Z0-9\-]').hasMatch(rtf[i])) {
             i++;
           }
           final word = rtf.substring(wordStart, i);
-
-          // Skip optional delimiter space after control word
           if (i < rtf.length && rtf[i] == ' ') i++;
 
           if (word == 'par' || word == 'line') {
-            final text = buffer.toString().trim();
-            if (text.isNotEmpty) paragraphs.add(text);
+            if (!inTable) {
+              flushParagraph();
+            } else {
+              buffer.write(' ');
+            }
+          } else if (word == 'pard') {
+            if (inTable) flushTable();
+            align = 'left';
+          } else if (word == 'trowd') {
+            inTable = true;
+            currentRow = [];
+          } else if (word == 'cell') {
+            currentRow.add(buffer.toString().trim());
             buffer.clear();
+          } else if (word == 'row') {
+            if (buffer.toString().trim().isNotEmpty) {
+              currentRow.add(buffer.toString().trim());
+              buffer.clear();
+            }
+            if (currentRow.isNotEmpty) {
+              pendingTableRows.add(List<String>.from(currentRow));
+              currentRow.clear();
+            }
           } else if (word == 'tab') {
             buffer.write('    ');
+          } else if (word == 'b') {
+            bold = true;
+          } else if (word == 'b0') {
+            bold = false;
+          } else if (word == 'i') {
+            italic = true;
+          } else if (word == 'i0') {
+            italic = false;
+          } else if (word == 'qc') {
+            align = 'center';
+          } else if (word == 'qr') {
+            align = 'right';
+          } else if (word == 'qj') {
+            align = 'justify';
+          } else if (word == 'ql') {
+            align = 'left';
+          } else if (word.startsWith('fs') && word.length > 2) {
+            final halfPts = int.tryParse(word.substring(2));
+            if (halfPts != null && halfPts > 0) {
+              fontSize = halfPts / 2.0;
+            }
+          } else if (word.startsWith('cf') && word.length > 2) {
+            final idx = int.tryParse(word.substring(2));
+            if (idx != null && idx >= 0 && idx < colorTable.length) {
+              color = colorTable[idx];
+            }
           } else if (word.startsWith('u') && word.length > 1) {
-            // Unicode codepoint \uN?
             final code = int.tryParse(word.substring(1));
             if (code != null) {
               final actualCode = code < 0 ? code + 65536 : code;
               buffer.writeCharCode(actualCode);
-              // In RTF, \uN is followed by 1 replacement character to skip
               if (i < rtf.length && rtf[i] == '?') i++;
             }
           }
@@ -406,10 +687,17 @@ class DocumentConversionEngine {
       }
     }
 
-    final remaining = buffer.toString().trim();
-    if (remaining.isNotEmpty) paragraphs.add(remaining);
+    if (inTable) flushTable();
+    flushParagraph();
+    return blocks;
+  }
 
-    return paragraphs;
+  /// Internal lightweight RTF parser extracting plain paragraphs and decoding escapes
+  static List<String> _parseRtfText(String rtf) {
+    return _parseRtfRichBlocks(rtf)
+        .where((b) => b.text.trim().isNotEmpty)
+        .map((b) => b.text.trim())
+        .toList();
   }
 
   // --------------------------------------------------------------------------
@@ -447,22 +735,28 @@ class DocumentConversionEngine {
 
       // Locate section XML files (Contents/section0.xml, etc.)
       final sectionFiles = archive.files
-          .where((f) => f.isFile && f.name.toLowerCase().contains('section') && f.name.endsWith('.xml'))
-          .toList();
+          .where((f) => f.isFile && f.name.toLowerCase().contains('section') && f.name.toLowerCase().endsWith('.xml'))
+          .toList()
+        ..sort((a, b) => a.name.compareTo(b.name));
 
       if (sectionFiles.isEmpty) {
         throw FormatException('HWPX archive contains no readable document sections.');
       }
 
-      onProgress?.call(0.5, 'Extracting Korean paragraphs from HWPX markup...');
+      onProgress?.call(0.5, 'Extracting Korean paragraphs and tables from HWPX markup...');
       for (final sec in sectionFiles) {
         final xmlContent = utf8.decode(sec.content as List<int>, allowMalformed: true);
         final doc = xml.XmlDocument.parse(xmlContent);
 
-        // Find all text elements <hp:t> or <t>
-        for (final p in doc.findAllElements('hp:p')) {
+        final pNodes = doc.findAllElements('hp:p').isNotEmpty
+            ? doc.findAllElements('hp:p')
+            : doc.findAllElements('p');
+        for (final p in pNodes) {
           final pBuffer = StringBuffer();
-          for (final t in p.findAllElements('hp:t')) {
+          final tNodes = p.findAllElements('hp:t').isNotEmpty
+              ? p.findAllElements('hp:t')
+              : p.findAllElements('t');
+          for (final t in tNodes) {
             pBuffer.write(t.innerText);
           }
           final text = pBuffer.toString().trim();
@@ -535,7 +829,7 @@ class DocumentConversionEngine {
     final totalPages = pdfDoc.pages.count;
     onProgress?.call(0.9, 'Saving converted Hangul PDF to Vault...');
 
-    final outBytes = pdfDoc.saveSync();
+    final outBytes = await pdfDoc.save();
     pdfDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true
@@ -774,7 +1068,7 @@ class DocumentConversionEngine {
     final totalPages = pdfDoc.pages.count;
     onProgress?.call(0.9, 'Saving EPUB PDF to Local Vault...');
 
-    final outBytes = pdfDoc.saveSync();
+    final outBytes = await pdfDoc.save();
     pdfDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true
@@ -1168,7 +1462,7 @@ class DocumentConversionEngine {
     final rawBytes = await file.readAsBytes();
     String content;
     try {
-      content = utf8.decode(rawBytes);
+      content = utf8.decode(rawBytes).replaceFirst('\uFEFF', '');
     } catch (_) {
       content = latin1.decode(rawBytes);
     }
@@ -1187,6 +1481,16 @@ class DocumentConversionEngine {
         : columnCount > 5;
 
     onProgress?.call(0.3, 'Configuring PDF table grid (${rows.length} rows, $columnCount columns)...');
+    await UnicodePdfFontHelper.ensureLoaded();
+    final hasNonAscii = content.runes.any((r) => r > 127);
+    final cellFontSize = columnCount > 8 ? 8.0 : 9.0;
+    final sf.PdfFont baseFont = (hasNonAscii && UnicodePdfFontHelper.hasUnicodeFonts)
+        ? UnicodePdfFontHelper.selectFont(text: content, size: cellFontSize)
+        : sf.PdfStandardFont(sf.PdfFontFamily.helvetica, cellFontSize);
+    final sf.PdfFont headerFont = (hasNonAscii && UnicodePdfFontHelper.hasUnicodeFonts)
+        ? UnicodePdfFontHelper.selectFont(text: content, size: cellFontSize)
+        : sf.PdfStandardFont(sf.PdfFontFamily.helvetica, cellFontSize, style: sf.PdfFontStyle.bold);
+
     final pdfDoc = sf.PdfDocument();
     pdfDoc.pageSettings.margins.all = margin;
     pdfDoc.pageSettings.orientation = isLandscape
@@ -1196,13 +1500,31 @@ class DocumentConversionEngine {
         ? sf.PdfPageSize.letter
         : sf.PdfPageSize.a4;
 
+    final page = pdfDoc.pages.add();
+    final availWidth = page.getClientSize().width;
+
     final grid = sf.PdfGrid();
     grid.columns.add(count: columnCount);
+    grid.repeatHeader = true;
 
-    // Apply clean styling
+    // Automatic proportional column sizing based on sampled max cell length
+    final colWeights = List<double>.filled(columnCount, 6.0);
+    final sampleRows = rows.length > 100 ? rows.sublist(0, 100) : rows;
+    for (final row in sampleRows) {
+      for (int c = 0; c < columnCount && c < row.length; c++) {
+        final len = row[c].trim().length.clamp(3, 40).toDouble();
+        if (len > colWeights[c]) colWeights[c] = len;
+      }
+    }
+    final totalWeight = colWeights.reduce((a, b) => a + b);
+    for (int c = 0; c < columnCount; c++) {
+      grid.columns[c].width = (availWidth * (colWeights[c] / totalWeight)).clamp(32.0, availWidth);
+    }
+
+    // Apply clean VertexAI green styling
     grid.style = sf.PdfGridStyle(
-      cellPadding: sf.PdfPaddings(left: 6, right: 6, top: 4, bottom: 4),
-      font: sf.PdfStandardFont(sf.PdfFontFamily.helvetica, columnCount > 8 ? 8 : 9),
+      cellPadding: sf.PdfPaddings(left: 5, right: 5, top: 4, bottom: 4),
+      font: baseFont,
     );
 
     int startRow = 0;
@@ -1214,19 +1536,18 @@ class DocumentConversionEngine {
       for (int c = 0; c < columnCount; c++) {
         final val = c < headerData.length ? headerData[c] : '';
         headerRow.cells[c].value = val;
-        headerRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(107, 78, 255)); // Primary Purple
+        headerRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(22, 163, 74)); // VertexAI Green
         headerRow.cells[c].style.textBrush = sf.PdfSolidBrush(sf.PdfColor(255, 255, 255));
-        headerRow.cells[c].style.font = sf.PdfStandardFont(
-          sf.PdfFontFamily.helvetica,
-          columnCount > 8 ? 8 : 9,
-          style: sf.PdfFontStyle.bold,
-        );
+        headerRow.cells[c].style.font = headerFont;
       }
       startRow = 1;
     }
 
     onProgress?.call(0.6, 'Populating table cells and alternating row styles...');
     for (int r = startRow; r < rows.length; r++) {
+      if (r % 250 == 0 && r > startRow) {
+        await Future<void>.delayed(Duration.zero);
+      }
       final rowData = rows[r];
       final gridRow = grid.rows.add();
       final isEven = (r - startRow) % 2 == 1;
@@ -1235,13 +1556,12 @@ class DocumentConversionEngine {
         final val = c < rowData.length ? rowData[c] : '';
         gridRow.cells[c].value = val;
         if (isEven) {
-          gridRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(248, 248, 252));
+          gridRow.cells[c].style.backgroundBrush = sf.PdfSolidBrush(sf.PdfColor(242, 249, 244));
         }
       }
     }
 
     onProgress?.call(0.8, 'Drawing multi-page table to PDF canvas...');
-    final page = pdfDoc.pages.add();
     grid.draw(
       page: page,
       bounds: Rect.fromLTWH(0, 0, page.getClientSize().width, page.getClientSize().height),
@@ -1254,7 +1574,7 @@ class DocumentConversionEngine {
     final totalPages = pdfDoc.pages.count;
     onProgress?.call(0.9, 'Saving CSV PDF to Local Vault...');
 
-    final outBytes = pdfDoc.saveSync();
+    final outBytes = await pdfDoc.save();
     pdfDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true
@@ -1402,7 +1722,8 @@ class DocumentConversionEngine {
     onProgress?.call(0.3, 'Searching for Apple QuickLook vector preview...');
     ArchiveFile? previewFile;
     for (final f in archive.files) {
-      if (f.name == 'QuickLook/Preview.pdf' || f.name.endsWith('/Preview.pdf')) {
+      final lower = f.name.toLowerCase();
+      if (lower == 'quicklook/preview.pdf' || lower.endsWith('/preview.pdf')) {
         previewFile = f;
         break;
       }
@@ -1415,16 +1736,16 @@ class DocumentConversionEngine {
     } else {
       // Look for QuickLook/Thumbnail.jpg or preview.jpg fallback
       onProgress?.call(0.5, 'Searching for embedded high-resolution page previews...');
-      ArchiveFile? imagePreview;
-      for (final f in archive.files) {
-        if (f.name.toLowerCase().contains('preview') && (f.name.endsWith('.jpg') || f.name.endsWith('.png'))) {
-          imagePreview = f;
-          break;
-        }
-      }
+      final imagePreviews = archive.files.where((f) {
+        final lower = f.name.toLowerCase();
+        return f.isFile &&
+            (lower.contains('preview') || lower.contains('thumbnail')) &&
+            (lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png'));
+      }).toList()
+        ..sort((a, b) => b.size.compareTo(a.size));
 
-      if (imagePreview != null) {
-        final imgBytes = Uint8List.fromList(imagePreview.content as List<int>);
+      if (imagePreviews.isNotEmpty) {
+        final imgBytes = Uint8List.fromList(imagePreviews.first.content as List<int>);
         final doc = sf.PdfDocument();
         final page = doc.pages.add();
         final bitmap = sf.PdfBitmap(imgBytes);
@@ -1433,7 +1754,7 @@ class DocumentConversionEngine {
           bitmap,
           Rect.fromLTWH(0, 0, clientSize.width, clientSize.height),
         );
-        pdfBytes = Uint8List.fromList(doc.saveSync());
+        pdfBytes = Uint8List.fromList(await doc.save());
         doc.dispose();
       }
     }
@@ -1737,7 +2058,7 @@ class DocumentConversionEngine {
     final totalPages = pdfDoc.pages.count;
     onProgress?.call(0.9, 'Saving ODT PDF to Local Vault...');
 
-    final outBytes = pdfDoc.saveSync();
+    final outBytes = await pdfDoc.save();
     pdfDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true
@@ -1990,7 +2311,7 @@ class DocumentConversionEngine {
     }
 
     onProgress?.call(0.9, 'Saving ODS PDF to Local Vault...');
-    final outBytes = pdfDoc.saveSync();
+    final outBytes = await pdfDoc.save();
     pdfDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true
@@ -2210,7 +2531,7 @@ class DocumentConversionEngine {
     }
 
     onProgress?.call(0.92, 'Saving ODP PDF to Local Vault...');
-    final outBytes = pdfDoc.saveSync();
+    final outBytes = await pdfDoc.save();
     pdfDoc.dispose();
 
     final baseName = outputTitle?.trim().isNotEmpty == true
