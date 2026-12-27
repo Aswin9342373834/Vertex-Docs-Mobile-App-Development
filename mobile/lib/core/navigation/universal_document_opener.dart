@@ -10,6 +10,8 @@ import '../../features/documents/models/document_model.dart';
 import '../../features/documents/providers/document_provider.dart';
 import '../../features/pdf_tools/screens/edit_pdf_screen.dart';
 import '../../features/preview/screens/word_preview_screen.dart';
+import '../../features/text_editor/models/text_file_model.dart';
+import '../../features/text_editor/screens/text_viewer_screen.dart';
 
 /// Universal Document Opener Service
 ///
@@ -91,6 +93,23 @@ class UniversalDocumentOpener {
           ),
         ),
       );
+      return;
+    }
+
+    // 3b. Text, Markdown, RTF, Source Code & Config -> Dedicated Text Viewer / Editor
+    final ext = FileTypeRegistry.extractExtension(file.path);
+    if (ext != 'csv' && TextFormatRegistry.isSupportedExtension(file.path)) {
+      if (context.mounted) {
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => TextViewerScreen(
+              file: file,
+              document: document,
+              title: fileName,
+            ),
+          ),
+        );
+      }
       return;
     }
 
