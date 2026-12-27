@@ -89,7 +89,7 @@ const envSchema = z.object({
     )
     .default(true),
   // Google OAuth 2.0 / OpenID Connect
-  GOOGLE_WEB_CLIENT_ID: z.string().optional().default(""),
+  GOOGLE_WEB_CLIENT_ID: z.string().trim().optional().default(""),
   // Collabora CODE & WOPI Office Integration
   COLLABORA_CODE_URL: z.string().optional().default(""),
   WOPI_BACKEND_URL: z.string().optional().default(""),
@@ -99,6 +99,19 @@ const envSchema = z.object({
   OFFICE_CONVERTER_TIMEOUT_MS: z.coerce.number().int().positive().default(65000),
   OFFICE_CONVERTER_MAX_RESPONSE_BYTES: z.coerce.number().int().positive().default(52428800),
 }).superRefine((data, ctx) => {
+  const googleClientId = (data.GOOGLE_WEB_CLIENT_ID || "").trim();
+  if (
+    googleClientId.length > 0 &&
+    (googleClientId.startsWith("YOUR_") || !googleClientId.endsWith(".apps.googleusercontent.com"))
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["GOOGLE_WEB_CLIENT_ID"],
+      message:
+        "GOOGLE_WEB_CLIENT_ID must be a valid Google OAuth Web Client ID ending in .apps.googleusercontent.com",
+    });
+  }
+
   if (data.NODE_ENV === "production") {
     const otpSecret = (data.OTP_HMAC_SECRET || "").trim();
     if (otpSecret.length < 32) {
