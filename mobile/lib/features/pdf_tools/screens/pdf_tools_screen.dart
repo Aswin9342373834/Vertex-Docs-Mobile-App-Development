@@ -131,6 +131,19 @@ class PdfToolsScreen extends StatefulWidget {
 }
 
 class _PdfToolsScreenState extends State<PdfToolsScreen> {
+  static const List<String> _mostUsedTop10Titles = [
+    'Merge PDF',
+    'Compress PDF',
+    'PDF to Word',
+    'Word to PDF',
+    'Split PDF',
+    'JPG to PDF',
+    'PDF to JPG',
+    'Edit PDF',
+    'Sign PDF',
+    'Organize PDF',
+  ];
+
   late PdfToolCategory _selectedCategory;
   final _searchController = TextEditingController();
   final _searchFocusNode = FocusNode();
@@ -354,7 +367,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       // 1. Organize PDF (6 Tools)
       PdfToolModel(
         title: 'Merge PDF',
-        subtitle: 'Combine multiple PDF files into one in custom order',
+        subtitle: 'Combine multiple PDF files into one.',
         categoryName: 'Organize PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -371,7 +384,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       ),
       PdfToolModel(
         title: 'Split PDF',
-        subtitle: 'Extract individual pages or divide large documents',
+        subtitle: 'Divide a PDF into multiple files.',
         categoryName: 'Organize PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -422,7 +435,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       ),
       PdfToolModel(
         title: 'Organize PDF',
-        subtitle: 'Visually sort, rotate, duplicate, or delete document pages',
+        subtitle: 'Rearrange, rotate and manage PDF pages.',
         categoryName: 'Organize PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -594,7 +607,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       // 2. Optimize PDF (3 Tools)
       PdfToolModel(
         title: 'Compress PDF',
-        subtitle: 'Optimize streams and reduce file size with telemetry',
+        subtitle: 'Reduce PDF file size without losing quality.',
         categoryName: 'Optimize PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -664,8 +677,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       // 3. Convert PDF (10 Tools)
       PdfToolModel(
         title: 'JPG to PDF',
-        subtitle:
-            'Convert JPG/PNG pictures into an A4 or Letter multi-page PDF',
+        subtitle: 'Convert images into PDF.',
         categoryName: 'Convert PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -682,7 +694,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       ),
       PdfToolModel(
         title: 'Word to PDF',
-        subtitle: 'Convert DOC/DOCX files into formatted PDF documents',
+        subtitle: 'Convert Word documents to PDF.',
         categoryName: 'Convert PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -907,7 +919,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       ),
       PdfToolModel(
         title: 'PDF to JPG',
-        subtitle: 'Convert pages into JPG/PNG images and download ZIP archive',
+        subtitle: 'Convert PDF pages into images.',
         categoryName: 'Convert PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -924,7 +936,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       ),
       PdfToolModel(
         title: 'PDF to Word',
-        subtitle: 'Convert PDF structure & text into an editable Word document',
+        subtitle: 'Convert PDF into an editable Word file.',
         categoryName: 'Convert PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -1118,7 +1130,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       ),
       PdfToolModel(
         title: 'Edit PDF',
-        subtitle: 'Add vector text, shapes, highlights, drawing, and stamps',
+        subtitle: 'Edit text, add images and modify PDFs.',
         categoryName: 'Edit PDF',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -1378,8 +1390,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       ),
       PdfToolModel(
         title: 'Sign PDF',
-        subtitle:
-            'Draw signatures, upload image stamps or sign with certificates',
+        subtitle: 'Add electronic signatures to PDFs.',
         categoryName: 'PDF Security',
         badge: 'ACTIVE LOCAL TOOL',
         isActive: true,
@@ -2282,59 +2293,124 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                   ),
                 )
               else
-                // Responsive Tool Cards Grid grouped with category headings
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: _groupToolsPreservingOrder(categoryFilteredTools)
-                        .asMap()
-                        .entries
-                        .map((entry) {
-                          final isFirst = entry.key == 0;
-                          final heading = entry.value.key;
-                          final groupTools = entry.value.value;
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Padding(
-                                padding: EdgeInsets.only(
-                                  top: isFirst ? 0 : 18,
-                                  bottom: 10,
-                                ),
-                                child: Text(
-                                  heading,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 1.1,
-                                    color: AppColors.textSecondaryColor(
-                                      context,
+                // Responsive Tool Cards Grid with Most Used Tools (Top 10) first on All Tools view
+                Builder(
+                  builder: (context) {
+                    final showTop10 =
+                        _selectedCategory == PdfToolCategory.all &&
+                        !isSmartSearchActive;
+                    final top10Set = _mostUsedTop10Titles.toSet();
+                    final toolByTitle = {
+                      for (final tool in allTools) tool.title: tool,
+                    };
+                    final top10Tools = showTop10
+                        ? _mostUsedTop10Titles
+                              .map((title) => toolByTitle[title])
+                              .whereType<PdfToolModel>()
+                              .toList()
+                        : const <PdfToolModel>[];
+                    final remainingTools = showTop10
+                        ? categoryFilteredTools
+                              .where((t) => !top10Set.contains(t.title))
+                              .toList()
+                        : categoryFilteredTools;
+                    final groupedTools = _groupToolsPreservingOrder(
+                      remainingTools,
+                    );
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (top10Tools.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.bolt_rounded,
+                                    size: 16,
+                                    color: AppColors.primaryColor(context),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'Most Used Tools (Top 10)',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.2,
+                                        color: AppColors.textColor(context),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: isNarrow ? 1 : 2,
+                                    crossAxisSpacing: 12,
+                                    mainAxisSpacing: 12,
+                                    mainAxisExtent: 220,
+                                  ),
+                              itemCount: top10Tools.length,
+                              itemBuilder: (ctx, idx) =>
+                                  _buildToolCard(top10Tools[idx]),
+                            ),
+                          ],
+                          ...groupedTools.asMap().entries.map((entry) {
+                            final isFirst =
+                                entry.key == 0 && top10Tools.isEmpty;
+                            final heading = entry.value.key;
+                            final groupTools = entry.value.value;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: EdgeInsets.only(
+                                    top: isFirst ? 0 : 18,
+                                    bottom: 10,
+                                  ),
+                                  child: Text(
+                                    heading,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.1,
+                                      color: AppColors.textSecondaryColor(
+                                        context,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              GridView.builder(
-                                shrinkWrap: true,
-                                physics: const NeverScrollableScrollPhysics(),
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                      crossAxisCount: crossAxisCount,
-                                      crossAxisSpacing: 12,
-                                      mainAxisSpacing: 12,
-                                      mainAxisExtent: 220,
-                                    ),
-                                itemCount: groupTools.length,
-                                itemBuilder: (ctx, idx) {
-                                  final tool = groupTools[idx];
-                                  return _buildToolCard(tool);
-                                },
-                              ),
-                            ],
-                          );
-                        })
-                        .toList(),
-                  ),
+                                GridView.builder(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  gridDelegate:
+                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: crossAxisCount,
+                                        crossAxisSpacing: 12,
+                                        mainAxisSpacing: 12,
+                                        mainAxisExtent: 220,
+                                      ),
+                                  itemCount: groupTools.length,
+                                  itemBuilder: (ctx, idx) {
+                                    final tool = groupTools[idx];
+                                    return _buildToolCard(tool);
+                                  },
+                                ),
+                              ],
+                            );
+                          }),
+                        ],
+                      ),
+                    );
+                  },
                 ),
               const SizedBox(height: 24),
             ],
@@ -2571,7 +2647,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         color: tool.isActive
-                            ? tool.color
+                            ? AppColors.primaryColor(context)
                             : AppColors.textSecondaryColor(context),
                       ),
                     ),
@@ -2580,7 +2656,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                       Icons.arrow_forward_rounded,
                       size: 12,
                       color: tool.isActive
-                          ? tool.color
+                          ? AppColors.primaryColor(context)
                           : AppColors.textSecondaryColor(context),
                     ),
                   ],
