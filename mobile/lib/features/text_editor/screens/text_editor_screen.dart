@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,8 +7,10 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/constants/app_colors.dart';
 import '../../../core/storage/local_storage_service.dart';
 import '../../../core/theme/jm_editor_theme.dart';
+import '../../../core/utils/file_utils.dart';
 import '../../documents/models/document_model.dart';
 import '../../documents/providers/document_provider.dart';
 import '../../documents/services/document_permission_service.dart';
@@ -46,9 +49,13 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
   late String _fileName;
   late TextFormatInfo _format;
   bool _saving = false;
+  bool _draftSaved = false;
   bool _showFindReplace = false;
   bool _showReplaceRow = false;
   _MarkdownPaneMode _mdMode = _MarkdownPaneMode.raw;
+  int _fileSizeBytes = 0;
+  DateTime? _modifiedAt;
+  Timer? _autoSaveTimer;
 
   final TextEditingController _findCtrl = TextEditingController();
   final TextEditingController _replaceCtrl = TextEditingController();
@@ -78,12 +85,21 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
               ));
 
     _service = TextEditorService(format: _format, data: data);
+    _fileSizeBytes = data.byteLength;
+    _modifiedAt =
+        (_activeFile != null && _activeFile!.existsSync())
+            ? _activeFile!.lastModifiedSync()
+            : widget.document?.updatedAt;
     _service.addListener(_onServiceChanged);
     _checkDraftRecovery();
   }
 
   @override
   void dispose() {
+    _autoSaveTimer?.cancel();
+    if (_service.isDirty) {
+      unawaited(_persistDraft());
+    }
     _service.removeListener(_onServiceChanged);
     _service.dispose();
     _findCtrl.dispose();
@@ -96,7 +112,15 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
 
   void _onServiceChanged() {
     if (_service.isDirty) {
-      _persistDraft();
+      _autoSaveTimer?.cancel();
+      _autoSaveTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted && _service.isDirty) {
+          _persistDraft();
+        }
+      });
+    } else {
+      _autoSaveTimer?.cancel();
+      _draftSaved = false;
     }
     if (mounted) setState(() {});
   }
@@ -105,11 +129,16 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_draftKey, _service.text);
+      if (mounted && _service.isDirty) {
+        setState(() => _draftSaved = true);
+      }
     } catch (_) {}
   }
 
   Future<void> _clearDraft() async {
     try {
+      _autoSaveTimer?.cancel();
+      _draftSaved = false;
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_draftKey);
     } catch (_) {}
@@ -152,18 +181,20 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
   // Save / Save As / Copy / Rename / Export / Share
   // ---------------------------------------------------------------------------
 
+  String _resolveActiveUserId() {
+    try {
+      return context.read<DocumentProvider>().currentUserId ??
+          LocalStorageService.activeUserId ??
+          'local_user';
+    } catch (_) {
+      return LocalStorageService.activeUserId ?? 'local_user';
+    }
+  }
+
   Future<bool> _save({bool cloudSync = true}) async {
     if (_saving) return false;
     setState(() => _saving = true);
     try {
-      File target;
-      if (_activeFile != null) {
-        target = _activeFile!;
-      } else {
-        final dir = await LocalStorageService.getLocalVaultDirectory();
-        target = LocalStorageService.resolveUniqueVaultFile(dir, _fileName);
-      }
-
       final payload = _service.buildPersistableContent();
       final bytes = TextEncodingService.encodeText(
         payload,
@@ -171,12 +202,13 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
         lineEnding: _service.lineEnding,
       );
 
-      final tmp = File('${target.path}.tmp');
-      tmp.writeAsBytesSync(bytes, flush: true);
-      if (target.existsSync()) {
-        target.deleteSync();
-      }
-      tmp.renameSync(target.path);
+      final writeResult = await LocalStorageService.writeBytesToManagedVault(
+        targetFileName: _fileName,
+        bytes: bytes,
+        userId: _resolveActiveUserId(),
+        overwriteExistingFile: _activeFile,
+      );
+      final target = writeResult.file;
 
       // Reopen verification
       final verified = TextEncodingService.readFileSync(target);
@@ -196,6 +228,9 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
       }
 
       _activeFile = target;
+      _fileName = writeResult.fileName;
+      _fileSizeBytes = writeResult.fileSizeBytes;
+      _modifiedAt = target.lastModifiedSync();
       _service.markSaved();
       await _clearDraft();
       if (mounted) {
@@ -205,6 +240,9 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
         _showSnack('Saved $_fileName');
       }
       return true;
+    } on StorageQuotaExceededException catch (e) {
+      _showSnack(e.message, isError: true);
+      return false;
     } catch (e) {
       _showSnack('Save failed: $e', isError: true);
       return false;
@@ -242,20 +280,26 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
 
     setState(() => _saving = true);
     try {
-      final dir = await LocalStorageService.getLocalVaultDirectory();
       final outName = _preserveExtIfMissing(chosen, _format.extension);
-      final target = LocalStorageService.resolveUniqueVaultFile(dir, outName);
       final payload = _service.buildPersistableContent();
       final bytes = TextEncodingService.encodeText(
         payload,
         encoding: _service.encoding,
         lineEnding: _service.lineEnding,
       );
-      await target.writeAsBytes(bytes, flush: true);
+      final writeResult = await LocalStorageService.writeBytesToManagedVault(
+        targetFileName: outName,
+        bytes: bytes,
+        userId: _resolveActiveUserId(),
+        sourceFileToPreserveCheck: _activeFile,
+      );
+      final target = writeResult.file;
 
       if (!asCopy) {
         _activeFile = target;
-        _fileName = target.path.split(RegExp(r'[\\/]')).last;
+        _fileName = writeResult.fileName;
+        _fileSizeBytes = writeResult.fileSizeBytes;
+        _modifiedAt = target.lastModifiedSync();
         _format = TextFormatRegistry.resolve(_fileName);
         _service.markSaved();
         await _clearDraft();
@@ -264,8 +308,10 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
         try {
           context.read<DocumentProvider>().loadDocuments();
         } catch (_) {}
-        _showSnack('Saved ${target.path.split(RegExp(r'[\\/]')).last}');
+        _showSnack('Saved ${writeResult.fileName}');
       }
+    } on StorageQuotaExceededException catch (e) {
+      _showSnack(e.message, isError: true);
     } catch (e) {
       _showSnack('Save failed: $e', isError: true);
     } finally {
@@ -449,7 +495,7 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
         }
       },
       child: Scaffold(
-        backgroundColor: Colors.white,
+        backgroundColor: AppColors.backgroundColor(context),
         body: SafeArea(
           child: Column(
             children: [
@@ -475,9 +521,9 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
     return Container(
       height: 54,
       padding: const EdgeInsets.symmetric(horizontal: 6),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceColor(context),
+        border: Border(bottom: BorderSide(color: AppColors.borderColor(context))),
       ),
       child: Row(
         children: [
@@ -488,7 +534,10 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
               final ok = await _confirmExitIfDirty();
               if (ok && mounted) nav.pop(_activeFile);
             },
-            icon: const Icon(Icons.arrow_back_rounded),
+            icon: Icon(
+              Icons.arrow_back_rounded,
+              color: AppColors.textColor(context),
+            ),
             tooltip: 'Back',
           ),
           Expanded(
@@ -500,22 +549,26 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
                   _fileName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF0F172A),
+                    color: AppColors.textColor(context),
                   ),
                 ),
                 Text(
                   _saving
                       ? 'Saving...'
-                      : (_service.isDirty ? 'Unsaved changes' : 'Saved'),
+                      : (_service.isDirty
+                          ? (_draftSaved
+                              ? 'Unsaved changes • Draft saved'
+                              : 'Unsaved changes')
+                          : 'Saved'),
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: _service.isDirty
                         ? const Color(0xFFD97706)
-                        : JmEditorTheme.forestGreen,
+                        : AppColors.primaryColor(context),
                   ),
                 ),
               ],
@@ -594,58 +647,94 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
     );
   }
 
+  String _formatModifiedDate(DateTime? dt) {
+    if (dt == null) return 'Not saved yet';
+    final l = dt.toLocal();
+    final m = l.month.toString().padLeft(2, '0');
+    final d = l.day.toString().padLeft(2, '0');
+    final hh = l.hour.toString().padLeft(2, '0');
+    final mm = l.minute.toString().padLeft(2, '0');
+    return '${l.year}-$m-$d $hh:$mm';
+  }
+
   Widget _buildStatusStrip(({int line, int column}) pos) {
     final bracketIdx = _service.matchingBracketIndex;
+    final liveBytes = _service.isDirty
+        ? TextEncodingService.encodeText(
+            _service.text,
+            encoding: _service.encoding,
+            lineEnding: _service.lineEnding,
+          ).length
+        : _fileSizeBytes;
+    final sizeLabel = FileUtils.formatBytes(liveBytes);
+    final words = _service.wordCount;
+    final chars = _service.characterCount;
+    final modLabel = _formatModifiedDate(_modifiedAt);
+
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      color: const Color(0xFFF8FAFC),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              'Language: ${_format.languageName} | Line: ${pos.line} | Column: ${pos.column}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceCardColor(context),
+        border: Border(
+          bottom: BorderSide(color: AppColors.borderColor(context)),
+        ),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            Text(
+              'Language: ${_format.languageName} • Ln ${pos.line}, Col ${pos.column} • $words words • $chars chars • $sizeLabel • Modified: $modLabel',
+              style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
-                color: Color(0xFF334155),
+                color: AppColors.textSecondaryColor(context),
               ),
             ),
-          ),
-          if (bracketIdx != null)
-            Container(
-              margin: const EdgeInsets.only(right: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-              decoration: BoxDecoration(
-                color: const Color(0xFFDCFCE7),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: const Text(
-                'Bracket Matched',
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: JmEditorTheme.forestGreen,
+            if (bracketIdx != null) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: AppColors.primaryColor(context).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  'Bracket Matched',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.primaryColor(context),
+                  ),
                 ),
               ),
+            ],
+            const SizedBox(width: 10),
+            Text(
+              '${_service.encoding.label} • ${_service.lineEnding.label}',
+              style: TextStyle(
+                fontSize: 11,
+                color: AppColors.textMutedColor(context),
+              ),
             ),
-          Text(
-            '${_service.encoding.label} • ${_service.lineEnding.label}',
-            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
   Widget _buildFindReplaceBar() {
+    final isDark = AppColors.isDarkMode(context);
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      decoration: const BoxDecoration(
-        color: Color(0xFFF0FDF4),
-        border: Border(bottom: BorderSide(color: Color(0xFFBBF7D0))),
+      decoration: BoxDecoration(
+        color: isDark
+            ? AppColors.primaryColor(context).withValues(alpha: 0.12)
+            : const Color(0xFFF0FDF4),
+        border: Border(
+          bottom: BorderSide(color: AppColors.borderColor(context)),
+        ),
       ),
       child: Column(
         children: [
@@ -655,11 +744,12 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
                 child: TextField(
                   key: const ValueKey('text_editor_find_field'),
                   controller: _findCtrl,
+                  style: TextStyle(color: AppColors.textColor(context)),
                   decoration: InputDecoration(
                     hintText: 'Find...',
                     isDense: true,
                     filled: true,
-                    fillColor: Colors.white,
+                    fillColor: AppColors.surfaceCardColor(context),
                     border: const OutlineInputBorder(),
                     suffixText: _service.searchMatches.isEmpty
                         ? '0'
@@ -692,12 +782,13 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
                   child: TextField(
                     key: const ValueKey('text_editor_replace_field'),
                     controller: _replaceCtrl,
-                    decoration: const InputDecoration(
+                    style: TextStyle(color: AppColors.textColor(context)),
+                    decoration: InputDecoration(
                       hintText: 'Replace with...',
                       isDense: true,
                       filled: true,
-                      fillColor: Colors.white,
-                      border: OutlineInputBorder(),
+                      fillColor: AppColors.surfaceCardColor(context),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
                 ),
@@ -931,7 +1022,7 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
         : TextStyle(
             fontFamily: isMono ? 'monospace' : null,
             fontSize: _service.fontSize,
-            color: const Color(0xFF0F172A),
+            color: AppColors.textColor(context),
             height: 1.45,
           );
 
@@ -960,7 +1051,7 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
         if (_service.showLineNumbers)
           Container(
             padding: const EdgeInsets.fromLTRB(8, 12, 8, 12),
-            color: const Color(0xFFF8FAFC),
+            color: AppColors.surfaceCardColor(context),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
@@ -970,7 +1061,7 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
                     style: TextStyle(
                       fontFamily: 'monospace',
                       fontSize: _service.fontSize * 0.86,
-                      color: const Color(0xFF94A3B8),
+                      color: AppColors.textMutedColor(context),
                       height: 1.69,
                     ),
                   ),
@@ -997,9 +1088,9 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
   Widget _buildBottomToolbar() {
     return Container(
       height: 56,
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(top: BorderSide(color: Color(0xFFE2E8F0))),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceColor(context),
+        border: Border(top: BorderSide(color: AppColors.borderColor(context))),
       ),
       child: ListView(
         scrollDirection: Axis.horizontal,
@@ -1074,14 +1165,14 @@ class _TextEditorScreenState extends State<TextEditorScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 19, color: JmEditorTheme.forestGreen),
+            Icon(icon, size: 19, color: AppColors.primaryColor(context)),
             const SizedBox(height: 2),
             Text(
               label,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 10.5,
                 fontWeight: FontWeight.w600,
-                color: Color(0xFF1E293B),
+                color: AppColors.textColor(context),
               ),
             ),
           ],

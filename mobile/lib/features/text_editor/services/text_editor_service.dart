@@ -92,6 +92,13 @@ class TextEditorService extends ChangeNotifier {
   bool get canUndo => _undoStack.isNotEmpty;
   bool get canRedo => _redoStack.isNotEmpty;
 
+  int get characterCount => controller.text.length;
+  int get wordCount {
+    final t = controller.text.trim();
+    if (t.isEmpty) return 0;
+    return RegExp(r'\S+').allMatches(t).length;
+  }
+
   double get fontSize => _fontSize;
   bool get wordWrap => _wordWrap;
   bool get showLineNumbers => _showLineNumbers;

@@ -6,6 +6,7 @@ import '../../../core/theme/app_radius.dart';
 import '../../editor/screens/word_editor_screen.dart';
 import '../../editor/widgets/template_selection_sheet.dart';
 import '../../pdf_tools/screens/image_to_pdf_screen.dart';
+import '../../text_editor/screens/text_editor_screen.dart';
 import '../../upload/screens/upload_document_screen.dart';
 
 class CreateOptionsModal extends StatelessWidget {
@@ -97,6 +98,26 @@ class CreateOptionsModal extends StatelessWidget {
                         Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (ctx) => const WordEditorScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
+
+                    // 1b. New Text Document (.txt)
+                    _buildOptionTile(
+                      context,
+                      icon: Icons.description_outlined,
+                      color: const Color(0xFF059669),
+                      title: 'New Text Document',
+                      subtitle: 'Create a plain UTF-8 .txt note or document',
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (ctx) => const TextEditorScreen(
+                              title: 'Untitled.txt',
+                            ),
                           ),
                         );
                       },

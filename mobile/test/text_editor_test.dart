@@ -4,9 +4,13 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:vertexdoxs/core/constants/file_type_registry.dart';
 import 'package:vertexdoxs/core/models/external_pdf_file.dart';
+import 'package:vertexdoxs/core/storage/local_storage_service.dart';
 import 'package:vertexdoxs/features/documents/models/document_permission_model.dart';
 import 'package:vertexdoxs/features/text_editor/models/text_file_model.dart';
 import 'package:vertexdoxs/features/text_editor/screens/markdown_preview_screen.dart';
@@ -16,6 +20,19 @@ import 'package:vertexdoxs/features/text_editor/services/rtf_service.dart';
 import 'package:vertexdoxs/features/text_editor/services/syntax_highlighter_service.dart';
 import 'package:vertexdoxs/features/text_editor/services/text_editor_service.dart';
 import 'package:vertexdoxs/features/text_editor/services/text_encoding_service.dart';
+
+class _FakePathProviderPlatform extends Fake
+    with MockPlatformInterfaceMixin
+    implements PathProviderPlatform {
+  final String rootPath;
+  _FakePathProviderPlatform(this.rootPath);
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => rootPath;
+
+  @override
+  Future<String?> getTemporaryPath() async => rootPath;
+}
 
 void main() {
   group('TextEncodingService & Unicode/Tamil', () {
@@ -283,6 +300,10 @@ void main() {
       'TextEditorScreen edits text, shows unsaved warning on back, and saves',
       (tester) async {
         final tmpDir = Directory.systemTemp.createTempSync('vertex_txt_edit_');
+        SharedPreferences.setMockInitialValues({});
+        LocalStorageService.stagingParentDirectoryOverride = tmpDir;
+        final previousPathProvider = PathProviderPlatform.instance;
+        PathProviderPlatform.instance = _FakePathProviderPlatform(tmpDir.path);
         try {
           final file = File('${tmpDir.path}/script.py');
           file.writeAsStringSync('print("hello")');
@@ -301,7 +322,7 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          expect(find.text('Unsaved changes'), findsOneWidget);
+          expect(find.textContaining('Unsaved changes'), findsOneWidget);
 
           // Tap back -> unsaved changes dialog appears
           await tester.tap(find.byKey(const ValueKey('text_editor_back_btn')));
@@ -313,9 +334,20 @@ void main() {
           await tester.pumpAndSettle();
 
           await tester.tap(find.byKey(const ValueKey('text_editor_save_btn')));
+          for (int i = 0;
+              i < 20 && file.readAsStringSync() != 'print("updated")';
+              i++) {
+            await tester.runAsync(() async {
+              await Future<void>.delayed(const Duration(milliseconds: 30));
+            });
+            await tester.pump();
+          }
           await tester.pumpAndSettle();
+          expect(find.text('Saved script.py'), findsOneWidget);
           expect(file.readAsStringSync(), 'print("updated")');
         } finally {
+          PathProviderPlatform.instance = previousPathProvider;
+          LocalStorageService.stagingParentDirectoryOverride = null;
           tmpDir.deleteSync(recursive: true);
         }
       },
@@ -356,5 +388,85 @@ void main() {
         tmpDir.deleteSync(recursive: true);
       }
     });
+
+    test('TXT wordCount, characterCount, and plain-text RTF isolation', () {
+      final svc = TextEditorService(
+        format: TextFormatRegistry.resolve('notes.txt'),
+        data: const TextDocumentData(
+          text: 'Hello Vertex Doxs\nSecond line',
+          encoding: TextEncodingType.utf8,
+          lineEnding: TextLineEnding.crlf,
+          byteLength: 29,
+        ),
+      );
+      expect(svc.wordCount, 5);
+      expect(svc.characterCount, 29);
+      expect(svc.format.isRtf, isFalse);
+      expect(svc.buildPersistableContent(), 'Hello Vertex Doxs\nSecond line');
+      svc.dispose();
+    });
+
+    test(
+      'LocalStorageService.writeBytesToManagedVault preserves UTF-8 CRLF and SHA-256',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('vertex_txt_vault_');
+        LocalStorageService.stagingParentDirectoryOverride = tmpDir;
+        try {
+          final bytes = TextEncodingService.encodeText(
+            'Line one\nLine two',
+            encoding: TextEncodingType.utf8,
+            lineEnding: TextLineEnding.crlf,
+          );
+          final target = File('${tmpDir.path}/sample.txt');
+          final res = await LocalStorageService.writeBytesToManagedVault(
+            targetFileName: 'sample.txt',
+            bytes: bytes,
+            currentUsedBytes: 0,
+            overwriteExistingFile: target,
+          );
+          expect(res.file.existsSync(), isTrue);
+          expect(res.fileSizeBytes, bytes.length);
+          expect(res.checksumSha256.length, 64);
+
+          final reopened = TextEncodingService.readFileSync(res.file);
+          expect(reopened.text, 'Line one\nLine two');
+          expect(reopened.lineEnding, TextLineEnding.crlf);
+        } finally {
+          LocalStorageService.stagingParentDirectoryOverride = null;
+          tmpDir.deleteSync(recursive: true);
+        }
+      },
+    );
+
+    testWidgets(
+      'TextEditorScreen shows live stats, dark mode, and unsaved draft recovery',
+      (tester) async {
+        final tmpDir = Directory.systemTemp.createTempSync('vertex_txt_edit_');
+        try {
+          final file = File('${tmpDir.path}/memo.txt');
+          file.writeAsStringSync('Hello world');
+          SharedPreferences.setMockInitialValues({
+            'text_draft_${file.path}': 'Recovered draft text',
+          });
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData.dark(),
+              home: TextEditorScreen(file: file, title: 'memo.txt'),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('Recover Unsaved Draft?'), findsOneWidget);
+          await tester.tap(find.text('Restore'));
+          await tester.pumpAndSettle();
+
+          expect(find.text('Recovered draft text'), findsOneWidget);
+          expect(find.textContaining('3 words • 20 chars'), findsOneWidget);
+        } finally {
+          tmpDir.deleteSync(recursive: true);
+        }
+      },
+    );
   });
 }
