@@ -89,7 +89,7 @@ jobs:
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
           set +x
-          flutter build apk --release --dart-define="GOOGLE_WEB_CLIENT_ID=$GOOGLE_WEB_CLIENT_ID"
+          flutter build apk --release --flavor prod --dart-define="GOOGLE_WEB_CLIENT_ID=$GOOGLE_WEB_CLIENT_ID"
 
       - name: Clean up sensitive signing files
         if: always()
@@ -99,7 +99,7 @@ jobs:
 
       - name: Verify APK output, signature, and metadata
         run: |
-          APK_PATH="mobile/build/app/outputs/flutter-apk/app-release.apk"
+          APK_PATH="mobile/build/app/outputs/flutter-apk/app-prod-release.apk"
           if [ ! -f "$APK_PATH" ]; then
             echo "::error::Release APK not found at $APK_PATH"
             exit 1
@@ -107,12 +107,17 @@ jobs:
           ls -lh "$APK_PATH"
           BUILD_TOOLS_DIR=$(find "$ANDROID_SDK_ROOT/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
-          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)"
+          BADGING=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH")
+          echo "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)"
+          echo "$BADGING" | grep -q "package: name='com.jmvertex.vertexdoxs'" || {
+            echo "::error::Unexpected package ID in APK badging output."
+            exit 1
+          }
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: vertex-doxs-app-release-apk
-          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          path: mobile/build/app/outputs/flutter-apk/app-prod-release.apk
           retention-days: 30
           if-no-files-found: error
