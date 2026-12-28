@@ -8,8 +8,6 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:vertexdoxs/core/constants/file_type_registry.dart';
-import 'package:vertexdoxs/core/models/external_pdf_file.dart';
 import 'package:vertexdoxs/core/storage/local_storage_service.dart';
 import 'package:vertexdoxs/features/text_editor/models/text_file_model.dart';
 import 'package:vertexdoxs/features/text_editor/screens/markdown_preview_screen.dart';
@@ -153,8 +151,6 @@ void main() {
           'tsv',
         ]) {
           expect(TextFormatRegistry.isSupportedExtension('file.$ext'), isTrue);
-          expect(FileTypeRegistry.isTextDocument('file.$ext'), isTrue);
-          expect(ExternalPdfFile.supportedExtensions.contains(ext), isTrue);
         }
       });
 

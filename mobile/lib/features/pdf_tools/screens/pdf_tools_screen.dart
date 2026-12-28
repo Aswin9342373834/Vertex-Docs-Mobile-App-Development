@@ -1798,7 +1798,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                   builder: (context) {
                     final showTop10 =
                         _selectedCategory == PdfToolCategory.all &&
-                        !isSmartSearchActive;
+                        _searchQuery.trim().isEmpty;
                     final top10Set = _mostUsedTop10Titles.toSet();
                     final toolByTitle = {
                       for (final tool in allTools) tool.title: tool,
