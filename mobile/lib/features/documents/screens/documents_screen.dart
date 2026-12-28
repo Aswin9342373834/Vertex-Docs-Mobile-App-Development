@@ -14,6 +14,7 @@ import '../widgets/cloud_migration_sheet.dart';
 import '../widgets/document_card.dart';
 import '../widgets/document_filter_chips.dart';
 import '../../subscription/screens/cloud_storage_upgrade_screen.dart';
+import '../../text_editor/screens/text_editor_screen.dart';
 
 class DocumentsScreen extends StatefulWidget {
   final DocumentFilter? initialFilter;
@@ -116,6 +117,44 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
     }
   }
 
+  Future<void> _handleCreateTextDocument() async {
+    final ctrl = TextEditingController(text: 'Untitled.txt');
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Create New Text Document'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'File Name',
+            hintText: 'Untitled.txt',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (chosen == null || chosen.isEmpty || !mounted) return;
+    final fileName = chosen.contains('.') ? chosen : '$chosen.txt';
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => TextEditorScreen(title: fileName),
+      ),
+    );
+    if (mounted) {
+      context.read<DocumentProvider>().loadDocuments();
+    }
+  }
   @override
   Widget build(BuildContext context) {
     final docProvider = context.watch<DocumentProvider>();
@@ -150,6 +189,13 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
               ),
             ),
           ] else ...[
+            // Create New Text Document Button
+            IconButton(
+              key: const ValueKey('create_text_doc_btn'),
+              tooltip: 'New Text Document',
+              icon: const Icon(Icons.note_add_outlined),
+              onPressed: _handleCreateTextDocument,
+            ),
             // Select Mode Toggle Button
             IconButton(
               tooltip: 'Select Documents',

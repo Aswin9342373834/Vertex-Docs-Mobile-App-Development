@@ -92,7 +92,7 @@ const envSchema = z.object({
   // Optional comma-separated allowlist of approved tester emails or @domains for staging
   STAGING_ALLOWED_EMAILS: z.string().optional().default(""),
   // Google OAuth 2.0 / OpenID Connect
-  GOOGLE_WEB_CLIENT_ID: z.string().optional().default(""),
+  GOOGLE_WEB_CLIENT_ID: z.string().trim().optional().default(""),
   // Supabase Authentication
   SUPABASE_URL: z.string().url().optional().or(z.literal("")).default(""),
   SUPABASE_PUBLISHABLE_KEY: z.string().optional().default(""),
@@ -101,6 +101,19 @@ const envSchema = z.object({
   COLLABORA_CODE_URL: z.string().optional().default(""),
   WOPI_BACKEND_URL: z.string().optional().default(""),
 }).superRefine((data, ctx) => {
+  const googleClientId = (data.GOOGLE_WEB_CLIENT_ID || "").trim();
+  if (
+    googleClientId.length > 0 &&
+    (googleClientId.startsWith("YOUR_") || !googleClientId.endsWith(".apps.googleusercontent.com"))
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["GOOGLE_WEB_CLIENT_ID"],
+      message:
+        "GOOGLE_WEB_CLIENT_ID must be a valid Google OAuth Web Client ID ending in .apps.googleusercontent.com",
+    });
+  }
+
   if (data.NODE_ENV === "production") {
     const otpSecret = (data.OTP_HMAC_SECRET || "").trim();
     if (otpSecret.length < 32) {

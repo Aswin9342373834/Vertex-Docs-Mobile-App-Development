@@ -9,6 +9,43 @@ import '../constants/file_type_registry.dart';
 import '../utils/file_utils.dart';
 import 'preference_storage.dart';
 
+/// Exception thrown when an operation would exceed the user's local vault quota.
+class StorageQuotaExceededException implements Exception {
+  final int requiredBytes;
+  final int remainingBytes;
+  final int quotaBytes;
+  final String message;
+
+  const StorageQuotaExceededException({
+    required this.requiredBytes,
+    required this.remainingBytes,
+    required this.quotaBytes,
+    required this.message,
+  });
+
+  @override
+  String toString() => message;
+}
+
+/// Result returned after atomically persisting a file into managed storage.
+class ManagedVaultWriteResult {
+  final File file;
+  final String fileName;
+  final String storedFileName;
+  final int fileSizeBytes;
+  final String checksumSha256;
+  final String? userId;
+
+  const ManagedVaultWriteResult({
+    required this.file,
+    required this.fileName,
+    required this.storedFileName,
+    required this.fileSizeBytes,
+    required this.checksumSha256,
+    this.userId,
+  });
+}
+
 /// Pre-processing storage space estimation and allowance check result
 class StoragePreCheckResult {
   final bool canFit;
@@ -91,6 +128,207 @@ class LocalStorageService {
   static String? _activeUserId;
   static void setActiveUserId(String? userId) => _activeUserId = userId;
   static String? get activeUserId => _activeUserId;
+
+  static Directory? stagingParentDirectoryOverride;
+
+  static Directory get stagingParentDirectory =>
+      stagingParentDirectoryOverride ?? Directory.systemTemp;
+
+  static Future<String?> _resolveEffectiveUserId(String? userId) async {
+    if (userId != null && userId.isNotEmpty) return userId;
+    if (_activeUserId != null && _activeUserId!.isNotEmpty) {
+      return _activeUserId;
+    }
+    try {
+      return await PreferenceStorage.getCachedUserId();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Sanitizes a filename so path traversal and reserved OS characters are removed.
+  static String sanitizeFileName(String rawName) {
+    final base = rawName.split(RegExp(r'[\\/]')).last.trim();
+    final cleaned = base
+        .replaceAll('..', '_')
+        .replaceAll(RegExp(r'[:*?"<>|]'), '_')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceFirst(RegExp(r'^\.+'), '')
+        .trim();
+    if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
+      return 'document_${DateTime.now().millisecondsSinceEpoch}';
+    }
+    return cleaned;
+  }
+
+  /// Resolves a collision-safe [File] path inside [vaultDir] for [rawFileName].
+  static File resolveUniqueVaultFile(Directory vaultDir, String rawFileName) {
+    final safeName = sanitizeFileName(rawFileName);
+    final candidate = File(
+      '${vaultDir.path}${Platform.pathSeparator}$safeName',
+    );
+    if (!candidate.existsSync()) {
+      return candidate;
+    }
+    final dotIndex = safeName.lastIndexOf('.');
+    final baseName = dotIndex > 0 ? safeName.substring(0, dotIndex) : safeName;
+    final ext = dotIndex > 0 ? safeName.substring(dotIndex) : '';
+    for (int counter = 1; counter <= 9999; counter++) {
+      final next = File(
+        '${vaultDir.path}${Platform.pathSeparator}$baseName ($counter)$ext',
+      );
+      if (!next.existsSync()) {
+        return next;
+      }
+    }
+    return File(
+      '${vaultDir.path}${Platform.pathSeparator}${DateTime.now().millisecondsSinceEpoch}_$safeName',
+    );
+  }
+
+  /// Atomically writes [bytes] into [userId]'s managed vault using a temporary
+  /// staging file, enforces quota and collision safety, and computes SHA-256.
+  static Future<ManagedVaultWriteResult> writeBytesToManagedVault({
+    required String targetFileName,
+    required List<int> bytes,
+    String? userId,
+    int? currentUsedBytes,
+    int? quotaBytes,
+    File? sourceFileToPreserveCheck,
+    File? overwriteExistingFile,
+  }) async {
+    final effectiveUserId =
+        (userId != null && userId.isNotEmpty) ||
+            (_activeUserId != null && _activeUserId!.isNotEmpty)
+        ? (userId != null && userId.isNotEmpty ? userId : _activeUserId)
+        : (currentUsedBytes != null && overwriteExistingFile != null
+              ? null
+              : await _resolveEffectiveUserId(userId));
+    final int existingTargetBytes =
+        overwriteExistingFile != null && overwriteExistingFile.existsSync()
+        ? overwriteExistingFile.lengthSync()
+        : 0;
+    final int baseUsed =
+        currentUsedBytes ?? await calculateUserVaultUsageBytes(effectiveUserId);
+    final int effectiveCurrentUsed = overwriteExistingFile != null
+        ? max(0, baseUsed - existingTargetBytes)
+        : baseUsed;
+
+    final quotaCheck = checkCanFitOperation(
+      currentUsedBytes: effectiveCurrentUsed,
+      estimatedBytes: max(0, bytes.length),
+      quotaBytes: quotaBytes,
+    );
+    if (!quotaCheck.canFit) {
+      throw StorageQuotaExceededException(
+        requiredBytes: max(0, bytes.length),
+        remainingBytes: quotaCheck.remainingBytes,
+        quotaBytes: quotaCheck.quotaBytes,
+        message:
+            'Local vault storage limit exceeded (${quotaCheck.formattedCurrentUsed} used of '
+            '${quotaCheck.formattedQuota}; need ${quotaCheck.formattedEstimated}). '
+            'Free up space and try again.',
+      );
+    }
+
+    late File targetFile;
+    if (overwriteExistingFile != null) {
+      targetFile = overwriteExistingFile;
+      if (!targetFile.parent.existsSync()) {
+        targetFile.parent.createSync(recursive: true);
+      }
+    } else {
+      final vaultDir = await getLocalVaultDirectory(effectiveUserId);
+      targetFile = resolveUniqueVaultFile(vaultDir, targetFileName);
+      if (sourceFileToPreserveCheck != null &&
+          targetFile.path == sourceFileToPreserveCheck.path) {
+        final safeName = sanitizeFileName(targetFileName);
+        final dotIdx = safeName.lastIndexOf('.');
+        final stem = dotIdx > 0 ? safeName.substring(0, dotIdx) : safeName;
+        final ext = dotIdx > 0 ? safeName.substring(dotIdx) : '';
+        targetFile = resolveUniqueVaultFile(vaultDir, '$stem (converted)$ext');
+      }
+    }
+
+    Directory? stagingDir;
+    File? tmpFile;
+    File? swapPartFile;
+    try {
+      stagingDir = stagingParentDirectory.createTempSync('vertex_vault_stage_');
+      final stagedName = targetFile.uri.pathSegments.isNotEmpty
+          ? targetFile.uri.pathSegments.last
+          : sanitizeFileName(targetFileName);
+      final staged = File(
+        '${stagingDir.path}${Platform.pathSeparator}$stagedName.tmp',
+      );
+      tmpFile = staged;
+      staged.writeAsBytesSync(bytes, flush: true);
+
+      if (!staged.existsSync() || staged.lengthSync() != bytes.length) {
+        throw const FileSystemException(
+          'Interrupted staging write during conversion.',
+        );
+      }
+
+      File savedFile;
+      try {
+        savedFile = staged.renameSync(targetFile.path);
+        tmpFile = null;
+      } catch (_) {
+        final part = File('${targetFile.path}.part');
+        swapPartFile = part;
+        staged.copySync(part.path);
+        if (!part.existsSync() || part.lengthSync() != bytes.length) {
+          throw const FileSystemException(
+            'Interrupted cross-device staging copy.',
+          );
+        }
+        try {
+          savedFile = part.renameSync(targetFile.path);
+          swapPartFile = null;
+        } catch (_) {
+          part.copySync(targetFile.path);
+          savedFile = targetFile;
+        }
+      }
+
+      if (!savedFile.existsSync() || savedFile.lengthSync() != bytes.length) {
+        throw const FileSystemException(
+          'Failed to commit converted file to managed storage.',
+        );
+      }
+
+      final storedFileName = savedFile.uri.pathSegments.isNotEmpty
+          ? savedFile.uri.pathSegments.last
+          : stagedName;
+      final checksum = sha256.convert(bytes).toString();
+
+      return ManagedVaultWriteResult(
+        file: savedFile,
+        fileName: storedFileName,
+        storedFileName: storedFileName,
+        fileSizeBytes: bytes.length,
+        checksumSha256: checksum,
+        userId: effectiveUserId,
+      );
+    } finally {
+      if (swapPartFile != null && swapPartFile.existsSync()) {
+        try {
+          swapPartFile.deleteSync();
+        } catch (_) {}
+      }
+      if (tmpFile != null && tmpFile.existsSync()) {
+        try {
+          tmpFile.deleteSync();
+        } catch (_) {}
+      }
+      if (stagingDir != null && stagingDir.existsSync()) {
+        try {
+          stagingDir.deleteSync(recursive: true);
+        } catch (_) {}
+      }
+    }
+  }
 
   /// Resolves the dedicated app-private local vault directory.
   /// Partitioned per user ID to guarantee strict multi-tenant isolation.
