@@ -844,6 +844,7 @@ class _VectorShapeThumbnailPainter extends CustomPainter {
     final rect = Rect.fromLTWH(0, 0, size.width, size.height);
 
     switch (shape.type) {
+      case ShapeType.square:
       case ShapeType.rectangle:
         if (shape.fillMode != ShapeFillMode.transparent) {
           canvas.drawRect(rect, fillPaint);
@@ -917,6 +918,9 @@ class _VectorShapeThumbnailPainter extends CustomPainter {
             ..color = shape.strokeColor
             ..style = PaintingStyle.fill,
         );
+        break;
+
+      default:
         break;
     }
   }
