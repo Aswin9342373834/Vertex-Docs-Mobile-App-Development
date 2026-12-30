@@ -16,6 +16,10 @@ import '../widgets/tool_app_bar.dart';
 
 /// Screen providing a comprehensive, user-friendly PDF reading experience.
 class PdfReaderScreen extends StatefulWidget {
+  @visibleForTesting
+  static Future<Uint8List> Function(Uint8List bytes, int pageNum, int totalPages)?
+  pageRendererOverride;
+
   final File? initialFile;
   final String? initialFileName;
 

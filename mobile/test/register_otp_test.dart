@@ -38,7 +38,7 @@ class _FakeAuthProvider extends AuthProvider {
     required String email,
     required String password,
     String? fullName,
-    required String verificationTicket,
+    String verificationTicket = '',
     required bool termsAccepted,
     required bool privacyNoticeAcknowledged,
     String? termsVersion,

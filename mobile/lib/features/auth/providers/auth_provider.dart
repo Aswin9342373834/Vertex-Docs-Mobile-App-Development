@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
@@ -20,6 +21,8 @@ class AuthProvider extends ChangeNotifier {
   Future<bool>? _initFuture;
   int _consentMutationVersion = 0;
   Timer? _heartbeatTimer;
+  String? _pendingMfaChallengeToken;
+  String? _pendingMfaEmail;
 
   UserModel? get currentUser => _currentUser;
   UserModel? get user => _currentUser;
@@ -28,9 +31,21 @@ class AuthProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
   bool get isInitialized => _isInitialized;
+  String? get pendingMfaChallengeToken => _pendingMfaChallengeToken;
+  String? get pendingMfaEmail => _pendingMfaEmail;
 
   /// Global callback invoked whenever the user session ends (manual logout or auth expiration)
   static VoidCallback? onUserLoggedOut;
+
+  @visibleForTesting
+  static bool? isGoogleConfiguredOverride;
+
+  @visibleForTesting
+  static Future<String?> Function()? googleIdTokenFetcherOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(String idToken)?
+  googleAuthApiCallerOverride;
 
   AuthProvider() {
     ApiClient.onAuthenticationLost = _handleAuthLost;
@@ -221,6 +236,15 @@ class AuthProvider extends ChangeNotifier {
 
       final res = await AuthApiService.login(email: email, password: password);
 
+      if (res['mfaRequired'] == true &&
+          (res['mfaChallengeToken']?.toString() ?? '').isNotEmpty) {
+        _pendingMfaChallengeToken = res['mfaChallengeToken']?.toString();
+        _pendingMfaEmail = res['email']?.toString() ?? email.trim().toLowerCase();
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
       final userJson = res['user'] as Map<String, dynamic>;
       _currentUser = await _applyPersistedCloudAiConsent(UserModel.fromJson(userJson));
       await PreferenceStorage.saveUserCache(_currentUser!.toJson());
@@ -235,6 +259,31 @@ class AuthProvider extends ChangeNotifier {
       _startHeartbeat();
       notifyListeners();
       return true;
+    } on PlatformException catch (e) {
+      final details = '${e.code} ${e.message ?? ''}';
+      if (e.code == 'sign_in_canceled' ||
+          RegExp(r':\s*12501\b').hasMatch(details)) {
+        if (kDebugMode) {
+          debugPrint('[AuthProvider] Google Sign-In cancelled by user.');
+        }
+        _errorMessage = null;
+      } else if (e.code == 'network_error' ||
+          RegExp(r':\s*7\b').hasMatch(details)) {
+        _errorMessage =
+            'Network error during Google Sign-In. Please check your internet connection and try again.';
+      } else if (RegExp(r':\s*10\b').hasMatch(details) ||
+          details.contains('DEVELOPER_ERROR')) {
+        _errorMessage =
+            'Google Sign-In configuration error (Code 10). Register Android OAuth Client ID for com.jmvertex.vertexdoxs with the release SHA-1 fingerprint in Google Cloud Console.';
+      } else if (RegExp(r':\s*12500\b').hasMatch(details)) {
+        _errorMessage =
+            'Google Sign-In failed (Code 12500). Please update Google Play Services or verify the OAuth consent screen.';
+      } else {
+        _errorMessage = 'Google Sign-In failed: ${e.message ?? e.code}';
+      }
+      _isLoading = false;
+      notifyListeners();
+      return false;
     } on ApiException catch (e) {
       if (kDebugMode) {
         debugPrint(
@@ -267,13 +316,84 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  Future<bool> verifyMfaLogin(String code) async {
+    final challengeToken = _pendingMfaChallengeToken;
+    if (challengeToken == null || challengeToken.isEmpty) {
+      _errorMessage = 'MFA session expired. Please sign in again.';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final res = await AuthApiService.verifyTotpLogin(
+        mfaChallengeToken: challengeToken,
+        code: code,
+      );
+      final userJson = res['user'] as Map<String, dynamic>;
+      _currentUser = await _applyPersistedCloudAiConsent(UserModel.fromJson(userJson));
+      await PreferenceStorage.saveUserCache(_currentUser!.toJson());
+      _pendingMfaChallengeToken = null;
+      _pendingMfaEmail = null;
+      _isLoading = false;
+      _startHeartbeat();
+      notifyListeners();
+      return true;
+    } on PlatformException catch (e) {
+      final details = '${e.code} ${e.message ?? ''}';
+      if (e.code == 'sign_in_canceled' ||
+          RegExp(r':\s*12501\b').hasMatch(details)) {
+        if (kDebugMode) {
+          debugPrint('[AuthProvider] Google Sign-In cancelled by user.');
+        }
+        _errorMessage = null;
+      } else if (e.code == 'network_error' ||
+          RegExp(r':\s*7\b').hasMatch(details)) {
+        _errorMessage =
+            'Network error during Google Sign-In. Please check your internet connection and try again.';
+      } else if (RegExp(r':\s*10\b').hasMatch(details) ||
+          details.contains('DEVELOPER_ERROR')) {
+        _errorMessage =
+            'Google Sign-In configuration error (Code 10). Register Android OAuth Client ID for com.jmvertex.vertexdoxs with the release SHA-1 fingerprint in Google Cloud Console.';
+      } else if (RegExp(r':\s*12500\b').hasMatch(details)) {
+        _errorMessage =
+            'Google Sign-In failed (Code 12500). Please update Google Play Services or verify the OAuth consent screen.';
+      } else {
+        _errorMessage = 'Google Sign-In failed: ${e.message ?? e.code}';
+      }
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    } on ApiException catch (e) {
+      _errorMessage = e.message;
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    } on NetworkException catch (e) {
+      _errorMessage = e.message;
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _errorMessage = 'MFA verification failed: $e';
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
   Future<bool> signInWithGoogle() async {
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
 
     try {
-      if (!ApiConfig.isGoogleSignInConfigured) {
+      final isConfigured =
+          isGoogleConfiguredOverride ?? ApiConfig.isGoogleSignInConfigured;
+      if (!isConfigured) {
         if (kDebugMode) {
           debugPrint(
             '[AuthProvider] Google Sign-In not configured: GOOGLE_WEB_CLIENT_ID is empty.',
@@ -285,24 +405,37 @@ class AuthProvider extends ChangeNotifier {
         return false;
       }
 
-      final googleSignIn = GoogleSignIn(
-        serverClientId: ApiConfig.googleWebClientId,
-        scopes: const ['email', 'profile'],
-      );
-
-      final GoogleSignInAccount? account = await googleSignIn.signIn();
-      if (account == null) {
-        // User cancelled account selection
-        if (kDebugMode) {
-          debugPrint('[AuthProvider] Google Sign-In cancelled by user.');
+      final String? idToken;
+      if (googleIdTokenFetcherOverride != null) {
+        idToken = await googleIdTokenFetcherOverride!();
+        if (idToken == null) {
+          if (kDebugMode) {
+            debugPrint('[AuthProvider] Google Sign-In cancelled by user.');
+          }
+          _isLoading = false;
+          notifyListeners();
+          return false;
         }
-        _isLoading = false;
-        notifyListeners();
-        return false;
-      }
+      } else {
+        final googleSignIn = GoogleSignIn(
+          serverClientId: ApiConfig.googleWebClientId,
+          scopes: const ['email', 'profile'],
+        );
 
-      final GoogleSignInAuthentication auth = await account.authentication;
-      final String? idToken = auth.idToken;
+        final GoogleSignInAccount? account = await googleSignIn.signIn();
+        if (account == null) {
+          // User cancelled account selection
+          if (kDebugMode) {
+            debugPrint('[AuthProvider] Google Sign-In cancelled by user.');
+          }
+          _isLoading = false;
+          notifyListeners();
+          return false;
+        }
+
+        final GoogleSignInAuthentication auth = await account.authentication;
+        idToken = auth.idToken;
+      }
 
       if (idToken == null || idToken.isEmpty) {
         _errorMessage = 'Google authentication failed: No ID token returned. Ensure serverClientId matches your Web Application Client ID.';
@@ -311,7 +444,9 @@ class AuthProvider extends ChangeNotifier {
         return false;
       }
 
-      final res = await AuthApiService.googleAuth(idToken: idToken);
+      final res = googleAuthApiCallerOverride != null
+          ? await googleAuthApiCallerOverride!(idToken)
+          : await AuthApiService.googleAuth(idToken: idToken);
 
       final userJson = res['user'] as Map<String, dynamic>;
       _currentUser = await _applyPersistedCloudAiConsent(UserModel.fromJson(userJson));
@@ -321,6 +456,31 @@ class AuthProvider extends ChangeNotifier {
       _startHeartbeat();
       notifyListeners();
       return true;
+    } on PlatformException catch (e) {
+      final details = '${e.code} ${e.message ?? ''}';
+      if (e.code == 'sign_in_canceled' ||
+          RegExp(r':\s*12501\b').hasMatch(details)) {
+        if (kDebugMode) {
+          debugPrint('[AuthProvider] Google Sign-In cancelled by user.');
+        }
+        _errorMessage = null;
+      } else if (e.code == 'network_error' ||
+          RegExp(r':\s*7\b').hasMatch(details)) {
+        _errorMessage =
+            'Network error during Google Sign-In. Please check your internet connection and try again.';
+      } else if (RegExp(r':\s*10\b').hasMatch(details) ||
+          details.contains('DEVELOPER_ERROR')) {
+        _errorMessage =
+            'Google Sign-In configuration error (Code 10). Register Android OAuth Client ID for com.jmvertex.vertexdoxs with the release SHA-1 fingerprint in Google Cloud Console.';
+      } else if (RegExp(r':\s*12500\b').hasMatch(details)) {
+        _errorMessage =
+            'Google Sign-In failed (Code 12500). Please update Google Play Services or verify the OAuth consent screen.';
+      } else {
+        _errorMessage = 'Google Sign-In failed: ${e.message ?? e.code}';
+      }
+      _isLoading = false;
+      notifyListeners();
+      return false;
     } on ApiException catch (e) {
       if (kDebugMode) {
         debugPrint(
@@ -357,6 +517,7 @@ class AuthProvider extends ChangeNotifier {
     required String email,
     required String password,
     String? fullName,
+    String verificationTicket = '',
     required bool termsAccepted,
     required bool privacyNoticeAcknowledged,
     String? termsVersion,
@@ -379,6 +540,7 @@ class AuthProvider extends ChangeNotifier {
         email: email,
         password: password,
         fullName: fullName,
+        verificationTicket: verificationTicket,
         termsAccepted: termsAccepted,
         privacyNoticeAcknowledged: privacyNoticeAcknowledged,
         termsVersion: termsVersion,

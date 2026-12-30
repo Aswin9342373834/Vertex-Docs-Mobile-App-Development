@@ -108,6 +108,11 @@ class EditPdfScreen extends StatefulWidget {
   final ExternalPdfFile? externalPdfFile;
   final bool autoSaveExternal;
   final bool returnResultToChat;
+  final DocumentModel? initialDocument;
+  final EditorTab? initialTab;
+  final String? initialAction;
+  final int initialPage;
+  final String? initialPassword;
 
   const EditPdfScreen({
     super.key,
@@ -116,6 +121,11 @@ class EditPdfScreen extends StatefulWidget {
     this.externalPdfFile,
     this.autoSaveExternal = false,
     this.returnResultToChat = false,
+    this.initialDocument,
+    this.initialTab,
+    this.initialAction,
+    this.initialPage = 1,
+    this.initialPassword,
   });
 
   @override

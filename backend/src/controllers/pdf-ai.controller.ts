@@ -129,8 +129,7 @@ export class PdfAiController {
           : "en";
 
       const customInstruction = req.body.customInstruction;
-      const language = req.body.language;
-      const summaryLength = req.body.summaryLength;
+      const summaryLength = req.body.summaryLength ?? length;
       const ocrText =
         typeof req.body.ocrText === "string" ? req.body.ocrText : undefined;
       const password =

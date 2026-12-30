@@ -12,7 +12,9 @@ import 'edit_profile_screen.dart';
 import '../../legal/widgets/cloud_ai_consent_dialog.dart';
 
 class AccountSettingsScreen extends StatefulWidget {
-  const AccountSettingsScreen({super.key});
+  final bool autoFetch;
+
+  const AccountSettingsScreen({super.key, this.autoFetch = true});
 
   static Future<void> show(BuildContext context) {
     return Navigator.of(context).push(

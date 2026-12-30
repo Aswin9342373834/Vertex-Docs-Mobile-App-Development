@@ -144,10 +144,10 @@ async function runTests(): Promise<void> {
         language: "en",
       });
       assert(res.totalPages === 1, "Expected 1 page");
-      assert(res.processedPages.length === 1, "Expected 1 processed page");
+      assert((res.processedPages?.length ?? 0) === 1, "Expected 1 processed page");
       assert(!res.isPartialExtraction, "Should not be partial extraction");
-      assert(res.importantDefinitions.length === 1, "Expected definitions");
-      assert(res.actionableRecommendations.length === 1, "Expected recommendations");
+      assert((res.importantDefinitions?.length ?? 0) === 1, "Expected definitions");
+      assert((res.actionableRecommendations?.length ?? 0) === 1, "Expected recommendations");
       results.push({ name: "1. Normal text PDF summarization", passed: true });
     } catch (e: any) {
       results.push({ name: "1. Normal text PDF summarization", passed: false, error: e.message });
@@ -222,7 +222,7 @@ async function runTests(): Promise<void> {
         ocrText: "Recognized OCR text from scanned invoice number INV-2026-001 totaling $1,250.00.",
       });
       assert(res.usedOcr === true, "Expected usedOcr=true");
-      assert(res.processedPages.includes(1), "Expected page 1 processed");
+      assert(res.processedPages?.includes(1) === true, "Expected page 1 processed");
       results.push({ name: "5. Scanned PDF with OCR text succeeds", passed: true });
     } catch (e: any) {
       results.push({ name: "5. Scanned PDF with OCR text succeeds", passed: false, error: e.message });
@@ -296,7 +296,7 @@ async function runTests(): Promise<void> {
         allowPartial: true,
       });
       assert(partialOk.isPartialExtraction === true, "Expected isPartialExtraction=true");
-      assert(partialOk.failedPages.includes(2), "Expected page 2 in failedPages");
+      assert(partialOk.failedPages?.includes(2) === true, "Expected page 2 in failedPages");
       assert(Boolean(partialOk.extractionWarning), "Expected extractionWarning");
       results.push({ name: "7. Partial extraction warning and guard", passed: true });
     } catch (e: any) {

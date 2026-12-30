@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui';
@@ -16,6 +17,16 @@ import '../models/ai_summary_model.dart';
 import '../models/markdown_conversion_model.dart';
 import '../models/pdf_translation_model.dart';
 import 'local_pdf_intelligence_service.dart';
+
+class AiSummarizerApiException implements Exception {
+  final PdfFailureDiagnosis diagnosis;
+
+  const AiSummarizerApiException(this.diagnosis);
+
+  @override
+  String toString() =>
+      '${diagnosis.whatHappened} ${diagnosis.whyItHappened} ${diagnosis.recommendedAction}';
+}
 
 class AiIntelligenceApiService {
   @visibleForTesting
@@ -583,5 +594,221 @@ class AiIntelligenceApiService {
       requiresAuth: true,
     );
     return response['data'] as Map<String, dynamic>;
+  }
+
+  static Future<AiSummaryResult> summarizeSmart({
+    List<ExtractedPdfPage>? pages,
+    Uint8List? fileBytes,
+    String? fileName,
+    String? documentId,
+    String? password,
+    required SummaryLength length,
+    required SummaryType summaryType,
+    String? customInstruction,
+    String language = 'English',
+    bool includeKeyDefinitions = true,
+    bool includeImportantQuestions = true,
+  }) async {
+    try {
+      Map<String, dynamic> response;
+
+      if (pages != null && pages.isNotEmpty) {
+        response = await ApiClient.post(
+          ApiEndpoints.aiPdfSummarize,
+          body: {
+            'fileName': fileName ?? 'document.pdf',
+            'documentId': ?documentId,
+            'pages': pages.map((p) => p.toApiJson()).toList(),
+            'length': length.apiValue,
+            'summaryType': summaryType.apiValue,
+            if (customInstruction != null && customInstruction.trim().isNotEmpty)
+              'customInstruction': customInstruction.trim(),
+            'language': language,
+            'includeKeyDefinitions': includeKeyDefinitions,
+            'includeImportantQuestions': includeImportantQuestions,
+          },
+          requiresAuth: true,
+          timeout: const Duration(seconds: 120),
+        );
+      } else {
+        final fields = <String, String>{
+          'length': length.apiValue,
+          'summaryType': summaryType.apiValue,
+          'language': language,
+          'includeKeyDefinitions': includeKeyDefinitions.toString(),
+          'includeImportantQuestions': includeImportantQuestions.toString(),
+        };
+        if (customInstruction != null && customInstruction.trim().isNotEmpty) {
+          fields['customInstruction'] = customInstruction.trim();
+        }
+        if (documentId != null) {
+          fields['documentId'] = documentId;
+        }
+        if (password != null && password.isNotEmpty) {
+          fields['password'] = password;
+        }
+        final files = <http.MultipartFile>[];
+        if (fileBytes != null && fileBytes.isNotEmpty) {
+          files.add(
+            http.MultipartFile.fromBytes(
+              'file',
+              fileBytes,
+              filename: fileName ?? 'document.pdf',
+            ),
+          );
+        }
+        response = await ApiClient.multipartPost(
+          ApiEndpoints.aiPdfSummarize,
+          files: files,
+          fields: fields,
+          requiresAuth: true,
+        );
+      }
+
+      final data = response['data'] as Map<String, dynamic>;
+      return AiSummaryResult.fromJson(data);
+    } on SocketException {
+      throw const AiSummarizerApiException(
+        PdfFailureDiagnosis(
+          category: PdfFailureCategory.networkError,
+          whatHappened: 'Could not reach the Vertex Docs backend.',
+          whyItHappened: 'No active internet or server connection.',
+          recommendedAction:
+              'Your extracted text is preserved. Check your connection and retry.',
+        ),
+      );
+    } catch (e) {
+      if (e is AiSummarizerApiException) rethrow;
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      final lower = msg.toLowerCase();
+      if (lower.contains('socket') ||
+          lower.contains('connection') ||
+          lower.contains('timed out') ||
+          lower.contains('network')) {
+        throw AiSummarizerApiException(
+          PdfFailureDiagnosis(
+            category: PdfFailureCategory.networkError,
+            whatHappened: 'Network error during AI summarization.',
+            whyItHappened: msg,
+            recommendedAction:
+                'Your extracted text is preserved. Check your network and retry.',
+          ),
+        );
+      }
+      throw AiSummarizerApiException(
+        PdfFailureDiagnosis(
+          category: PdfFailureCategory.aiProviderError,
+          whatHappened: 'AI summarization could not be completed.',
+          whyItHappened: msg,
+          recommendedAction:
+              'Your extracted text is preserved. Tap Retry to try again safely.',
+        ),
+      );
+    }
+  }
+
+  /// Grounded Q&A ("Ask AI about this document").
+  static Future<AskDocumentResult> askAboutDocument({
+    required String question,
+    String? jobId,
+    String? documentTitle,
+    List<ExtractedPdfPage>? pages,
+  }) async {
+    final response = await ApiClient.post(
+      ApiEndpoints.aiPdfAsk,
+      body: {
+        'question': question.trim(),
+        'jobId': ?jobId,
+        'documentTitle': ?documentTitle,
+        if (pages != null && pages.isNotEmpty)
+          'pages': pages
+              .where((p) => p.text.trim().isNotEmpty)
+              .map((p) => {'pageNumber': p.pageNumber, 'text': p.text})
+              .toList(),
+      },
+      requiresAuth: true,
+      timeout: const Duration(seconds: 60),
+    );
+    final data = response['data'] as Map<String, dynamic>;
+    return AskDocumentResult.fromJson(data);
+  }
+
+  /// Fetches a full summary record from /api/ai/pdf/history/:id.
+  static Future<AiSummaryResult> getPdfSummaryHistoryById(String id) async {
+    final response = await ApiClient.get(
+      ApiEndpoints.aiPdfHistoryItem(id),
+      requiresAuth: true,
+    );
+    final data = response['data'] as Map<String, dynamic>;
+    return AiSummaryResult.fromJson(data);
+  }
+
+  /// Exports a summary via /api/ai/pdf/export in PDF, DOCX, or TXT format.
+  static Future<Uint8List> exportSummaryBytes({
+    required String documentTitle,
+    required String summaryText,
+    List<String>? keyFindings,
+    String? conclusion,
+    required String format, // 'PDF' | 'DOCX' | 'TXT'
+  }) async {
+    final response = await ApiClient.postRaw(
+      ApiEndpoints.aiPdfExport,
+      body: {
+        'documentTitle': documentTitle,
+        'summaryText': summaryText,
+        'keyFindings': ?keyFindings,
+        'conclusion': ?conclusion,
+        'format': format,
+      },
+      requiresAuth: true,
+    );
+    return response;
+  }
+
+  /// Calls the coordinate-aware layout-preserving PDF translation endpoint.
+  static Future<PdfTranslationResult> translateLayout({
+    Uint8List? fileBytes,
+    String? fileName,
+    String? documentId,
+    required String targetLanguage,
+    String sourceLanguage = 'auto',
+    List<int>? selectedPages,
+    bool isRtl = false,
+  }) async {
+    final fields = <String, String>{
+      'targetLanguage': targetLanguage,
+      'sourceLanguage': sourceLanguage,
+      'isRtl': isRtl.toString(),
+    };
+    if (documentId != null) {
+      fields['documentId'] = documentId;
+    }
+    if (selectedPages != null && selectedPages.isNotEmpty) {
+      fields['selectedPages'] = selectedPages.join(',');
+    }
+
+    final files = <http.MultipartFile>[];
+    if (fileBytes != null && fileBytes.isNotEmpty) {
+      files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          fileBytes,
+          filename: fileName ?? 'document.pdf',
+        ),
+      );
+    }
+
+    final response = await ApiClient.multipartPost(
+      ApiEndpoints.aiPdfTranslateLayout,
+      files: files,
+      fields: fields,
+      requiresAuth: true,
+    );
+
+    final data = response['data'] as Map<String, dynamic>?;
+    if (data == null) {
+      throw Exception('Invalid response from layout translation server.');
+    }
+    return PdfTranslationResult.fromJson(data);
   }
 }

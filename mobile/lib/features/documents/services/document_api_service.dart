@@ -310,6 +310,18 @@ class DocumentApiService {
     }
   }
 
+  /// Searches cloud document metadata for the given query string.
+  static Future<List<DocumentModel>> searchCloudMetadata(String query) async {
+    final docs = await fetchUserDocuments();
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return docs;
+    return docs.where((d) {
+      return d.title.toLowerCase().contains(q) ||
+          d.fileName.toLowerCase().contains(q) ||
+          (d.description?.toLowerCase().contains(q) ?? false);
+    }).toList();
+  }
+
   /// Securely downloads document bytes from the backend and writes to local file path.
   static Future<File> downloadDocumentToFile({
     required String documentId,

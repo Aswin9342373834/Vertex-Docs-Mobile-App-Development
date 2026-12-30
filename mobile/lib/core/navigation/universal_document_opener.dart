@@ -141,7 +141,6 @@ class UniversalDocumentOpener {
     }
 
     // 3b. Text, Markdown, RTF, Source Code & Config -> Dedicated Text Viewer / Editor
-    final ext = FileTypeRegistry.extractExtension(file.path);
     if (ext != 'csv' && TextFormatRegistry.isSupportedExtension(file.path)) {
       if (context.mounted) {
         await Navigator.of(context).push(

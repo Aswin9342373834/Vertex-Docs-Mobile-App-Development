@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -155,11 +155,15 @@ class PdfToJpgResult {
   final List<File> imageFiles;
   final File? zipFile;
   final int totalImages;
+  final String? zipChecksumSha256;
+  final Map<String, String> imageChecksums;
 
   const PdfToJpgResult({
     required this.imageFiles,
     this.zipFile,
     required this.totalImages,
+    this.zipChecksumSha256,
+    this.imageChecksums = const {},
   });
 }
 
@@ -330,6 +334,9 @@ class PdfEditElement {
   final String? url;
   final bool isBold;
   final bool isItalic;
+  final bool isUnderline;
+  final String? fontFamily;
+  final String? replacedOriginalText;
   final TextAlign textAlign;
   final double rotation;
   final bool isCertificate;
@@ -357,6 +364,9 @@ class PdfEditElement {
     this.url,
     this.isBold = false,
     this.isItalic = false,
+    this.isUnderline = false,
+    this.fontFamily,
+    this.replacedOriginalText,
     this.textAlign = TextAlign.left,
     this.rotation = 0.0,
     this.isCertificate = false,
@@ -1171,6 +1181,7 @@ class LocalPdfService {
     required List<File> imageFiles,
     String? outputTitle,
     bool fitToA4 = true,
+    int? currentUsedBytes,
   }) async {
     if (imageFiles.isEmpty) {
       throw Exception('No images selected for scan-to-PDF conversion.');
@@ -1911,6 +1922,7 @@ class LocalPdfService {
     String margins = 'small',
     String fit = 'contain',
     String? outputTitle,
+    int? currentUsedBytes,
   }) {
     return ToolActivityTracker.trackOperation(
       toolId: 'image-to-pdf',
@@ -2655,7 +2667,11 @@ class LocalPdfService {
     String format = 'jpg',
     int quality = 80,
     bool asZip = true,
+    bool deleteTempImagesAfterZip = false,
     List<int>? pages,
+    String? outputTitle,
+    int? currentUsedBytes,
+    void Function(double progress, String step)? onProgress,
   }) {
     return ToolActivityTracker.trackOperation(
       toolId: 'pdf-to-image',
@@ -6552,6 +6568,7 @@ class LocalPdfService {
     required File file,
     String? outputTitle,
     File? customOutputFile,
+    int? currentUsedBytes,
   }) async {
     if (!await file.exists()) {
       throw Exception('Selected Word document does not exist on device.');
@@ -7082,6 +7099,7 @@ class LocalPdfService {
     required File file,
     String? outputTitle,
     String orientation = 'landscape',
+    int? currentUsedBytes,
   }) async {
     final bytes = await file.readAsBytes();
     if (bytes.isEmpty) {
@@ -7296,6 +7314,7 @@ class LocalPdfService {
   static Future<LocalPdfResult> convertPowerpointToPdfOnDevice({
     required File file,
     String? outputTitle,
+    int? currentUsedBytes,
   }) async {
     final bytes = await file.readAsBytes();
     if (bytes.isEmpty) {

@@ -11,17 +11,26 @@ import '../../documents/providers/document_provider.dart';
 class LocalVaultPdfPickerModal extends StatefulWidget {
   final List<String> alreadySelectedPaths;
   final bool allowAllSupportedFiles;
+  final List<String>? allowedExtensions;
+  final String? itemTypeLabel;
+  final bool allowMultiSelect;
 
   const LocalVaultPdfPickerModal({
     super.key,
     this.alreadySelectedPaths = const [],
     this.allowAllSupportedFiles = false,
+    this.allowedExtensions,
+    this.itemTypeLabel,
+    this.allowMultiSelect = true,
   });
 
   static Future<List<DocumentModel>?> show(
     BuildContext context, {
     List<String> alreadySelectedPaths = const [],
     bool allowAllSupportedFiles = false,
+    List<String>? allowedExtensions,
+    String? itemTypeLabel,
+    bool allowMultiSelect = true,
   }) {
     return showModalBottomSheet<List<DocumentModel>>(
       context: context,
@@ -30,6 +39,9 @@ class LocalVaultPdfPickerModal extends StatefulWidget {
       builder: (_) => LocalVaultPdfPickerModal(
         alreadySelectedPaths: alreadySelectedPaths,
         allowAllSupportedFiles: allowAllSupportedFiles,
+        allowedExtensions: allowedExtensions,
+        itemTypeLabel: itemTypeLabel,
+        allowMultiSelect: allowMultiSelect,
       ),
     );
   }

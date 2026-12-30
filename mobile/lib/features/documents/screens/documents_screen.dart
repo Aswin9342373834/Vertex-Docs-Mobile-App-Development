@@ -136,44 +136,6 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
     }
   }
 
-  Future<void> _handleCreateTextDocument() async {
-    final ctrl = TextEditingController(text: 'Untitled.txt');
-    final chosen = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Create New Text Document'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'File Name',
-            hintText: 'Untitled.txt',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Create'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-    if (chosen == null || chosen.isEmpty || !mounted) return;
-    final fileName = chosen.contains('.') ? chosen : '$chosen.txt';
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (ctx) => TextEditorScreen(title: fileName),
-      ),
-    );
-    if (mounted) {
-      context.read<DocumentProvider>().loadDocuments();
-    }
-  }
   Future<void> _handleImportDocument() async {
     final messenger = ScaffoldMessenger.of(context);
     final docProvider = context.read<DocumentProvider>();
