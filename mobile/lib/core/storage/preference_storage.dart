@@ -355,4 +355,91 @@ class PreferenceStorage {
     final prefs = await _instance;
     await prefs.setString(AppConstants.keyLanguageCode, code.trim().toLowerCase());
   }
+
+  static String _favoritesKey(String? userId) =>
+      userId != null && userId.isNotEmpty
+      ? '${AppConstants.keyFavoriteDocuments}_$userId'
+      : AppConstants.keyFavoriteDocuments;
+
+  static String _recentOpenedKey(String? userId) =>
+      userId != null && userId.isNotEmpty
+      ? '${AppConstants.keyRecentlyOpenedDocuments}_$userId'
+      : AppConstants.keyRecentlyOpenedDocuments;
+
+  static Future<Set<String>> getFavoriteDocumentIds([String? userId]) async {
+    final prefs = await _instance;
+    return (prefs.getStringList(_favoritesKey(userId)) ?? const <String>[])
+        .toSet();
+  }
+
+  static Future<void> saveFavoriteDocumentIds(
+    Set<String> ids, [
+    String? userId,
+  ]) async {
+    final prefs = await _instance;
+    await prefs.setStringList(_favoritesKey(userId), ids.toList());
+  }
+
+  static Future<List<String>> getRecentlyOpenedDocumentIds([
+    String? userId,
+  ]) async {
+    final prefs = await _instance;
+    return List<String>.from(
+      prefs.getStringList(_recentOpenedKey(userId)) ?? const <String>[],
+    );
+  }
+
+  static Future<List<String>> recordRecentlyOpenedDocumentId(
+    String docId, [
+    String? userId,
+  ]) async {
+    if (docId.trim().isEmpty) {
+      return getRecentlyOpenedDocumentIds(userId);
+    }
+    final prefs = await _instance;
+    final key = _recentOpenedKey(userId);
+    final current = List<String>.from(prefs.getStringList(key) ?? const []);
+    current.remove(docId);
+    current.insert(0, docId);
+    final trimmed = current.take(30).toList();
+    await prefs.setStringList(key, trimmed);
+    return trimmed;
+  }
+
+  static Future<void> enforceLightModeMigration() async {
+    final prefs = await _instance;
+    if (prefs.containsKey(AppConstants.keyThemeMode)) {
+      await prefs.remove(AppConstants.keyThemeMode);
+    }
+  }
+
+  static Future<String> getDefaultDocumentOpenMode() async {
+    final prefs = await _instance;
+    return prefs.getString('vertex_default_doc_open_mode') ?? 'in_app_viewer';
+  }
+
+  static Future<void> setDefaultDocumentOpenMode(String mode) async {
+    final prefs = await _instance;
+    await prefs.setString('vertex_default_doc_open_mode', mode);
+  }
+
+  static Future<String> getDefaultStorageMode() async {
+    final prefs = await _instance;
+    return prefs.getString('vertex_default_storage_mode') ?? 'local_vault';
+  }
+
+  static Future<void> setDefaultStorageMode(String mode) async {
+    final prefs = await _instance;
+    await prefs.setString('vertex_default_storage_mode', mode);
+  }
+
+  static Future<bool> getAutoSyncEnabled() async {
+    final prefs = await _instance;
+    return prefs.getBool('vertex_auto_sync_enabled') ?? true;
+  }
+
+  static Future<void> setAutoSyncEnabled(bool enabled) async {
+    final prefs = await _instance;
+    await prefs.setBool('vertex_auto_sync_enabled', enabled);
+  }
 }

@@ -1,4 +1,5 @@
 import express, { Application, Request, Response, NextFunction } from "express";
+import compression from "compression";
 import cors from "cors";
 import helmet from "helmet";
 import multer from "multer";
@@ -38,7 +39,44 @@ app.set("trust proxy", 1);
 
 // Security middlewares
 app.use(helmet());
-app.use(requestTimeout(60000));
+
+// Response compression (skip SSE streams, file downloads, and payloads < 1 KB)
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req: Request, res: Response) => {
+      if (req.headers["x-no-compression"]) {
+        return false;
+      }
+      const accept = String(req.headers.accept || "");
+      const contentType = String(res.getHeader("Content-Type") || "");
+      const path = req.path || "";
+      if (
+        accept.includes("text/event-stream") ||
+        contentType.includes("text/event-stream") ||
+        path.startsWith("/api/admin/events") ||
+        path.startsWith("/wopi/") ||
+        path.startsWith("/api/wopi/")
+      ) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  })
+);
+const standardRequestTimeout = requestTimeout(60000);
+const longRunningRequestTimeout = requestTimeout(90000);
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const path = req.path || "";
+  if (
+    path.startsWith("/api/pdf/office-to-pdf") ||
+    path.startsWith("/api/pdf/ai") ||
+    path.startsWith("/api/ai")
+  ) {
+    return longRunningRequestTimeout(req, res, next);
+  }
+  return standardRequestTimeout(req, res, next);
+});
 app.use(globalApiLimiter);
 
 const corsOrigin =
@@ -165,6 +203,8 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
       error: err.errorType,
       code: (err as any).code || err.errorType,
       message: err.message,
+      ...(err.details ? { details: err.details } : {}),
+      ...((err as any).diagnosis ? { diagnosis: (err as any).diagnosis } : {}),
     });
     return;
   }

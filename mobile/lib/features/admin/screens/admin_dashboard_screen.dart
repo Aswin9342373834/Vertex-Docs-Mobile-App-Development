@@ -1067,10 +1067,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final onlineCount = presence['onlineCount'] ?? 0;
     final offlineCount = presence['offlineCount'] ?? 0;
     final activeSessions = presence['activeSessionsCount'] ?? 0;
-    final onlineUsers =
-        (presence['onlineUsers'] as List<dynamic>? ?? [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
+    final onlineUsers = (presence['onlineUsers'] as List<dynamic>? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
 
     return Card(
       elevation: 0,
@@ -1193,10 +1192,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     BuildContext context,
     Map<String, dynamic> presence,
   ) {
-    final events =
-        (presence['recentAuthEvents'] as List<dynamic>? ?? [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
+    final events = (presence['recentAuthEvents'] as List<dynamic>? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1234,8 +1232,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             final color = eventType == 'LOGOUT'
                 ? const Color(0xFF0284C7)
                 : eventType == 'LOGIN_FAILED'
-                    ? AppColors.error
-                    : AppColors.emeraldGreen;
+                ? AppColors.error
+                : AppColors.emeraldGreen;
             return Card(
               elevation: 0,
               color: AppColors.surfaceCardColor(context),
@@ -2830,9 +2828,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text(
-                                'Created $selectedRole for $email',
-                              ),
+                              content: Text('Created $selectedRole for $email'),
                             ),
                           );
                           _loadActiveModule();
@@ -3112,7 +3108,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       final h = _loginHistory[i];
                       final resultLabel = h.failureReason == 'LOGOUT'
                           ? 'LOGOUT'
-                          : (h.success ? 'SUCCESS' : (h.failureReason ?? 'FAILED'));
+                          : (h.success
+                                ? 'SUCCESS'
+                                : (h.failureReason ?? 'FAILED'));
                       return AdminActivityTile(
                         action: h.eventLabel,
                         actorEmail: h.email,

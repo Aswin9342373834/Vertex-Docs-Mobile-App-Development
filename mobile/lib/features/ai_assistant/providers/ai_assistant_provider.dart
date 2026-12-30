@@ -1,10 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../../../core/network/api_client.dart';
+
 import '../../documents/services/document_api_service.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
+import 'package:path_provider/path_provider.dart';
+import '../models/chatbot_models.dart';
+import '../services/chatbot_storage_service.dart';
+import '../../pdf_intelligence/services/ocr_service.dart';
 import '../models/ai_conversation_model.dart';
 import '../models/ai_message_model.dart';
 import '../models/assistant_usage_model.dart';
@@ -41,6 +48,29 @@ class AiAssistantProvider extends ChangeNotifier {
   List<AiConversationModel> _conversations = [];
   AiConversationModel? _currentConversation;
   List<AiMessageModel> _messages = [];
+
+  List<ChatbotPromptItem> _savedPrompts = [];
+  List<ChatbotImageRecord> _imageHistory = [];
+  List<String> _attachedImagePaths = [];
+  Map<String, String> _customTitles = {};
+  String? _lastFailedPrompt;
+  bool _isGeneratingImage = false;
+  ChatbotGeneratedImageResult? _lastGeneratedImage;
+  String? _imageGenerationError;
+  bool _isRunningOcr = false;
+  String? _activeUserId;
+  String? _lastOcrText;
+  String? _lastOcrError;
+  List<ChatbotPromptItem> get savedPrompts => List.unmodifiable(_savedPrompts);
+  List<ChatbotImageRecord> get imageHistory => List.unmodifiable(_imageHistory);
+  List<String> get attachedImagePaths => List.unmodifiable(_attachedImagePaths);
+  String? get lastFailedPrompt => _lastFailedPrompt;
+  bool get isGeneratingImage => _isGeneratingImage;
+  ChatbotGeneratedImageResult? get lastGeneratedImage => _lastGeneratedImage;
+  String? get imageGenerationError => _imageGenerationError;
+  bool get isRunningOcr => _isRunningOcr;
+  String? get lastOcrText => _lastOcrText;
+  String? get lastOcrError => _lastOcrError;
 
   // Attached document metadata (supports single & multiple files for Merge / Image-to-PDF)
   final List<Map<String, dynamic>> _attachedFiles = [];
@@ -2906,5 +2936,289 @@ class AiAssistantProvider extends ChangeNotifier {
       _isLoading = false;
       notifyListeners();
     }
+  }
+
+
+  String displayTitleFor(AiConversationModel conv) {
+    final custom = _customTitles[conv.id];
+    if (custom != null && custom.trim().isNotEmpty) {
+      return custom.trim();
+    }
+    return conv.title;
+  }
+
+  Future<void> setActiveUserId(String? userId) async {
+    final normalized = userId?.trim();
+    final effectiveId = (normalized == null || normalized.isEmpty)
+        ? null
+        : normalized;
+    if (_activeUserId == effectiveId && _savedPrompts.isNotEmpty) return;
+
+    if (_activeUserId != effectiveId) {
+      _savedPrompts = [];
+      _imageHistory = [];
+      _customTitles = {};
+      _attachedImagePaths = [];
+      _lastGeneratedImage = null;
+      _imageGenerationError = null;
+      _lastOcrText = null;
+      _lastOcrError = null;
+      _lastFailedPrompt = null;
+    }
+    _activeUserId = effectiveId;
+
+    final prompts = await ChatbotStorageService.loadPrompts(effectiveId);
+    final images = await ChatbotStorageService.loadImageHistory(effectiveId);
+    final titles = await ChatbotStorageService.loadCustomTitles(effectiveId);
+
+    _savedPrompts = prompts;
+    _imageHistory = images;
+    _customTitles = titles;
+    notifyListeners();
+  }
+
+  void attachImages(List<String> paths) {
+    final updated = List<String>.from(_attachedImagePaths);
+    for (final p in paths) {
+      final clean = p.trim();
+      if (clean.isNotEmpty && !updated.contains(clean) && updated.length < 5) {
+        updated.add(clean);
+      }
+    }
+    _attachedImagePaths = updated;
+    notifyListeners();
+  }
+
+  void removeAttachedImage(String path) {
+    _attachedImagePaths = _attachedImagePaths.where((p) => p != path).toList();
+    notifyListeners();
+  }
+
+  void clearAttachedImages() {
+    _attachedImagePaths = [];
+    notifyListeners();
+  }
+
+  Future<String?> analyzeImageOcr(
+    File imageFile, {
+    ChatbotImageSource source = ChatbotImageSource.gallery,
+  }) async {
+    _isRunningOcr = true;
+    _lastOcrError = null;
+    _lastOcrText = null;
+    notifyListeners();
+
+    try {
+      final text = await OcrService.extractTextFromImage(imageFile);
+      final trimmed = text.trim();
+      _lastOcrText = trimmed;
+      final sizeBytes = await imageFile.exists() ? await imageFile.length() : 0;
+      final name = imageFile.uri.pathSegments.isNotEmpty
+          ? imageFile.uri.pathSegments.last
+          : 'image.jpg';
+      await recordImage(
+        ChatbotImageRecord(
+          id: 'ocr_${DateTime.now().millisecondsSinceEpoch}',
+          filePath: imageFile.path,
+          fileName: name,
+          source: source,
+          ocrText: trimmed,
+          sizeBytes: sizeBytes,
+          createdAt: DateTime.now(),
+        ),
+      );
+      return trimmed;
+    } catch (e) {
+      _lastOcrError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    } finally {
+      _isRunningOcr = false;
+      notifyListeners();
+    }
+  }
+
+  Future<ChatbotGeneratedImageResult?> generateAiImage({
+    required String prompt,
+    String style = 'Realistic',
+    String aspectRatio = '1:1',
+  }) async {
+    final cleanPrompt = prompt.trim();
+    if (cleanPrompt.isEmpty) {
+      _imageGenerationError = 'Please enter a prompt to generate an image.';
+      notifyListeners();
+      return null;
+    }
+
+    _isGeneratingImage = true;
+    _imageGenerationError = null;
+    notifyListeners();
+
+    try {
+      final response = await ApiClient.post(
+        '/ai/images/generate',
+        body: {
+          'prompt': cleanPrompt,
+          'style': style,
+          'aspectRatio': aspectRatio,
+          'provider': _selectedProvider.name,
+        },
+        requiresAuth: true,
+      );
+
+      if (!response.isSuccess) {
+        _imageGenerationError = response.statusCode == 404
+            ? 'AI image generation is not enabled on the connected backend server yet.'
+            : (response.message ??
+                  'Image generation failed (${response.statusCode}).');
+        return null;
+      }
+
+      final payload = response.data?['data'] is Map<String, dynamic>
+          ? response.data!['data'] as Map<String, dynamic>
+          : response.data;
+      final base64Str = payload?['imageBase64']?.toString();
+      if (base64Str == null || base64Str.isEmpty) {
+        _imageGenerationError =
+            'Backend did not return valid image data for this prompt.';
+        return null;
+      }
+
+      final bytes = base64Decode(base64Str);
+      final appDir = await getApplicationDocumentsDirectory();
+      final outDir = Directory('${appDir.path}/chatbot_generated');
+      if (!await outDir.exists()) {
+        await outDir.create(recursive: true);
+      }
+      final fileName = 'ai_img_${DateTime.now().millisecondsSinceEpoch}.png';
+      final outFile = File('${outDir.path}/$fileName');
+      await outFile.writeAsBytes(bytes, flush: true);
+
+      final result = ChatbotGeneratedImageResult(
+        prompt: cleanPrompt,
+        style: style,
+        aspectRatio: aspectRatio,
+        imageBytes: bytes,
+        filePath: outFile.path,
+        providerName: _selectedProvider.displayName,
+        createdAt: DateTime.now(),
+      );
+      _lastGeneratedImage = result;
+
+      await recordImage(
+        ChatbotImageRecord(
+          id: 'gen_${DateTime.now().millisecondsSinceEpoch}',
+          filePath: outFile.path,
+          fileName: fileName,
+          source: ChatbotImageSource.generated,
+          prompt: cleanPrompt,
+          sizeBytes: bytes.length,
+          createdAt: result.createdAt,
+        ),
+      );
+
+      return result;
+    } catch (e) {
+      _imageGenerationError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    } finally {
+      _isGeneratingImage = false;
+      notifyListeners();
+    }
+  }
+
+  List<AiConversationModel> searchConversations(
+    String query, {
+    String filter = 'all',
+  }) {
+    final q = query.trim().toLowerCase();
+    return _conversations.where((conv) {
+      if (filter == 'documents' &&
+          conv.documentId == null &&
+          (conv.documentTitle == null || conv.documentTitle!.isEmpty)) {
+        return false;
+      }
+      if (filter == 'images') {
+        final t = displayTitleFor(conv).toLowerCase();
+        final p = (conv.messages.isNotEmpty ? conv.messages.last.content : '')
+            .toLowerCase();
+        if (!t.contains('image') &&
+            !t.contains('ocr') &&
+            !p.contains('image') &&
+            !p.contains('ocr')) {
+          return false;
+        }
+      }
+      if (q.isEmpty) return true;
+      final title = displayTitleFor(conv).toLowerCase();
+      final doc = (conv.documentTitle ?? '').toLowerCase();
+      final preview =
+          (conv.messages.isNotEmpty ? conv.messages.last.content : '')
+              .toLowerCase();
+      return title.contains(q) || doc.contains(q) || preview.contains(q);
+    }).toList();
+  }
+
+  Future<void> addPrompt({
+    required String title,
+    required String prompt,
+    String category = 'General',
+    bool isFavorite = false,
+  }) async {
+    final cleanTitle = title.trim();
+    final cleanPrompt = prompt.trim();
+    if (cleanTitle.isEmpty || cleanPrompt.isEmpty) return;
+
+    final item = ChatbotPromptItem(
+      id: 'prompt_${DateTime.now().millisecondsSinceEpoch}',
+      title: cleanTitle,
+      prompt: cleanPrompt,
+      category: category,
+      isFavorite: isFavorite,
+      createdAt: DateTime.now(),
+    );
+    _savedPrompts = [item, ..._savedPrompts];
+    notifyListeners();
+    await ChatbotStorageService.savePrompts(_activeUserId, _savedPrompts);
+  }
+
+  Future<void> togglePromptFavorite(String promptId) async {
+    _savedPrompts = _savedPrompts
+        .map(
+          (p) => p.id == promptId ? p.copyWith(isFavorite: !p.isFavorite) : p,
+        )
+        .toList();
+    notifyListeners();
+    await ChatbotStorageService.savePrompts(_activeUserId, _savedPrompts);
+  }
+
+  Future<void> deletePrompt(String promptId) async {
+    _savedPrompts = _savedPrompts.where((p) => p.id != promptId).toList();
+    notifyListeners();
+    await ChatbotStorageService.savePrompts(_activeUserId, _savedPrompts);
+  }
+
+  Future<void> recordImage(ChatbotImageRecord record) async {
+    _imageHistory = [record, ..._imageHistory.where((r) => r.id != record.id)];
+    notifyListeners();
+    await ChatbotStorageService.saveImageHistory(_activeUserId, _imageHistory);
+  }
+
+  Future<void> deleteImageRecord(String id) async {
+    _imageHistory = _imageHistory.where((r) => r.id != id).toList();
+    notifyListeners();
+    await ChatbotStorageService.saveImageHistory(_activeUserId, _imageHistory);
+  }
+
+  Future<void> clearLocalChatbotCache() async {
+    await ChatbotStorageService.clearAllForUser(_activeUserId);
+    _savedPrompts = [];
+    _imageHistory = [];
+    _customTitles = {};
+    _attachedImagePaths = [];
+    _lastGeneratedImage = null;
+    _imageGenerationError = null;
+    _lastOcrText = null;
+    _lastOcrError = null;
+    notifyListeners();
   }
 }

@@ -36,6 +36,16 @@ class DioClient {
     _dio = null;
   }
 
+  /// Dedicated Dio [Options] for long-running local/cloud AI inference calls.
+  /// Preserves global 30s/45s/60s defaults for all ordinary API endpoints.
+  static Options aiRequestOptions({Map<String, dynamic>? extra}) {
+    return Options(
+      sendTimeout: const Duration(seconds: 30),
+      receiveTimeout: const Duration(seconds: 120),
+      extra: extra,
+    );
+  }
+
   /// Returns the singleton [Dio] instance configured with interceptors.
   static Future<Dio> getInstance() async {
     if (_dio != null) return _dio!;

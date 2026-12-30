@@ -21,11 +21,13 @@ import 'recipient_signing_screen.dart';
 class RequestSignaturesScreen extends StatefulWidget {
   final File? initialFile;
   final String? initialFileName;
+  final String? initialDocumentId;
 
   const RequestSignaturesScreen({
     super.key,
     this.initialFile,
     this.initialFileName,
+    this.initialDocumentId,
   });
 
   @override

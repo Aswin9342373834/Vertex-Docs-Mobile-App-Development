@@ -54,7 +54,8 @@ export interface OllamaHealthStatus {
 }
 
 export class OllamaService {
-  private static readonly DEFAULT_TIMEOUT_MS = env.OLLAMA_TIMEOUT_MS || 60000;
+  private static readonly DEFAULT_TIMEOUT_MS = env.OLLAMA_TIMEOUT_MS || 120000;
+  private static readonly STREAM_INACTIVITY_TIMEOUT_MS = 60000;
   private static activeRequests = 0;
   private static readonly MAX_CONCURRENT = 1;
   private static readonly requestQueue: Array<() => void> = [];
@@ -399,7 +400,12 @@ export class OllamaService {
 
     const releaseLock = await this.acquireConcurrencyLock();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const inactivityMs = Math.max(params.timeoutMs || this.STREAM_INACTIVITY_TIMEOUT_MS, 60000);
+    let timeout = setTimeout(() => controller.abort(), inactivityMs);
+    const resetInactivityTimer = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(), inactivityMs);
+    };
 
     try {
       const payload: any = {
@@ -468,6 +474,7 @@ export class OllamaService {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        resetInactivityTimer();
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");

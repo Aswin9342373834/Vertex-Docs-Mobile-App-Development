@@ -3,7 +3,11 @@ import { app } from "../app";
 import { prisma } from "../lib/prisma";
 import { hashPassword } from "../utils/password";
 import { signAccessToken } from "../utils/token";
-import { PRESENCE_ONLINE_WINDOW_MS } from "../services/presence.service";
+import {
+  PRESENCE_ONLINE_WINDOW_MS,
+  PresenceService,
+} from "../services/presence.service";
+import { adminEventsBus } from "../services/admin-events.service";
 
 function assert(condition: boolean, message: string): void {
   if (!condition) {
@@ -250,6 +254,150 @@ async function runPresenceAndSseTests() {
       }
       controller.abort();
       assert(sawSupportEvent, "Expected SSE snapshot triggered by SUPPORT_TICKET_CHANGED");
+    });
+
+    await runCase("Case 7: Login persists tokens, refresh rotation, login history, audit log, and online presence", async () => {
+      const beforeLogin = new Date(Date.now() - 1000);
+      const loginRes = await fetch(`${baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: adminEmail, password }),
+      });
+      assert(loginRes.status === 200, `Admin login expected 200, got ${loginRes.status}`);
+      const loginBody = (await loginRes.json()) as {
+        accessToken?: string;
+        refreshToken?: string;
+        user?: { id?: string; role?: string };
+      };
+      assert(Boolean(loginBody.accessToken), "Expected accessToken on login");
+      assert(Boolean(loginBody.refreshToken), "Expected refreshToken on login");
+      assert(loginBody.user?.id === adminId, "Expected matching admin user id");
+
+      const refreshedUser = await prisma.user.findUnique({ where: { id: adminId } });
+      assert(
+        Boolean(refreshedUser?.lastLoginAt && refreshedUser.lastLoginAt >= beforeLogin),
+        "Expected lastLoginAt updated on login"
+      );
+
+      const activeTokens = await prisma.refreshToken.count({
+        where: { userId: adminId, revoked: false },
+      });
+      assert(activeTokens >= 1, "Expected persisted active refresh token");
+
+      const loginHistory = await prisma.adminLoginHistory.findFirst({
+        where: { email: adminEmail, success: true, createdAt: { gte: beforeLogin } },
+        orderBy: { createdAt: "desc" },
+      });
+      assert(Boolean(loginHistory), "Expected successful AdminLoginHistory row on login");
+
+      const auditLog = await prisma.adminAuditLog.findFirst({
+        where: { actorId: adminId, action: "ADMIN_LOGIN_SUCCESS", createdAt: { gte: beforeLogin } },
+        orderBy: { createdAt: "desc" },
+      });
+      assert(Boolean(auditLog), "Expected ADMIN_LOGIN_SUCCESS audit log on login");
+
+      const presence = await prisma.userPresence.findUnique({ where: { userId: adminId } });
+      assert(presence?.status === "ONLINE", `Expected ONLINE presence on login, got ${presence?.status}`);
+
+      const refreshRes = await fetch(`${baseUrl}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: loginBody.refreshToken }),
+      });
+      assert(refreshRes.status === 200, `Refresh expected 200, got ${refreshRes.status}`);
+      const refreshBody = (await refreshRes.json()) as {
+        accessToken?: string;
+        refreshToken?: string;
+      };
+      assert(Boolean(refreshBody.accessToken), "Expected rotated accessToken on refresh");
+      assert(
+        Boolean(refreshBody.refreshToken) && refreshBody.refreshToken !== loginBody.refreshToken,
+        "Expected rotated refreshToken"
+      );
+
+      const beforeWrong = new Date(Date.now() - 1000);
+      const wrongRes = await fetch(`${baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: adminEmail, password: "WrongPassword!999" }),
+      });
+      assert(wrongRes.status === 401, `Wrong password expected 401, got ${wrongRes.status}`);
+
+      const failedHistory = await prisma.adminLoginHistory.findFirst({
+        where: {
+          email: adminEmail,
+          success: false,
+          failureReason: "WRONG_PASSWORD",
+          createdAt: { gte: beforeWrong },
+        },
+        orderBy: { createdAt: "desc" },
+      });
+      assert(Boolean(failedHistory), "Expected WRONG_PASSWORD failure recorded in AdminLoginHistory");
+    });
+
+    await runCase("Case 8: /admin/presence?userIds=... returns exact status beyond pagination limit", async () => {
+      const presRes = await fetch(
+        `${baseUrl}/admin/presence?limit=1&userIds=${encodeURIComponent(`${adminId},${userId}`)}`,
+        { headers: { Authorization: `Bearer ${adminAccessToken}` } }
+      );
+      assert(presRes.status === 200, `Expected 200, got ${presRes.status}`);
+      const json = (await presRes.json()) as any;
+      const d = json.data;
+      assert(d.statusesByUserId?.[adminId] === "ONLINE", `Expected ${adminId} ONLINE in statusesByUserId`);
+      assert(d.statusesByUserId?.[userId] === "OFFLINE", `Expected ${userId} OFFLINE (logged out) in statusesByUserId`);
+
+      // Duplicate IDs and whitespace/empty entries must be deduplicated BEFORE applying the 100-ID cap
+      const dupList = [...Array.from({ length: 120 }, () => ` ${adminId} `), "", "   ", userId];
+      const dupSnap = await PresenceService.getPresenceSnapshot(1, dupList);
+      assert(
+        dupSnap.statusesByUserId?.[adminId] === "ONLINE" &&
+          dupSnap.statusesByUserId?.[userId] === "OFFLINE",
+        "Expected duplicate userIds deduplicated before 100-ID slice"
+      );
+
+      // More than 100 unique IDs must be capped at 100 unique IDs
+      const overCapUnique = [
+        ...Array.from({ length: 100 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`),
+        userId,
+      ];
+      const capSnap = await PresenceService.getPresenceSnapshot(1, overCapUnique);
+      assert(
+        capSnap.statusesByUserId?.[userId] === undefined,
+        "Expected 101st unique ID beyond 100-ID limit to be excluded"
+      );
+    });
+
+    await runCase("Case 9: SSE snapshot exposes honest process-local multi-instance metadata", async () => {
+      const diag = adminEventsBus.getDiagnostics();
+      assert(diag.transport === "process-local-event-emitter", `Unexpected transport: ${diag.transport}`);
+      assert(diag.multiInstanceSupported === false, "Expected multiInstanceSupported === false");
+
+      const ticketRes = await fetch(`${baseUrl}/admin/stream-ticket`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminAccessToken}` },
+      });
+      const ticketJson = (await ticketRes.json()) as { data?: { ticket?: string }; ticket?: string };
+      const ticket = ticketJson.data?.ticket || ticketJson.ticket || "";
+      assert(Boolean(ticket), "Expected non-empty SSE ticket");
+
+      const controller = new AbortController();
+      const sseRes = await fetch(`${baseUrl}/admin/stream?ticket=${encodeURIComponent(ticket)}`, {
+        signal: controller.signal,
+      });
+      assert(sseRes.status === 200 && sseRes.body !== null, "Expected SSE stream 200");
+      if (!sseRes.body) throw new Error("Expected SSE response body");
+      const reader = sseRes.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline && !buf.includes("multiInstanceBroadcast")) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buf += decoder.decode(chunk.value || new Uint8Array(), { stream: true });
+      }
+      controller.abort();
+      assert(buf.includes('"eventTransport":"process-local-event-emitter"'), "Expected eventTransport in SSE meta");
+      assert(buf.includes('"multiInstanceBroadcast":false'), "Expected multiInstanceBroadcast:false in SSE meta");
     });
   } finally {
     if (userId) {

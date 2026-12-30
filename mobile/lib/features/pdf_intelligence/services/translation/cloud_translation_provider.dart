@@ -1,5 +1,6 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
+
 import '../../models/pdf_translation_model.dart';
 import '../ai_intelligence_api_service.dart';
 import 'translation_provider.dart';
@@ -29,7 +30,10 @@ class CloudTranslationProvider implements PdfTranslationProvider {
   }
 
   @override
-  bool supportsLanguagePair(SupportedLanguage source, SupportedLanguage target) {
+  bool supportsLanguagePair(
+    SupportedLanguage source,
+    SupportedLanguage target,
+  ) {
     return source.cloudSupported && target.cloudSupported;
   }
 
@@ -49,6 +53,27 @@ class CloudTranslationProvider implements PdfTranslationProvider {
     final online = await isAvailable();
     if (!online) {
       throw const NetworkUnavailableException();
+    }
+
+    if (mode != TranslationMode.selectedText &&
+        ((fileBytes != null && fileBytes.isNotEmpty) || documentId != null)) {
+      try {
+        final layoutResult = await AiIntelligenceApiService.translateLayout(
+          fileBytes: fileBytes,
+          fileName: fileName,
+          documentId: documentId,
+          targetLanguage: targetLanguage.name,
+          sourceLanguage: sourceLanguage.code,
+          selectedPages: selectedPages,
+          isRtl: targetLanguage.isRtl,
+        );
+        if (layoutResult.translatedPdfBytes != null &&
+            layoutResult.translatedPdfBytes!.isNotEmpty) {
+          return layoutResult.copyWith(providerUsed: 'Layout AI (Backend)');
+        }
+      } catch (_) {
+        // Fall through to standard cloud translation if layout endpoint is unavailable
+      }
     }
 
     final result = await AiIntelligenceApiService.translate(

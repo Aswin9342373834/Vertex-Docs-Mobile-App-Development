@@ -2,6 +2,8 @@ export interface AuthenticatedUser {
   id: string;
   email: string;
   role: string;
+  aal?: "aal1" | "aal2";
+  mfaEnabled?: boolean;
   effectivePermissions?: string[];
 }
 
@@ -9,16 +11,22 @@ export interface JwtAccessPayload {
   sub: string;
   email: string;
   role: string;
+  aal?: "aal1" | "aal2";
 }
 
 export interface SafeUserProfile {
   id: string;
   email: string;
   fullName: string | null;
+  phoneNumber?: string | null;
   role: string;
   isActive: boolean;
   adminPermissions?: string[];
   avatarUrl?: string | null;
+  authProvider?: string;
+  hasPassword?: boolean;
+  googleLinked?: boolean;
+  twoFactorSupported?: boolean;
   preferences?: any;
   storagePlan: string;
   subscriptionStatus: string;
@@ -49,8 +57,12 @@ export interface LoginResponse extends AuthTokensResponse {
     id: string;
     email: string;
     fullName: string | null;
+    phoneNumber?: string | null;
     role: string;
     adminPermissions?: string[];
+    authProvider?: string;
+    hasPassword?: boolean;
+    googleLinked?: boolean;
     storagePlan: string;
     subscriptionStatus: string;
     hasCloudAccess: boolean;

@@ -1,7 +1,10 @@
 import http from "http";
 import { app } from "../app";
 import { prisma } from "../lib/prisma";
-import { resetRateLimitStore } from "../middlewares/rate-limiter";
+import {
+  clearPasswordResetCooldowns,
+  resetRateLimitStore,
+} from "../middlewares/rate-limiter";
 
 interface TestResult {
   name: string;
@@ -394,8 +397,9 @@ async function runTestSuite() {
       const pwIp = "192.0.2.160";
       const pwEmail = `pw-reset-${Date.now()}@example.com`;
 
-      // 5 forgot-password requests
+      // 5 forgot-password requests across cooldown windows (testing 15-min IP+email limiter)
       for (let i = 1; i <= 5; i++) {
+        clearPasswordResetCooldowns();
         const res = await fetch(`${baseUrl}/forgot-password`, {
           method: "POST",
           headers: {
@@ -408,7 +412,8 @@ async function runTestSuite() {
         assert(res.status === 200, `Expected 200 for forgot-password, got ${res.status}`);
       }
 
-      // 6th forgot-password request
+      // 6th forgot-password request (after cooldown elapsed) must trip passwordResetRequestLimiter
+      clearPasswordResetCooldowns();
       const res6 = await fetch(`${baseUrl}/forgot-password`, {
         method: "POST",
         headers: {
@@ -418,7 +423,12 @@ async function runTestSuite() {
         },
         body: JSON.stringify({ email: pwEmail }),
       });
+      const res6Body = (await res6.json()) as any;
       assert(res6.status === 429, `Expected 429 for forgot-password limit, got ${res6.status}`);
+      assert(
+        res6Body.error === "RateLimitExceeded",
+        `Expected RateLimitExceeded from passwordResetRequestLimiter, got ${res6Body.error}`
+      );
 
       results.push({ name: "8. Password reset endpoint has targeted rate limiting", passed: true });
       console.log("  ✓ 8. Password reset endpoint has targeted rate limiting (max 5)");

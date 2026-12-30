@@ -86,22 +86,36 @@ export interface PageExtractItem {
   isScanned: boolean;
 }
 
+export type SummaryLength = "SHORT" | "MEDIUM" | "LONG";
+
 export interface SummarizeOptions {
   fileBuffer: Buffer;
   fileName: string;
   mode: SummaryMode;
+  length?: SummaryLength;
   customInstruction?: string;
   language?: string;
   summaryLength?: string;
   documentId?: string;
+  ocrText?: string;
+  pageTexts?: Array<{ pageNumber: number; text: string }>;
+  allowPartial?: boolean;
+  password?: string;
 }
 
 export interface SummaryResultDto {
   documentTitle: string;
   totalPages: number;
+  processedPages?: number[];
+  isPartialExtraction?: boolean;
+  usedOcr?: boolean;
+  failedPages?: number[];
+  extractionWarning?: string | null;
   summary: string;
   keyTopics: string[];
   importantFindings: string[];
+  importantDefinitions?: string[];
+  actionableRecommendations?: string[];
   conclusion: string;
   pageReferences: Array<{ page: number; topic: string }>;
   durationMs: number;

@@ -255,14 +255,11 @@ void main() {
       await tester.pump();
 
       expect(find.text('AI PDF Summarizer'), findsOneWidget);
-      expect(find.text('Select PDF Document'), findsOneWidget);
-      expect(find.text('Summarization Mode'), findsOneWidget);
-      expect(find.text('Quick'), findsOneWidget);
+      expect(find.text('Choose PDF'), findsOneWidget);
+      expect(find.text('Summary Length'), findsOneWidget);
+      expect(find.text('Summary Type'), findsOneWidget);
       expect(find.text('Detailed'), findsOneWidget);
-      expect(find.text('Bullet Points'), findsOneWidget);
       expect(find.text('Executive'), findsOneWidget);
-      expect(find.text('Chapter-wise'), findsOneWidget);
-      expect(find.text('Custom'), findsOneWidget);
       expect(find.text('Generate AI Summary'), findsOneWidget);
     });
 
@@ -275,7 +272,7 @@ void main() {
       expect(find.text('Source Language'), findsOneWidget);
       expect(find.text('Auto Detect'), findsOneWidget);
       expect(find.text('Target Language'), findsOneWidget);
-      expect(find.text('Translate to Tamil'), findsOneWidget);
+      expect(find.text('Translate to Tamil (தமிழ்)'), findsOneWidget);
     });
 
     testWidgets('PdfToMarkdownScreen renders correctly with markdown switches', (tester) async {

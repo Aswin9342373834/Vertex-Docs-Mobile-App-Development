@@ -1793,7 +1793,8 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                   ),
                 )
               else
-                // Responsive Tool Cards Grid with Most Used Tools (Top 10) first on All Tools view
+                // Responsive Tool Cards Grid with Most Used Tools (Top 10) first on All Tools view,
+                // followed by remaining tools grouped with category headings
                 Builder(
                   builder: (context) {
                     final showTop10 =
@@ -1814,6 +1815,8 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                               .where((t) => !top10Set.contains(t.title))
                               .toList()
                         : filteredTools;
+                    final groupedRemaining =
+                        _groupToolsPreservingOrder(remainingTools);
 
                     return Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 20.0),
@@ -1859,42 +1862,50 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                               itemBuilder: (ctx, idx) =>
                                   _buildToolCard(top10Tools[idx]),
                             ),
-                            if (remainingTools.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  top: 18,
-                                  bottom: 10,
-                                ),
-                                child: Text(
-                                  'ALL OTHER TOOLS',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 1.1,
-                                    color: AppColors.textSecondaryColor(
-                                      context,
+                          ],
+                          ...groupedRemaining.asMap().entries.map((entry) {
+                            final isFirst = entry.key == 0 && top10Tools.isEmpty;
+                            final heading = entry.value.key;
+                            final groupTools = entry.value.value;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: EdgeInsets.only(
+                                    top: isFirst ? 0 : 18,
+                                    bottom: 10,
+                                  ),
+                                  child: Text(
+                                    heading,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.1,
+                                      color: AppColors.textSecondaryColor(
+                                        context,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
-                          if (remainingTools.isNotEmpty)
-                            GridView.builder(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              gridDelegate:
-                                  SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: crossAxisCount,
-                                    crossAxisSpacing: 12,
-                                    mainAxisSpacing: 12,
-                                    mainAxisExtent: 220,
-                                  ),
-                              itemCount: remainingTools.length,
-                              itemBuilder: (ctx, idx) {
-                                final tool = remainingTools[idx];
-                                return _buildToolCard(tool);
-                              },
-                            ),
+                                GridView.builder(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  gridDelegate:
+                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: crossAxisCount,
+                                        crossAxisSpacing: 12,
+                                        mainAxisSpacing: 12,
+                                        mainAxisExtent: 220,
+                                      ),
+                                  itemCount: groupTools.length,
+                                  itemBuilder: (ctx, idx) {
+                                    final tool = groupTools[idx];
+                                    return _buildToolCard(tool);
+                                  },
+                                ),
+                              ],
+                            );
+                          }),
                         ],
                       ),
                     );
@@ -1906,6 +1917,45 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
         },
       ),
     );
+  }
+
+  String _sectionHeadingForTool(PdfToolModel tool) {
+    switch (tool.categoryName) {
+      case 'Organize PDF':
+        return 'ORGANIZE PDF';
+      case 'Optimize PDF':
+        return 'OPTIMIZE PDF';
+      case 'Convert PDF':
+        if (tool.title.startsWith('PDF to ') ||
+            tool.title == 'Extract Images') {
+          return 'CONVERT FROM PDF';
+        }
+        return 'CONVERT TO PDF';
+      case 'Edit PDF':
+        return 'EDIT PDF';
+      case 'PDF Security':
+        return 'PDF SECURITY';
+      case 'AI Tools':
+      case 'PDF Intelligence':
+        return 'PDF INTELLIGENCE';
+      default:
+        return tool.categoryName.toUpperCase();
+    }
+  }
+
+  List<MapEntry<String, List<PdfToolModel>>> _groupToolsPreservingOrder(
+    List<PdfToolModel> tools,
+  ) {
+    final groups = <MapEntry<String, List<PdfToolModel>>>[];
+    for (final tool in tools) {
+      final heading = _sectionHeadingForTool(tool);
+      if (groups.isNotEmpty && groups.last.key == heading) {
+        groups.last.value.add(tool);
+      } else {
+        groups.add(MapEntry(heading, [tool]));
+      }
+    }
+    return groups;
   }
 
   int _categoryCount(List<PdfToolModel> all, PdfToolCategory cat) {

@@ -3,10 +3,15 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
+import 'package:vertexdoxs/core/network/api_client.dart';
+import 'package:vertexdoxs/core/storage/token_storage.dart';
 
 import 'package:vertexdoxs/features/pdf_tools/models/pdf_annotation_model.dart';
 import 'package:vertexdoxs/features/pdf_tools/models/signature_request_models.dart';
@@ -43,6 +48,7 @@ void main() {
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     tempDir = await Directory.systemTemp.createTemp('full_72_evidence_');
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -1042,6 +1048,32 @@ void main() {
     });
 
     test('67. Request Signatures: creates signature workflow invitation and fields', () async {
+      addTearDown(SignatureRequestService.resetTestOverrides);
+
+      Uint8List? capturedPdfBytes;
+      SignatureRequestService.createRequestOverride = ({
+        required String title,
+        required Uint8List fileBytes,
+        required String fileName,
+        String? message,
+        required List<SignatureRecipientItem> recipients,
+        required List<SignatureFieldItem> fields,
+        required SigningOrder signingOrder,
+        required int expiresInDays,
+      }) async {
+        capturedPdfBytes = fileBytes;
+        return SignatureRequestItem(
+          id: 'sig_req_ev_067',
+          title: title,
+          originalFileName: fileName,
+          status: RequestStatus.sent,
+          signingOrder: signingOrder,
+          createdAt: DateTime.now(),
+          recipients: recipients,
+          fields: fields,
+        );
+      };
+
       final recipient = SignatureRecipientItem(
         id: 'rec_1',
         name: 'John Doe',
@@ -1068,23 +1100,72 @@ void main() {
       );
       expect(res.id.isNotEmpty, isTrue);
       expect(res.recipients.length, equals(1));
+      expect(res.fields.length, equals(1));
       expect(res.status, equals(RequestStatus.sent));
+      expect(res.signingOrder, equals(SigningOrder.sequential));
+      expect(capturedPdfBytes, isNotNull);
+      expect(String.fromCharCodes(capturedPdfBytes!.take(4)), equals('%PDF'));
+
+      // Verify unmocked / offline call fails cleanly without crashing
+      SignatureRequestService.resetTestOverrides();
+      await expectLater(
+        () => SignatureRequestService.createRequest(
+          title: 'Vendor Agreement',
+          fileBytes: sample1PagePdf.readAsBytesSync(),
+          fileName: 'vendor_agreement.pdf',
+          recipients: [recipient],
+          fields: [field],
+        ),
+        throwsA(anything),
+      );
     });
 
     test('68. AI Question Generator: creates grounded Q&A and exports question set to PDF', () async {
-      final questionSet = await AiQuestionService.generateQuestions(
-        fileBytes: sample4PagePdf.readAsBytesSync(),
-        fileName: 'sample_4page.pdf',
-        questionTypes: [QuestionType.multipleChoice, QuestionType.trueFalse],
-        count: 3,
+      await TokenStorage.saveTokens(
+        accessToken: 'test_access_token',
+        refreshToken: 'test_refresh_token',
       );
-      expect(questionSet.questions.length, greaterThanOrEqualTo(1));
+      ApiClient.setHttpClientForTesting(
+        MockClient((request) async {
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'documentTitle': 'sample_4page.pdf',
+                'questions': [
+                  {
+                    'id': 'q1',
+                    'type': 'multipleChoice',
+                    'difficulty': 'medium',
+                    'question': 'What is tested in sample_4page.pdf?',
+                    'options': ['Option A', 'Option B', 'Option C', 'Option D'],
+                    'correctAnswer': 'Option A',
+                    'explanation': 'Grounded in page 1.',
+                    'pageReference': 1,
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }),
+      );
+      try {
+        final questionSet = await AiQuestionService.generateQuestions(
+          fileBytes: sample4PagePdf.readAsBytesSync(),
+          fileName: 'sample_4page.pdf',
+          questionTypes: [QuestionType.multipleChoice, QuestionType.trueFalse],
+          count: 3,
+        );
+        expect(questionSet.questions.length, greaterThanOrEqualTo(1));
 
-      final pdfBytes = AiQuestionService.exportToPdf(questionSet);
-      expect(pdfBytes.isNotEmpty, isTrue);
-      final verify = sf.PdfDocument(inputBytes: pdfBytes);
-      expect(verify.pages.count, greaterThanOrEqualTo(1));
-      verify.dispose();
+        final pdfBytes = AiQuestionService.exportToPdf(questionSet);
+        expect(pdfBytes.isNotEmpty, isTrue);
+        final verify = sf.PdfDocument(inputBytes: pdfBytes);
+        expect(verify.pages.count, greaterThanOrEqualTo(1));
+        verify.dispose();
+      } finally {
+        ApiClient.resetHttpClientForTesting();
+      }
     });
   });
 }

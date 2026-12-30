@@ -100,6 +100,11 @@ const envSchema = z.object({
   // Collabora CODE & WOPI Office Integration
   COLLABORA_CODE_URL: z.string().optional().default(""),
   WOPI_BACKEND_URL: z.string().optional().default(""),
+  // Isolated Native LibreOffice Conversion Worker (Optional — separate host)
+  OFFICE_CONVERTER_URL: z.string().optional().default(""),
+  OFFICE_CONVERTER_SECRET: z.string().optional().default(""),
+  OFFICE_CONVERTER_TIMEOUT_MS: z.coerce.number().int().positive().default(65000),
+  OFFICE_CONVERTER_MAX_RESPONSE_BYTES: z.coerce.number().int().positive().default(52428800),
 }).superRefine((data, ctx) => {
   const googleClientId = (data.GOOGLE_WEB_CLIENT_ID || "").trim();
   if (

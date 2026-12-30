@@ -1,13 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 
 /// Connection mode for development & production environments.
-enum ConnectionMode {
-  production,
-  usb,
-  wifi,
-  emulator,
-  custom,
-}
+enum ConnectionMode { production, usb, wifi, emulator, custom }
 
 extension ConnectionModeExtension on ConnectionMode {
   String get label {
@@ -72,6 +68,26 @@ class ApiConfig {
   /// Returns true if a compile-time API_BASE_URL override was provided
   static bool get hasEnvOverride => _envBaseUrl.trim().isNotEmpty;
 
+  /// Compile-time target environment (`prod` / `production` / `dev`)
+  static const String _appEnv = String.fromEnvironment(
+    'APP_ENV',
+    defaultValue: '',
+  );
+
+  /// True when a build-time API_BASE_URL override was supplied.
+  static bool get hasEnvBaseUrl => _envBaseUrl.trim().isNotEmpty;
+
+  /// True for release builds or explicit `--dart-define=APP_ENV=prod`.
+  static bool get isProductionEnvironment {
+    if (kReleaseMode) return true;
+    final normalized = _appEnv.trim().toLowerCase();
+    return normalized == 'prod' || normalized == 'production';
+  }
+
+  /// True for explicit `--dart-define=APP_ENV=staging`.
+  static bool get isStagingEnvironment =>
+      _appEnv.trim().toLowerCase() == 'staging';
+
   /// Compile-time Google Web OAuth Client ID override (passed via --dart-define=GOOGLE_WEB_CLIENT_ID=...)
   static const String googleWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
@@ -81,7 +97,9 @@ class ApiConfig {
   /// Returns true if Google OAuth Web Client ID is configured at build time
   static bool get isGoogleSignInConfigured {
     final id = googleWebClientId.trim();
-    return id.isNotEmpty && id != 'YOUR_WEB_CLIENT_ID' && !id.startsWith('YOUR_');
+    return id.isNotEmpty &&
+        id != 'YOUR_WEB_CLIENT_ID' &&
+        !id.startsWith('YOUR_');
   }
 
   static const String usbDefaultUrl = 'http://127.0.0.1:5000/api';
@@ -118,16 +136,20 @@ class ApiConfig {
 
   /// Returns the centralized API base URL
   static String get baseUrl {
-    if (_envBaseUrl.isNotEmpty) {
+    if (_envBaseUrl.trim().isNotEmpty) {
       return normalizeUrl(_envBaseUrl);
     }
 
-    if (kReleaseMode) {
+    if (isProductionEnvironment || isStagingEnvironment) {
       return defaultProductionUrl;
     }
 
     if (kIsWeb) {
       return 'http://localhost:5000/api';
+    }
+
+    if (!kReleaseMode && Platform.isAndroid) {
+      return wifiDefaultUrl;
     }
 
     // Default to host PC via USB reverse port forwarding (127.0.0.1:5000/api) during local development

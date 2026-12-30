@@ -117,12 +117,10 @@ void main() {
       final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
       expect(scaffold.backgroundColor, equals(AppColors.background));
 
-      expect(find.text('Select PDF Document'), findsAtLeastNWidgets(1));
-      expect(find.text('Generator Settings'), findsOneWidget);
-      expect(find.text('Easy'), findsOneWidget);
+      expect(find.text('Choose'), findsAtLeastNWidgets(1));
+      expect(find.text('Difficulty'), findsOneWidget);
       expect(find.text('Medium'), findsOneWidget);
-      expect(find.text('Hard'), findsOneWidget);
-      expect(find.text('Generate Grounded Questions'), findsOneWidget);
+      expect(find.text('Generate Verified Questions'), findsOneWidget);
     });
 
     testWidgets('Phase 5: OutputFilenameField renders with proper Light Mode styling', (tester) async {

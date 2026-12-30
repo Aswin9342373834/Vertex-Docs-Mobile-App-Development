@@ -1,10 +1,9 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 
-enum HybridTranslationMode {
-  automatic,
-  online,
-  offline,
-}
+enum HybridTranslationMode { automatic, online, offline }
 
 extension HybridTranslationModeExt on HybridTranslationMode {
   String get label {
@@ -169,7 +168,12 @@ const List<SupportedLanguage> kSupportedLanguages = [
   SupportedLanguage(code: 'kn', name: 'Kannada', nativeName: 'ಕನ್ನಡ'),
   SupportedLanguage(code: 'bn', name: 'Bengali', nativeName: 'বাংলা'),
   SupportedLanguage(code: 'mr', name: 'Marathi', nativeName: 'मराठी'),
-  SupportedLanguage(code: 'ar', name: 'Arabic', nativeName: 'العربية', isRtl: true),
+  SupportedLanguage(
+    code: 'ar',
+    name: 'Arabic',
+    nativeName: 'العربية',
+    isRtl: true,
+  ),
   SupportedLanguage(code: 'fr', name: 'French', nativeName: 'Français'),
   SupportedLanguage(code: 'gu', name: 'Gujarati', nativeName: 'ગુજરાતી'),
   SupportedLanguage(code: 'es', name: 'Spanish', nativeName: 'Español'),
@@ -240,10 +244,10 @@ class SideBySideEntry {
   }
 
   Map<String, dynamic> toJson() => {
-        'original': original,
-        'translated': translated,
-        'pageNumber': pageNumber,
-      };
+    'original': original,
+    'translated': translated,
+    'pageNumber': pageNumber,
+  };
 }
 
 class PdfTranslationResult {
@@ -259,6 +263,9 @@ class PdfTranslationResult {
   final String? jobId;
   final String? outputPdfPath;
   final String providerUsed;
+  final Uint8List? translatedPdfBytes;
+  final Map<String, dynamic>? layoutValidation;
+  final List<Map<String, dynamic>> layoutAdjustments;
 
   const PdfTranslationResult({
     required this.documentTitle,
@@ -273,11 +280,22 @@ class PdfTranslationResult {
     this.jobId,
     this.outputPdfPath,
     this.providerUsed = 'Cloud AI (Backend)',
+    this.translatedPdfBytes,
+    this.layoutValidation,
+    this.layoutAdjustments = const [],
   });
 
   factory PdfTranslationResult.fromJson(Map<String, dynamic> json) {
     final entriesRaw = json['sideBySideEntries'] as List<dynamic>? ?? [];
     final pagesRaw = json['pageReferences'] as List<dynamic>? ?? [];
+    final adjRaw = json['adjustments'] as List<dynamic>? ?? [];
+    final pdfB64 = json['translatedPdfBase64'] as String?;
+    Uint8List? decodedPdf;
+    if (pdfB64 != null && pdfB64.isNotEmpty) {
+      try {
+        decodedPdf = base64Decode(pdfB64);
+      } catch (_) {}
+    }
 
     TranslationMode resolvedMode = TranslationMode.full;
     final modeStr = json['mode'] as String? ?? 'FULL';
@@ -299,11 +317,16 @@ class PdfTranslationResult {
           .whereType<Map<String, dynamic>>()
           .map((e) => SideBySideEntry.fromJson(e))
           .toList(),
-      pageReferences: pagesRaw.map((e) => int.tryParse(e.toString()) ?? 1).toList(),
+      pageReferences: pagesRaw
+          .map((e) => int.tryParse(e.toString()) ?? 1)
+          .toList(),
       durationMs: json['durationMs'] as int? ?? 0,
       jobId: json['jobId'] as String?,
       outputPdfPath: json['outputPdfPath'] as String?,
       providerUsed: json['providerUsed'] as String? ?? 'Cloud AI (Backend)',
+      translatedPdfBytes: decodedPdf,
+      layoutValidation: json['validation'] as Map<String, dynamic>?,
+      layoutAdjustments: adjRaw.whereType<Map<String, dynamic>>().toList(),
     );
   }
 
@@ -320,6 +343,9 @@ class PdfTranslationResult {
     String? jobId,
     String? outputPdfPath,
     String? providerUsed,
+    Uint8List? translatedPdfBytes,
+    Map<String, dynamic>? layoutValidation,
+    List<Map<String, dynamic>>? layoutAdjustments,
   }) {
     return PdfTranslationResult(
       documentTitle: documentTitle ?? this.documentTitle,
@@ -334,21 +360,24 @@ class PdfTranslationResult {
       jobId: jobId ?? this.jobId,
       outputPdfPath: outputPdfPath ?? this.outputPdfPath,
       providerUsed: providerUsed ?? this.providerUsed,
+      translatedPdfBytes: translatedPdfBytes ?? this.translatedPdfBytes,
+      layoutValidation: layoutValidation ?? this.layoutValidation,
+      layoutAdjustments: layoutAdjustments ?? this.layoutAdjustments,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'documentTitle': documentTitle,
-        'sourceLanguage': sourceLanguage,
-        'targetLanguage': targetLanguage,
-        'mode': mode.apiValue,
-        'originalText': originalText,
-        'translatedText': translatedText,
-        'sideBySideEntries': sideBySideEntries.map((e) => e.toJson()).toList(),
-        'pageReferences': pageReferences,
-        'durationMs': durationMs,
-        'jobId': jobId,
-        'outputPdfPath': outputPdfPath,
-        'providerUsed': providerUsed,
-      };
+    'documentTitle': documentTitle,
+    'sourceLanguage': sourceLanguage,
+    'targetLanguage': targetLanguage,
+    'mode': mode.apiValue,
+    'originalText': originalText,
+    'translatedText': translatedText,
+    'sideBySideEntries': sideBySideEntries.map((e) => e.toJson()).toList(),
+    'pageReferences': pageReferences,
+    'durationMs': durationMs,
+    'jobId': jobId,
+    'outputPdfPath': outputPdfPath,
+    'providerUsed': providerUsed,
+  };
 }

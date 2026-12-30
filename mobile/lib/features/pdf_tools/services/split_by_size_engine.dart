@@ -1,8 +1,10 @@
 import 'dart:io';
 import 'dart:ui' show Offset;
+
 import 'package:archive/archive.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import '../../../core/storage/local_storage_service.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../documents/models/document_model.dart';
 import 'local_pdf_service.dart';
@@ -46,8 +48,9 @@ class SplitPartPartition {
   String get pageRangeLabel =>
       startPage == endPage ? 'Page $startPage' : 'Pages $startPage–$endPage';
 
-  String get formattedSize =>
-      actualSizeBytes > 0 ? FileUtils.formatBytes(actualSizeBytes) : FileUtils.formatBytes(estimatedSizeBytes);
+  String get formattedSize => actualSizeBytes > 0
+      ? FileUtils.formatBytes(actualSizeBytes)
+      : FileUtils.formatBytes(estimatedSizeBytes);
 
   SplitPartPartition copyWith({
     int? partNumber,
@@ -65,7 +68,8 @@ class SplitPartPartition {
       endPage: endPage ?? this.endPage,
       estimatedSizeBytes: estimatedSizeBytes ?? this.estimatedSizeBytes,
       actualSizeBytes: actualSizeBytes ?? this.actualSizeBytes,
-      isSingleOversizedPage: isSingleOversizedPage ?? this.isSingleOversizedPage,
+      isSingleOversizedPage:
+          isSingleOversizedPage ?? this.isSingleOversizedPage,
       file: file ?? this.file,
       document: document ?? this.document,
     );
@@ -119,7 +123,10 @@ class SplitBySizeResult {
 
   /// Adapts to legacy SplitPdfResult for backwards compatibility if needed.
   SplitPdfResult toSplitPdfResult() {
-    final totalOut = outputFiles.fold(0, (sum, f) => sum + (f.existsSync() ? f.lengthSync() : 0));
+    final totalOut = outputFiles.fold(
+      0,
+      (sum, f) => sum + (f.existsSync() ? f.lengthSync() : 0),
+    );
     return SplitPdfResult(
       documents: documents,
       outputFiles: outputFiles,
@@ -157,19 +164,27 @@ class SplitBySizeEngine {
     if (count <= 50) {
       for (int i = 1; i <= count; i++) {
         final pSize = _measureSliceBytes(bytes, i, i);
-        estimates.add(PageSizeEstimate(pageNumber: i, estimatedSizeBytes: pSize));
+        estimates.add(
+          PageSizeEstimate(pageNumber: i, estimatedSizeBytes: pSize),
+        );
       }
     } else {
       final avgSize = (bytes.length / count).round();
       for (int i = 1; i <= count; i++) {
-        estimates.add(PageSizeEstimate(pageNumber: i, estimatedSizeBytes: avgSize));
+        estimates.add(
+          PageSizeEstimate(pageNumber: i, estimatedSizeBytes: avgSize),
+        );
       }
     }
     return estimates;
   }
 
   /// Measures the exported byte size of an individual page or slice.
-  static int _measureSliceBytes(List<int> sourceBytes, int startPage, int endPage) {
+  static int _measureSliceBytes(
+    List<int> sourceBytes,
+    int startPage,
+    int endPage,
+  ) {
     final sourceDoc = sf.PdfDocument(inputBytes: sourceBytes);
     final sliceDoc = sf.PdfDocument();
     sliceDoc.pageSettings.margins.all = 0;
@@ -265,7 +280,8 @@ class SplitBySizeEngine {
 
     while (currentStart <= totalPages) {
       int currentEnd = currentStart;
-      int accumulatedSize = pageSizes[currentStart] ?? (bytes.length ~/ totalPages);
+      int accumulatedSize =
+          pageSizes[currentStart] ?? (bytes.length ~/ totalPages);
 
       // If single page itself exceeds target, it forms its own part
       if (accumulatedSize > targetSizeBytes) {
@@ -283,7 +299,8 @@ class SplitBySizeEngine {
       }
 
       while (currentEnd < totalPages) {
-        final nextSize = pageSizes[currentEnd + 1] ?? (bytes.length ~/ totalPages);
+        final nextSize =
+            pageSizes[currentEnd + 1] ?? (bytes.length ~/ totalPages);
         if (accumulatedSize + nextSize > targetSizeBytes) {
           break;
         }
@@ -347,10 +364,14 @@ class SplitBySizeEngine {
     }
 
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-    final cleanFileName = file.path.split(RegExp(r'[\\/]')).last.replaceAll('.pdf', '');
-    final baseName = outputTitle?.trim().isNotEmpty == true
-        ? outputTitle!.trim()
-        : cleanFileName;
+    final cleanFileName = file.path
+        .split(RegExp(r'[\\/]'))
+        .last
+        .replaceAll('.pdf', '');
+    final baseName = LocalStorageService.sanitizeTitle(
+      outputTitle,
+      fallback: cleanFileName,
+    );
 
     onProgress?.call(0.15, 'Evaluating page boundaries and sizes...');
 
@@ -363,7 +384,11 @@ class SplitBySizeEngine {
       int currentEnd = currentStart;
 
       // Check first page of chunk
-      final firstPageBytes = _measureSliceBytes(bytes, currentStart, currentStart);
+      final firstPageBytes = _measureSliceBytes(
+        bytes,
+        currentStart,
+        currentStart,
+      );
       if (firstPageBytes > targetSizeBytes) {
         // Single oversized page
         singleOversizedPages.add(currentStart);
@@ -422,7 +447,8 @@ class SplitBySizeEngine {
       }
 
       final isOversized = chunkBytes.length > targetSizeBytes;
-      final partFileName = '${baseName}_part${partNumber}_pages_$start-$end.pdf';
+      final partFileName =
+          '${baseName}_part${partNumber}_pages_$start-$end.pdf';
       final partFile = File('${vaultDir.path}/$partFileName');
       await partFile.writeAsBytes(chunkBytes, flush: true);
 
@@ -493,7 +519,11 @@ class SplitBySizeEngine {
   }
 
   /// Builds and returns the exact bytes for a slice of pages.
-  static List<int> _buildSliceBytes(List<int> sourceBytes, int startPage, int endPage) {
+  static List<int> _buildSliceBytes(
+    List<int> sourceBytes,
+    int startPage,
+    int endPage,
+  ) {
     final sourceDoc = sf.PdfDocument(inputBytes: sourceBytes);
     final sliceDoc = sf.PdfDocument();
     sliceDoc.pageSettings.margins.all = 0;

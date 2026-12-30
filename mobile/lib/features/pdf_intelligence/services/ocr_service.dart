@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
@@ -20,7 +21,9 @@ class OcrService {
   static Future<String> extractTextFromImage(File imageFile) async {
     try {
       final inputImage = InputImage.fromFile(imageFile);
-      final RecognizedText recognizedText = await _instance.processImage(inputImage);
+      final RecognizedText recognizedText = await _instance.processImage(
+        inputImage,
+      );
       return recognizedText.text.trim();
     } catch (e) {
       if (kDebugMode) {
@@ -34,7 +37,9 @@ class OcrService {
   static Future<List<String>> extractParagraphs(File imageFile) async {
     try {
       final inputImage = InputImage.fromFile(imageFile);
-      final RecognizedText recognizedText = await _instance.processImage(inputImage);
+      final RecognizedText recognizedText = await _instance.processImage(
+        inputImage,
+      );
       return recognizedText.blocks.map((block) => block.text.trim()).toList();
     } catch (e) {
       if (kDebugMode) {
@@ -65,7 +70,8 @@ class OcrService {
     required OcrMode mode,
     required List<OcrLanguage> languages,
     required OcrAdvancedOptions options,
-    Function(OcrStage stage, double progress, int currentPage, int totalPages)? onProgress,
+    Function(OcrStage stage, double progress, int currentPage, int totalPages)?
+    onProgress,
   }) {
     return ToolActivityTracker.trackOperation(
       toolId: 'ocr-pdf',

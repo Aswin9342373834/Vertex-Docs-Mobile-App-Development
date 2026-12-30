@@ -7,8 +7,14 @@ import '../providers/document_provider.dart';
 class DocumentFilterChips extends StatelessWidget {
   final DocumentFilter activeFilter;
   final int totalCount;
+  final int favoriteCount;
+  final int recentlyImportedCount;
   final int pdfCount;
   final int wordCount;
+  final int excelCount;
+  final int powerpointCount;
+  final int textCount;
+  final int imageCount;
   final int cloudCount;
   final int localCount;
   final bool showCloudFilter;
@@ -18,8 +24,14 @@ class DocumentFilterChips extends StatelessWidget {
     super.key,
     required this.activeFilter,
     required this.totalCount,
+    this.favoriteCount = 0,
+    this.recentlyImportedCount = 0,
     required this.pdfCount,
     required this.wordCount,
+    this.excelCount = 0,
+    this.powerpointCount = 0,
+    this.textCount = 0,
+    this.imageCount = 0,
     this.cloudCount = 0,
     this.localCount = 0,
     this.showCloudFilter = true,
@@ -39,6 +51,26 @@ class DocumentFilterChips extends StatelessWidget {
             count: totalCount,
             isSelected: activeFilter == DocumentFilter.all,
             onTap: () => onFilterChanged(DocumentFilter.all),
+          ),
+          const SizedBox(width: 8),
+          _buildChip(
+            context,
+            label: 'Favorites',
+            count: favoriteCount,
+            isSelected: activeFilter == DocumentFilter.favorites,
+            badgeColor: Colors.amber.shade700,
+            icon: Icons.star_rounded,
+            onTap: () => onFilterChanged(DocumentFilter.favorites),
+          ),
+          const SizedBox(width: 8),
+          _buildChip(
+            context,
+            label: 'Recently Imported',
+            count: recentlyImportedCount,
+            isSelected: activeFilter == DocumentFilter.recentlyImported,
+            badgeColor: AppColors.primaryColor(context),
+            icon: Icons.history_rounded,
+            onTap: () => onFilterChanged(DocumentFilter.recentlyImported),
           ),
           if (showCloudFilter) ...[
             const SizedBox(width: 8),
@@ -79,6 +111,42 @@ class DocumentFilterChips extends StatelessWidget {
             isSelected: activeFilter == DocumentFilter.word,
             badgeColor: AppColors.primaryColor(context),
             onTap: () => onFilterChanged(DocumentFilter.word),
+          ),
+          const SizedBox(width: 8),
+          _buildChip(
+            context,
+            label: 'Excel',
+            count: excelCount,
+            isSelected: activeFilter == DocumentFilter.excel,
+            badgeColor: AppColors.success,
+            onTap: () => onFilterChanged(DocumentFilter.excel),
+          ),
+          const SizedBox(width: 8),
+          _buildChip(
+            context,
+            label: 'PowerPoint',
+            count: powerpointCount,
+            isSelected: activeFilter == DocumentFilter.powerpoint,
+            badgeColor: Colors.deepOrange,
+            onTap: () => onFilterChanged(DocumentFilter.powerpoint),
+          ),
+          const SizedBox(width: 8),
+          _buildChip(
+            context,
+            label: 'Text & CSV',
+            count: textCount,
+            isSelected: activeFilter == DocumentFilter.text,
+            badgeColor: AppColors.textSecondaryColor(context),
+            onTap: () => onFilterChanged(DocumentFilter.text),
+          ),
+          const SizedBox(width: 8),
+          _buildChip(
+            context,
+            label: 'Images',
+            count: imageCount,
+            isSelected: activeFilter == DocumentFilter.images,
+            badgeColor: Colors.teal,
+            onTap: () => onFilterChanged(DocumentFilter.images),
           ),
         ],
       ),

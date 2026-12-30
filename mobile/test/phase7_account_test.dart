@@ -184,7 +184,13 @@ void main() {
 
   group('Phase 7 Widget Navigation & UI Components', () {
     testWidgets('AccountSecurityScreen renders password change inputs and danger zone', (tester) async {
-      await tester.pumpWidget(buildTestableWidget(const AccountSecurityScreen()));
+      await tester.pumpWidget(
+        buildTestableWidget(
+          const AccountSecurityScreen(
+            initialSecurityStatus: {'factors': [], 'mfaEnabled': false},
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('Security & Password'), findsOneWidget);

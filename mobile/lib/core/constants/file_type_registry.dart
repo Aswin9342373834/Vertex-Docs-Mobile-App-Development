@@ -232,6 +232,28 @@ class FileTypeRegistry {
     return ext == 'doc' || ext == 'docx';
   }
 
+  /// Checks if file is an Excel spreadsheet (XLS/XLSX)
+  static bool isExcel(String pathOrExt) {
+    final ext = extractExtension(pathOrExt);
+    return ext == 'xls' || ext == 'xlsx';
+  }
+
+  /// Checks if file is a PowerPoint presentation (PPT/PPTX)
+  static bool isPowerPoint(String pathOrExt) {
+    final ext = extractExtension(pathOrExt);
+    return ext == 'ppt' || ext == 'pptx';
+  }
+
+  /// Checks if file is supported by the Collabora Office editor (DOC/DOCX/XLS/XLSX/PPT/PPTX)
+  static bool isCollaboraOfficeFormat(String pathOrExt) {
+    return isWord(pathOrExt) || isExcel(pathOrExt) || isPowerPoint(pathOrExt);
+  }
+
+  /// Checks if file is an Excel or PowerPoint document (XLS/XLSX/PPT/PPTX)
+  static bool isSpreadsheetOrPresentation(String pathOrExt) {
+    return isExcel(pathOrExt) || isPowerPoint(pathOrExt);
+  }
+
   /// Checks if file is an Image (JPG/JPEG/PNG/WEBP)
   static bool isImage(String pathOrExt) {
     final ext = extractExtension(pathOrExt);

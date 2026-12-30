@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 import 'package:provider/provider.dart';
@@ -25,6 +26,7 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     tempDir = await Directory.systemTemp.createTemp('jm_doxs_trans_test_');
     AiIntelligenceApiService.translateOverride = null;
     CloudTranslationProvider.connectivityCheckOverride = null;
@@ -32,6 +34,14 @@ void main() {
     TranslationModelManager.downloadModelOverride = null;
     TranslationModelManager.deleteModelOverride = null;
     OfflineTranslationProvider.translatorRunnerOverride = null;
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('net.nfet.printing'),
+      (MethodCall methodCall) async {
+        return null;
+      },
+    );
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
@@ -360,6 +370,7 @@ void main() {
         storagePath: srcFile.path,
       );
 
+      CloudTranslationProvider.connectivityCheckOverride = () async => true;
       AiIntelligenceApiService.translateOverride = ({
         Uint8List? fileBytes,
         String? fileName,
@@ -411,17 +422,22 @@ void main() {
 
       // Execute translation
       await tester.tap(find.widgetWithText(ElevatedButton, 'Translate to Spanish (Español)'));
-      for (int i = 0; i < 15; i++) {
-        await tester.pump();
-        if (find.textContaining('Saved').evaluate().isNotEmpty &&
-            find.textContaining('Informe financiero trimestral confidencial').evaluate().isNotEmpty) {
+      for (int i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        if (find.textContaining('Cloud AI (Backend)').evaluate().isNotEmpty) {
           break;
         }
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       }
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.textContaining('Cloud AI (Backend)'), findsOneWidget);
+      final textViewChip = find.text('Text View');
+      if (textViewChip.evaluate().isNotEmpty) {
+        await tester.ensureVisible(textViewChip);
+        await tester.tap(textViewChip);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
       expect(find.textContaining('Informe financiero trimestral confidencial'), findsWidgets);
     });
 
@@ -450,6 +466,7 @@ void main() {
         storagePath: srcFile.path,
       );
 
+      CloudTranslationProvider.connectivityCheckOverride = () async => true;
       AiIntelligenceApiService.translateOverride = ({
         Uint8List? fileBytes,
         String? fileName,
@@ -505,6 +522,7 @@ void main() {
       CloudTranslationProvider.connectivityCheckOverride = () async => true;
       TranslationModelManager.isModelDownloadedOverride = (_) async => false;
 
+      CloudTranslationProvider.connectivityCheckOverride = () async => true;
       AiIntelligenceApiService.translateOverride = ({
         Uint8List? fileBytes,
         String? fileName,

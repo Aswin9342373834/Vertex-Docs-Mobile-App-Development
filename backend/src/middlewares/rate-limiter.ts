@@ -10,6 +10,7 @@ export interface IRateLimitStore {
   get(key: string): RateLimitRecord | undefined;
   increment(key: string, windowMs: number): RateLimitRecord;
   reset(key: string): void;
+  resetByPrefix?(prefix: string): void;
   clear(): void;
   cleanup(): void;
 }
@@ -59,6 +60,14 @@ export class MemoryRateLimitStore implements IRateLimitStore {
 
   public reset(key: string): void {
     this.hits.delete(key);
+  }
+
+  public resetByPrefix(prefix: string): void {
+    for (const key of this.hits.keys()) {
+      if (key.startsWith(prefix)) {
+        this.hits.delete(key);
+      }
+    }
   }
 
   public clear(): void {
@@ -151,6 +160,14 @@ export function checkAndStartPasswordResetCooldown(
  */
 export function resetPasswordResetCooldown(email: string, hmacKey: string): void {
   defaultRateLimitStore.reset(getPasswordResetCooldownKey(email, hmacKey));
+}
+
+/**
+ * Clears all active password-reset resend cooldowns while preserving
+ * sliding-window rate-limit counters (used in rate-limit tests).
+ */
+export function clearPasswordResetCooldowns(): void {
+  defaultRateLimitStore.resetByPrefix?.("pw_cooldown:");
 }
 
 /**
@@ -339,5 +356,77 @@ export const conversionRateLimiter = createRateLimiter({
   },
   message: "Conversion rate limit reached. Please wait a few minutes or upgrade your plan.",
   keyGenerator: (req) => `conv:${(req as any).user?.id || getClientIp(req)}`,
+  skip: shouldSkipInTest,
+});
+
+function hashTokenPrefix(token?: string): string {
+  const clean = (token || "").trim();
+  if (!clean) return "notoken";
+  return crypto.createHash("sha256").update(clean).digest("hex").slice(0, 16);
+}
+
+/**
+ * 9. Public Signature Portal View Rate Limiter: 60 requests per 15 min per IP + token.
+ */
+export const signaturePublicViewLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: "Too many signature portal requests. Please try again shortly.",
+  keyGenerator: (req) => `sig_view:${getClientIp(req)}:${hashTokenPrefix(req.params?.token as string)}`,
+  skip: shouldSkipInTest,
+});
+
+/**
+ * 10. Signature OTP Verification & Request Rate Limiter: 10 attempts per 15 min per IP + token.
+ */
+export const signatureOtpLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: "Too many OTP verification attempts for this signing link. Please try again later.",
+  keyGenerator: (req) => `sig_otp:${getClientIp(req)}:${hashTokenPrefix(req.params?.token as string)}`,
+  skip: shouldSkipInTest,
+});
+
+/**
+ * 11. Signature Submission / Decline Rate Limiter: 15 requests per 15 min per IP + token.
+ */
+export const signatureSubmitLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: "Too many signature submission attempts. Please wait a few minutes.",
+  keyGenerator: (req) => `sig_submit:${getClientIp(req)}:${hashTokenPrefix(req.params?.token as string)}`,
+  skip: shouldSkipInTest,
+});
+
+/**
+ * 12. Signature Document Download Rate Limiter: 40 requests per 15 min per IP or authenticated user.
+ */
+export const signatureDownloadLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  message: "Too many document download requests. Please wait a few minutes.",
+  keyGenerator: (req) => `sig_dl:${(req as any).user?.id || getClientIp(req)}`,
+  skip: shouldSkipInTest,
+});
+
+/**
+ * 13. Registration Email OTP Send Limiter: 10 requests per 15 min per IP.
+ */
+export const registerOtpSendLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: "Too many verification code requests. Please try again later.",
+  keyGenerator: (req) => `reg_otp_send:${getClientIp(req)}`,
+  skip: shouldSkipInTest,
+});
+
+/**
+ * 14. Registration Email OTP Verify Limiter: 15 attempts per 15 min per IP.
+ */
+export const registerOtpVerifyLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: "Too many verification attempts. Please try again later.",
+  keyGenerator: (req) => `reg_otp_verify:${getClientIp(req)}`,
   skip: shouldSkipInTest,
 });

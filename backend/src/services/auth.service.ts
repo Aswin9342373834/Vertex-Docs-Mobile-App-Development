@@ -6,6 +6,7 @@ import { AppError } from "../errors/app-error";
 import { hashPassword, verifyPassword } from "../utils/password";
 import {
   signAccessToken,
+  signMfaChallengeToken,
   generateRefreshTokenString,
   hashToken,
   getRefreshTokenExpiresAt,
@@ -29,6 +30,7 @@ import { EmailService } from "./email.service";
 import { AdminAuditService } from "./admin-audit.service";
 import { PresenceService } from "./presence.service";
 import { adminEventsBus } from "./admin-events.service";
+import { normalizeUserPreferences } from "./profile.service";
 import { checkAndStartPasswordResetCooldown } from "../middlewares/rate-limiter";
 import {
   isAdminRole,
@@ -43,6 +45,224 @@ export const AUTHORITATIVE_TERMS_VERSION = "1.0.0";
 export const AUTHORITATIVE_PRIVACY_VERSION = "1.0.0";
 
 export class AuthService {
+  private static readonly REGISTRATION_OTP_PURPOSE = "REGISTRATION";
+  private static readonly REGISTRATION_OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
+  private static readonly REGISTRATION_OTP_COOLDOWN_MS = 60 * 1000; // 60 seconds
+  private static readonly REGISTRATION_OTP_MAX_ATTEMPTS = 5;
+  private static readonly REGISTRATION_TICKET_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+  /**
+   * Sends a cryptographically secure 6-digit registration OTP to an unverified email.
+   * Never returns the plaintext OTP in the API response.
+   */
+  public static async sendRegistrationEmailOtp(rawEmail: string): Promise<{
+    message: string;
+    email: string;
+    expiresInSeconds: number;
+    cooldownSeconds: number;
+  }> {
+    const isProduction = (env.NODE_ENV || "development").toLowerCase() === "production";
+    const isLegalApproved = Boolean(env.LEGAL_DOCUMENTS_APPROVED);
+
+    if (isProduction && !isLegalApproved) {
+      throw new AppError(
+        503,
+        "ServiceUnavailable",
+        "Public account registration is temporarily paused pending formal legal document publication."
+      );
+    }
+
+    const normalizedEmail = rawEmail.trim().toLowerCase();
+    const existingUser = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true },
+    });
+
+    if (existingUser) {
+      throw new AppError(
+        409,
+        "Conflict",
+        "An account with this email already exists. Please sign in instead."
+      );
+    }
+
+    const now = new Date();
+    const latestActiveOtp = await prisma.emailVerificationOtp.findFirst({
+      where: {
+        normalizedEmail,
+        purpose: this.REGISTRATION_OTP_PURPOSE,
+        consumedAt: null,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (latestActiveOtp && latestActiveOtp.cooldownUntil > now) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((latestActiveOtp.cooldownUntil.getTime() - now.getTime()) / 1000)
+      );
+      throw new AppError(
+        429,
+        "RateLimitExceeded",
+        `Please wait ${retryAfterSeconds} seconds before requesting a new verification code.`
+      );
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const codeHash = hashToken(`reg_otp:${normalizedEmail}:${otp}`);
+    const expiresAt = new Date(now.getTime() + this.REGISTRATION_OTP_TTL_MS);
+    const cooldownUntil = new Date(now.getTime() + this.REGISTRATION_OTP_COOLDOWN_MS);
+
+    await prisma.emailVerificationOtp.updateMany({
+      where: {
+        normalizedEmail,
+        purpose: this.REGISTRATION_OTP_PURPOSE,
+        consumedAt: null,
+      },
+      data: { consumedAt: now },
+    });
+
+    const createdOtp = await prisma.emailVerificationOtp.create({
+      data: {
+        normalizedEmail,
+        purpose: this.REGISTRATION_OTP_PURPOSE,
+        codeHash,
+        attempts: 0,
+        maxAttempts: this.REGISTRATION_OTP_MAX_ATTEMPTS,
+        expiresAt,
+        cooldownUntil,
+      },
+    });
+
+    const sendResult = await EmailService.sendRegistrationOtpEmail(normalizedEmail, otp);
+    if (!sendResult.delivered) {
+      await prisma.emailVerificationOtp.update({
+        where: { id: createdOtp.id },
+        data: { consumedAt: new Date() },
+      });
+      throw new AppError(
+        502,
+        "EmailDeliveryFailed",
+        sendResult.reason || "Failed to deliver verification code. Please try again."
+      );
+    }
+
+    return {
+      message: "Verification code sent to your email.",
+      email: normalizedEmail,
+      expiresInSeconds: 300,
+      cooldownSeconds: 60,
+    };
+  }
+
+  /**
+   * Verifies a 6-digit registration OTP and issues a single-use, email-bound
+   * verification ticket required for POST /api/auth/register.
+   */
+  public static async verifyRegistrationEmailOtp(
+    rawEmail: string,
+    otp: string
+  ): Promise<{
+    message: string;
+    verified: boolean;
+    email: string;
+    verificationTicket: string;
+    expiresInSeconds: number;
+  }> {
+    const normalizedEmail = rawEmail.trim().toLowerCase();
+    const now = new Date();
+
+    const record = await prisma.emailVerificationOtp.findFirst({
+      where: {
+        normalizedEmail,
+        purpose: this.REGISTRATION_OTP_PURPOSE,
+        consumedAt: null,
+        verifiedAt: null,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (!record || record.expiresAt <= now) {
+      throw new AppError(
+        400,
+        "InvalidOrExpiredOtp",
+        "Verification code is invalid or has expired. Please request a new code."
+      );
+    }
+
+    if (record.attempts >= record.maxAttempts) {
+      await prisma.emailVerificationOtp.update({
+        where: { id: record.id },
+        data: { consumedAt: now },
+      });
+      throw new AppError(
+        429,
+        "TooManyAttempts",
+        "Too many failed verification attempts. Please request a new code."
+      );
+    }
+
+    const suppliedHash = hashToken(`reg_otp:${normalizedEmail}:${otp.trim()}`);
+    const expectedBuf = Buffer.from(record.codeHash, "utf8");
+    const suppliedBuf = Buffer.from(suppliedHash, "utf8");
+    const isMatch =
+      expectedBuf.length === suppliedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, suppliedBuf);
+
+    if (!isMatch) {
+      const nextAttempts = record.attempts + 1;
+      await prisma.emailVerificationOtp.update({
+        where: { id: record.id },
+        data: {
+          attempts: nextAttempts,
+          ...(nextAttempts >= record.maxAttempts ? { consumedAt: now } : {}),
+        },
+      });
+      throw new AppError(400, "InvalidOtp", "Incorrect verification code.");
+    }
+
+    const rawTicket = crypto.randomBytes(32).toString("hex");
+    const ticketHash = hashToken(`reg_ticket:${normalizedEmail}:${rawTicket}`);
+    const ticketExpiresAt = new Date(now.getTime() + this.REGISTRATION_TICKET_TTL_MS);
+
+    await prisma.$transaction([
+      prisma.emailVerificationOtp.update({
+        where: { id: record.id },
+        data: {
+          verifiedAt: now,
+          consumedAt: now,
+        },
+      }),
+      prisma.emailVerificationTicket.updateMany({
+        where: {
+          normalizedEmail,
+          purpose: this.REGISTRATION_OTP_PURPOSE,
+          used: false,
+        },
+        data: {
+          used: true,
+          usedAt: now,
+        },
+      }),
+      prisma.emailVerificationTicket.create({
+        data: {
+          normalizedEmail,
+          purpose: this.REGISTRATION_OTP_PURPOSE,
+          ticketHash,
+          expiresAt: ticketExpiresAt,
+        },
+      }),
+    ]);
+
+    return {
+      message: "Email verified successfully.",
+      verified: true,
+      email: normalizedEmail,
+      verificationTicket: rawTicket,
+      expiresInSeconds: 900,
+    };
+  }
+
   /**
    * Registers a new user with email and hashed password, and establishes initial session tokens.
    */
@@ -61,11 +281,12 @@ export class AuthService {
       );
     }
 
+    const normalizedEmail = input.email.trim().toLowerCase();
+
     // Optional staging allowlist: if STAGING_ALLOWED_EMAILS is configured while legal docs are draft,
     // restrict registration to approved tester emails or @domains.
     const allowlistRaw = (env.STAGING_ALLOWED_EMAILS || "").trim();
     if (!isLegalApproved && isStagingRegistrationEnabled && allowlistRaw.length > 0) {
-      const normalizedEmail = input.email.trim().toLowerCase();
       const allowedEntries = allowlistRaw
         .split(",")
         .map((entry) => entry.trim().toLowerCase())
@@ -84,15 +305,13 @@ export class AuthService {
       }
     }
 
-    const existing = await prisma.user.findUnique({
-      where: { email: input.email },
-      select: { id: true },
-    });
+    const existing = await this.findUserByEmailNormalized(normalizedEmail);
 
     if (existing) {
       throw new AppError(409, "Conflict", "A user with this email already exists");
     }
 
+    const ticketHash = hashToken(`reg_ticket:${normalizedEmail}:${input.verificationTicket}`);
     const passwordHash = await hashPassword(input.password);
     const now = new Date();
 
@@ -107,36 +326,86 @@ export class AuthService {
     const cloudAi = Boolean(input.cloudAiConsent);
     const marketing = Boolean(input.marketingOptIn);
 
-    const user = await prisma.user.create({
-      data: {
-        email: input.email,
-        passwordHash,
-        fullName: input.fullName || null,
-        termsAcceptedAt: now,
-        termsVersion: termsVer,
-        privacyNoticeAckAt: now,
-        privacyPolicyVersion: privacyVer,
-        cloudAiConsent: cloudAi,
-        cloudAiConsentAt: cloudAi ? now : null,
-        marketingOptIn: marketing,
-        marketingOptInAt: marketing ? now : null,
-      },
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        role: true,
-        storagePlan: true,
-        subscriptionStatus: true,
-        subscriptionExpiresAt: true,
-        termsAcceptedAt: true,
-        termsVersion: true,
-        privacyNoticeAckAt: true,
-        privacyPolicyVersion: true,
-        cloudAiConsent: true,
-        marketingOptIn: true,
-        createdAt: true,
-      },
+    const user = await prisma.$transaction(async (tx) => {
+      const existing = await tx.user.findUnique({
+        where: { email: normalizedEmail },
+        select: { id: true },
+      });
+
+      if (existing) {
+        throw new AppError(409, "Conflict", "A user with this email already exists");
+      }
+
+      const ticket = await tx.emailVerificationTicket.findUnique({
+        where: { ticketHash },
+      });
+
+      if (
+        !ticket ||
+        ticket.normalizedEmail !== normalizedEmail ||
+        ticket.purpose !== this.REGISTRATION_OTP_PURPOSE ||
+        ticket.used ||
+        ticket.expiresAt <= now
+      ) {
+        throw new AppError(
+          400,
+          "InvalidVerificationTicket",
+          "Email verification has expired or is invalid. Please verify your email again."
+        );
+      }
+
+      const consumed = await tx.emailVerificationTicket.updateMany({
+        where: {
+          id: ticket.id,
+          used: false,
+        },
+        data: {
+          used: true,
+          usedAt: now,
+        },
+      });
+
+      if (consumed.count !== 1) {
+        throw new AppError(
+          400,
+          "InvalidVerificationTicket",
+          "Email verification ticket has already been used."
+        );
+      }
+
+      return tx.user.create({
+        data: {
+          email: normalizedEmail,
+          passwordHash,
+          fullName: input.fullName || null,
+          emailVerified: true,
+          emailVerifiedAt: now,
+          termsAcceptedAt: now,
+          termsVersion: termsVer,
+          privacyNoticeAckAt: now,
+          privacyPolicyVersion: privacyVer,
+          cloudAiConsent: cloudAi,
+          cloudAiConsentAt: cloudAi ? now : null,
+          marketingOptIn: marketing,
+          marketingOptInAt: marketing ? now : null,
+        },
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          role: true,
+          storagePlan: true,
+          subscriptionStatus: true,
+          subscriptionExpiresAt: true,
+          termsAcceptedAt: true,
+          termsVersion: true,
+          privacyNoticeAckAt: true,
+          privacyPolicyVersion: true,
+          cloudAiConsent: true,
+          marketingOptIn: true,
+          createdAt: true,
+        },
+      });
     });
 
     const termsPurpose = isLegalApproved
@@ -195,10 +464,6 @@ export class AuthService {
       });
     }
 
-    await prisma.consentAuditLog.createMany({
-      data: auditEntries,
-    });
-
     const accessToken = signAccessToken({
       id: user.id,
       email: user.email,
@@ -209,17 +474,21 @@ export class AuthService {
     const tokenHash = hashToken(rawRefreshToken);
     const expiresAt = getRefreshTokenExpiresAt();
 
-    await prisma.refreshToken.create({
-      data: {
-        tokenHash,
-        userId: user.id,
-        expiresAt,
-        deviceInfo: "Mobile App",
-        lastActiveAt: new Date(),
-      },
-    });
-
-    await PresenceService.recordHeartbeat(user.id).catch(() => {});
+    await Promise.all([
+      prisma.consentAuditLog.createMany({
+        data: auditEntries,
+      }),
+      prisma.refreshToken.create({
+        data: {
+          tokenHash,
+          userId: user.id,
+          expiresAt,
+          deviceInfo: "Mobile App",
+          lastActiveAt: now,
+        },
+      }),
+      PresenceService.recordHeartbeat(user.id, { skipSessionTouch: true }).catch(() => {}),
+    ]);
     adminEventsBus.emitDomainEvent("USER_REGISTERED");
 
     const hasCloudAccess =
@@ -359,6 +628,23 @@ export class AuthService {
       );
     }
 
+    const verifiedFactorCount = await prisma.totpFactor.count({
+      where: { userId: user.id, status: "VERIFIED" },
+    });
+
+    if (verifiedFactorCount > 0) {
+      const mfaChallengeToken = signMfaChallengeToken({
+        id: user.id,
+        email: user.email,
+      });
+      return {
+        mfaRequired: true,
+        mfaChallengeToken,
+        email: user.email,
+        message: "Two-factor authentication code required.",
+      } as unknown as LoginResponse;
+    }
+
     const accessToken = signAccessToken({
       id: user.id,
       email: user.email,
@@ -368,46 +654,53 @@ export class AuthService {
     const rawRefreshToken = generateRefreshTokenString();
     const tokenHash = hashToken(rawRefreshToken);
     const expiresAt = getRefreshTokenExpiresAt();
+    const loginTimestamp = new Date();
 
-    await prisma.refreshToken.create({
-      data: {
-        tokenHash,
+    const postLoginWrites: Promise<unknown>[] = [
+      prisma.refreshToken.create({
+        data: {
+          tokenHash,
+          userId: user.id,
+          expiresAt,
+          deviceInfo: input.deviceInfo || "Mobile App",
+          ipAddress: input.ipAddress || null,
+          lastActiveAt: loginTimestamp,
+        },
+      }),
+      prisma.user.update({
+        where: { id: user.id },
+        data: { lastLoginAt: loginTimestamp },
+        select: { id: true },
+      }),
+      AdminAuditService.recordLoginAttempt({
         userId: user.id,
-        expiresAt,
-        deviceInfo: input.deviceInfo || "Mobile App",
-        ipAddress: input.ipAddress || null,
-        lastActiveAt: new Date(),
-      },
-    });
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-
-    await AdminAuditService.recordLoginAttempt({
-      userId: user.id,
-      email: user.email,
-      role: user.role,
-      success: true,
-      ipAddress: input.ipAddress,
-      userAgent: input.userAgent,
-    });
-
-    if (isAdminRole(user.role)) {
-      await AdminAuditService.log({
-        actorId: user.id,
-        actorEmail: user.email,
-        actorRole: user.role,
-        action: "ADMIN_LOGIN_SUCCESS",
-        targetType: "USER",
-        targetId: user.id,
-        result: "SUCCESS",
-        metadata: { deviceInfo: input.deviceInfo || "Unknown" },
+        email: user.email,
+        role: user.role,
+        success: true,
         ipAddress: input.ipAddress,
         userAgent: input.userAgent,
-      });
+      }),
+      PresenceService.recordHeartbeat(user.id, { skipSessionTouch: true }).catch(() => {}),
+    ];
+
+    if (isAdminRole(user.role)) {
+      postLoginWrites.push(
+        AdminAuditService.log({
+          actorId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          action: "ADMIN_LOGIN_SUCCESS",
+          targetType: "USER",
+          targetId: user.id,
+          result: "SUCCESS",
+          metadata: { deviceInfo: input.deviceInfo || "Unknown" },
+          ipAddress: input.ipAddress,
+          userAgent: input.userAgent,
+        })
+      );
     }
+
+    await Promise.all(postLoginWrites);
 
     const plan = (user.storagePlan || "FREE").toUpperCase();
     const status = (user.subscriptionStatus || "FREE").toUpperCase();
@@ -416,8 +709,8 @@ export class AuthService {
       plan === "PRO_MONTHLY" ||
       plan === "PRO_YEARLY" ||
       status === "ACTIVE";
-    const now = new Date();
-    const hasPastExpiry = user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < now;
+    const hasPastExpiry =
+      user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < loginTimestamp;
     const isExpired =
       status === "EXPIRED" ||
       hasPastExpiry ||
@@ -434,8 +727,9 @@ export class AuthService {
         ]
       : undefined;
 
-    await PresenceService.recordHeartbeat(user.id).catch(() => {});
     adminEventsBus.emitDomainEvent("USER_LOGIN");
+
+    const prefs = normalizeUserPreferences(user.preferences);
 
     return {
       message: "Login successful",
@@ -445,8 +739,13 @@ export class AuthService {
         id: user.id,
         email: user.email,
         fullName: user.fullName,
+        phoneNumber: prefs.phoneNumber ?? null,
         role: user.role,
         ...(adminPermissions ? { adminPermissions } : {}),
+        authProvider: user.authProvider,
+        hasPassword: Boolean(user.passwordHash),
+        googleLinked: Boolean(user.googleId),
+        avatarUrl: user.avatarUrl,
         storagePlan: user.storagePlan,
         subscriptionStatus: user.subscriptionStatus,
         hasCloudAccess,
@@ -616,17 +915,21 @@ export class AuthService {
     const rawRefreshToken = generateRefreshTokenString();
     const tokenHash = hashToken(rawRefreshToken);
     const expiresAt = getRefreshTokenExpiresAt();
+    const now = new Date();
 
-    await prisma.refreshToken.create({
-      data: {
-        tokenHash,
-        userId: user.id,
-        expiresAt,
-        deviceInfo: input.deviceInfo || "Mobile App (Google)",
-        ipAddress: input.ipAddress || null,
-        lastActiveAt: new Date(),
-      },
-    });
+    await Promise.all([
+      prisma.refreshToken.create({
+        data: {
+          tokenHash,
+          userId: user.id,
+          expiresAt,
+          deviceInfo: input.deviceInfo || "Mobile App (Google)",
+          ipAddress: input.ipAddress || null,
+          lastActiveAt: now,
+        },
+      }),
+      PresenceService.recordHeartbeat(user.id, { skipSessionTouch: true }).catch(() => {}),
+    ]);
 
     const plan = (user.storagePlan || "FREE").toUpperCase();
     const status = (user.subscriptionStatus || "FREE").toUpperCase();
@@ -635,13 +938,11 @@ export class AuthService {
       plan === "PRO_MONTHLY" ||
       plan === "PRO_YEARLY" ||
       status === "ACTIVE";
-    const now = new Date();
     const hasPastExpiry = user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < now;
     const isExpired =
       status === "EXPIRED" ||
       hasPastExpiry ||
       (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
-    await PresenceService.recordHeartbeat(user.id).catch(() => {});
     adminEventsBus.emitDomainEvent("USER_LOGIN");
 
     const hasCloudAccess = isPaidPlan && !isExpired && status !== "FREE";
@@ -795,6 +1096,9 @@ export class AuthService {
         customPermissions: true,
         isActive: true,
         avatarUrl: true,
+        authProvider: true,
+        googleId: true,
+        passwordHash: true,
         preferences: true,
         storagePlan: true,
         subscriptionStatus: true,
@@ -833,10 +1137,13 @@ export class AuthService {
       (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
     const hasCloudAccess = isPaidPlan && !isExpired && status !== "FREE";
 
+    const normalizedPreferences = normalizeUserPreferences(user.preferences);
+
     return {
       id: user.id,
       email: user.email,
       fullName: user.fullName,
+      phoneNumber: normalizedPreferences.phoneNumber ?? null,
       role: user.role,
       ...(isAdminRole(user.role)
         ? {
@@ -851,7 +1158,11 @@ export class AuthService {
         : {}),
       isActive: user.isActive,
       avatarUrl: user.avatarUrl,
-      preferences: user.preferences,
+      authProvider: user.authProvider,
+      hasPassword: Boolean(user.passwordHash),
+      googleLinked: Boolean(user.googleId),
+      twoFactorSupported: false,
+      preferences: normalizedPreferences,
       storagePlan: user.storagePlan,
       subscriptionStatus: user.subscriptionStatus,
       subscriptionExpiresAt: user.subscriptionExpiresAt,

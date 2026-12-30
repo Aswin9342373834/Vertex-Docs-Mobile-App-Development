@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -8,9 +10,9 @@ import '../../../shared/widgets/google_logo.dart';
 import '../../../shared/widgets/primary_button.dart';
 import '../../../shared/widgets/vertex_logo.dart';
 import '../../documents/providers/document_provider.dart';
-import '../../pdf_tools/screens/edit_pdf_screen.dart';
-import '../../profile/screens/server_config_dialog.dart';
+import '../../pdf_tools/screens/full_screen_pdf_viewer_screen.dart';
 import '../providers/auth_provider.dart';
+import 'authenticator_login_screen.dart';
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
 
@@ -29,6 +31,29 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
   bool _isPasswordVisible = false;
   bool _isGoogleSigningIn = false;
+  bool _showWakeupMessage = false;
+  String? _recoverableError;
+  Timer? _wakeupTimer;
+
+  void _startWakeupTimer() {
+    _wakeupTimer?.cancel();
+    if (mounted && _showWakeupMessage) {
+      setState(() => _showWakeupMessage = false);
+    }
+    _wakeupTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) {
+        setState(() => _showWakeupMessage = true);
+      }
+    });
+  }
+
+  void _stopWakeupTimer() {
+    _wakeupTimer?.cancel();
+    _wakeupTimer = null;
+    if (mounted && _showWakeupMessage) {
+      setState(() => _showWakeupMessage = false);
+    }
+  }
 
   @override
   void initState() {
@@ -38,33 +63,43 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    _stopWakeupTimer();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
 
   Future<void> _submitLogin() async {
+    final authProvider = context.read<AuthProvider>();
+    if (authProvider.isLoading || _isGoogleSigningIn) return;
     if (!_formKey.currentState!.validate()) return;
 
     FocusScope.of(context).unfocus();
-    final authProvider = context.read<AuthProvider>();
+    if (_recoverableError != null) {
+      setState(() => _recoverableError = null);
+    }
 
     final normalizedEmail = _emailController.text.trim().toLowerCase();
-    final success = await authProvider.login(
-      email: normalizedEmail,
-      password: _passwordController.text,
-    );
+    _startWakeupTimer();
+    final bool success;
+    try {
+      success = await authProvider.login(
+        email: normalizedEmail,
+        password: _passwordController.text,
+      );
+    } finally {
+      _stopWakeupTimer();
+    }
 
     if (success && mounted) {
       final user = authProvider.currentUser;
       if (user != null) {
         final docProvider = context.read<DocumentProvider>();
-        docProvider.setUserId(user.id);
         docProvider.updateSubscriptionStatus(
           user.hasCloudAccess,
           user.storagePlan,
         );
-        docProvider.loadDocuments(user.id);
+        docProvider.setUserId(user.id);
       }
       final targetRoute = '/dashboard';
       Navigator.of(context).pushReplacementNamed(targetRoute);
@@ -73,21 +108,37 @@ class _LoginScreenState extends State<LoginScreen> {
       if (pendingExternal != null) {
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => EditPdfScreen(
+            builder: (_) => FullScreenPdfViewerScreen(
               initialFile: pendingExternal.file,
-              initialFileName: pendingExternal.fileName,
-              externalPdfFile: pendingExternal,
-              autoSaveExternal: true,
+              title: pendingExternal.fileName,
             ),
           ),
         );
       }
+    } else if (mounted && authProvider.pendingMfaChallengeToken != null) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => AuthenticatorLoginScreen(
+            email: authProvider.pendingMfaEmail ?? normalizedEmail,
+          ),
+        ),
+      );
     } else if (mounted && authProvider.errorMessage != null) {
       final msg = authProvider.errorMessage!;
+      final lower = msg.toLowerCase();
+      final isRecoverableNetwork =
+          lower.contains('timed out') ||
+          lower.contains('waking up') ||
+          lower.contains('network') ||
+          lower.contains('503') ||
+          lower.contains('connection');
+      if (isRecoverableNetwork) {
+        setState(() => _recoverableError = msg);
+        return;
+      }
       final isUnknownUser =
-          msg.toLowerCase().contains('register') ||
-          msg.toLowerCase().contains('no account');
-      final isWrongPassword = msg.toLowerCase().contains('incorrect password');
+          lower.contains('register') || lower.contains('no account');
+      final isWrongPassword = lower.contains('incorrect password');
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -131,9 +182,15 @@ class _LoginScreenState extends State<LoginScreen> {
 
     FocusScope.of(context).unfocus();
     setState(() => _isGoogleSigningIn = true);
+    _startWakeupTimer();
 
     final authProvider = context.read<AuthProvider>();
-    final success = await authProvider.signInWithGoogle();
+    final bool success;
+    try {
+      success = await authProvider.signInWithGoogle();
+    } finally {
+      _stopWakeupTimer();
+    }
 
     if (!mounted) return;
     setState(() => _isGoogleSigningIn = false);
@@ -142,12 +199,11 @@ class _LoginScreenState extends State<LoginScreen> {
       final user = authProvider.currentUser;
       if (user != null) {
         final docProvider = context.read<DocumentProvider>();
-        docProvider.setUserId(user.id);
         docProvider.updateSubscriptionStatus(
           user.hasCloudAccess,
           user.storagePlan,
         );
-        docProvider.loadDocuments(user.id);
+        docProvider.setUserId(user.id);
       }
       final targetRoute = '/dashboard';
       Navigator.of(context).pushReplacementNamed(targetRoute);
@@ -156,11 +212,9 @@ class _LoginScreenState extends State<LoginScreen> {
       if (pendingExternal != null) {
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => EditPdfScreen(
+            builder: (_) => FullScreenPdfViewerScreen(
               initialFile: pendingExternal.file,
-              initialFileName: pendingExternal.fileName,
-              externalPdfFile: pendingExternal,
-              autoSaveExternal: true,
+              title: pendingExternal.fileName,
             ),
           ),
         );
@@ -190,17 +244,6 @@ class _LoginScreenState extends State<LoginScreen> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         toolbarHeight: isCompact ? 38 : 46,
-        actions: [
-          IconButton(
-            tooltip: 'Server Connectivity Settings',
-            icon: Icon(
-              Icons.dns_rounded,
-              color: AppColors.textSecondaryColor(context),
-              size: 20,
-            ),
-            onPressed: () => ServerConfigDialog.show(context),
-          ),
-        ],
       ),
       body: SafeArea(
         child: Center(
@@ -358,8 +401,88 @@ class _LoginScreenState extends State<LoginScreen> {
                             height: isCompact ? 48 : 52,
                             isLoading:
                                 authProvider.isLoading && !_isGoogleSigningIn,
-                            onPressed: _isGoogleSigningIn ? null : _submitLogin,
+                            onPressed:
+                                (authProvider.isLoading || _isGoogleSigningIn)
+                                ? null
+                                : _submitLogin,
                           ),
+                          if (_recoverableError != null &&
+                              !authProvider.isLoading) ...[
+                            const SizedBox(height: 12),
+                            Container(
+                              key: const Key('login_retry_banner'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.error.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: AppColors.error.withValues(alpha: 0.3),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.cloud_off_rounded,
+                                    size: 18,
+                                    color: AppColors.error,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _recoverableError!,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.error,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    key: const Key('login_retry_button'),
+                                    onPressed:
+                                        (authProvider.isLoading ||
+                                            _isGoogleSigningIn)
+                                        ? null
+                                        : _submitLogin,
+                                    child: const Text('Retry'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          if (authProvider.isLoading && _showWakeupMessage) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              key: const Key('login_wakeup_notice'),
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppColors.primaryColor(context),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    'Backend server is waking up — please wait up to 30 seconds...',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: AppColors.textSecondaryColor(
+                                        context,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                           SizedBox(height: isCompact ? 12 : 16),
 
                           // OR Divider

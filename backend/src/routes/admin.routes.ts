@@ -119,6 +119,11 @@ adminRouter.get("/stream", async (req: Request, res: Response) => {
     }
   };
 
+  const intervalMs =
+    typeof req.app?.locals?.sseSnapshotIntervalMs === "number"
+      ? Math.max(20, req.app.locals.sseSnapshotIntervalMs)
+      : 15000;
+
   const sendSnapshot = async (skipInitialRevalidate = false, triggerEvent?: AdminDomainEvent) => {
     if (closed) return;
     const livePerms = await getLiveSsePermissions(record.userId);
@@ -132,6 +137,7 @@ adminRouter.get("/stream", async (req: Request, res: Response) => {
         AdminOpsService.getSystemHealth(),
         livePerms.users ? PresenceService.getPresenceSnapshot(30) : Promise.resolve(undefined),
       ]);
+      const busDiagnostics = adminEventsBus.getDiagnostics();
       if (!closed && !res.writableEnded) {
         res.write(
           `event: snapshot\ndata: ${JSON.stringify({
@@ -139,6 +145,11 @@ adminRouter.get("/stream", async (req: Request, res: Response) => {
             health,
             ...(presence ? { presence } : {}),
             ...(triggerEvent ? { triggerEvent } : {}),
+            meta: {
+              eventTransport: busDiagnostics.transport,
+              multiInstanceBroadcast: busDiagnostics.multiInstanceSupported,
+              snapshotIntervalMs: intervalMs,
+            },
           })}\n\n`
         );
       }
@@ -164,10 +175,6 @@ adminRouter.get("/stream", async (req: Request, res: Response) => {
 
   adminEventsBus.on("domain-event", onDomainEvent);
 
-  const intervalMs =
-    typeof req.app?.locals?.sseSnapshotIntervalMs === "number"
-      ? Math.max(20, req.app.locals.sseSnapshotIntervalMs)
-      : 15000;
   timer = setInterval(() => {
     void sendSnapshot(false);
   }, intervalMs);
@@ -374,7 +381,11 @@ adminRouter.get(
       const limit = req.query.limit
         ? Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit), 10) || 50))
         : 50;
-      const data = await PresenceService.getPresenceSnapshot(limit);
+      const rawUserIds = typeof req.query.userIds === "string" ? req.query.userIds : "";
+      const userIds = rawUserIds
+        ? rawUserIds.split(",").map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      const data = await PresenceService.getPresenceSnapshot(limit, userIds);
       res.json({ data });
     } catch (err) {
       next(err);
