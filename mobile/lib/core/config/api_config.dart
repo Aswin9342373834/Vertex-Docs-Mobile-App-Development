@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 
 /// Connection mode for development & production environments.
@@ -144,6 +146,10 @@ class ApiConfig {
 
     if (kIsWeb) {
       return 'http://localhost:5000/api';
+    }
+
+    if (!kReleaseMode && Platform.isAndroid) {
+      return wifiDefaultUrl;
     }
 
     // Default to host PC via USB reverse port forwarding (127.0.0.1:5000/api) during local development

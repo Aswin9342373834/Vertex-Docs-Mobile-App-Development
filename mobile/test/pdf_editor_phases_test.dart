@@ -202,7 +202,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         await tester.enterText(find.byType(TextField).last, 'Unique Clause 42');
-        await tester.tap(find.text('Apply'));
+        await tester.testTextInput.receiveAction(TextInputAction.done);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
         expect(find.text('Unique Clause 42'), findsOneWidget);

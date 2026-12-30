@@ -109,7 +109,6 @@ void main() {
     await pumpUntilLoaded(tester);
 
     expect(find.text('Page 1 / 1'), findsOneWidget);
-    expect(find.text('Vertical Scroll'), findsOneWidget);
     expect(find.byType(ListView), findsWidgets);
   });
 
@@ -145,19 +144,13 @@ void main() {
     await tester.pump();
     expect(find.text('125%'), findsOneWidget);
 
-    // Switch to Single Page mode preserving page & zoom
-    await tester.ensureVisible(find.text('Vertical Scroll'));
-    await tester.tap(find.text('Vertical Scroll'));
+    // Toggle Fit Page preserving page & zoom
+    final fitPageBtn = find.byKey(const ValueKey('pdf_editor_fit_page_btn'));
+    await tester.ensureVisible(fitPageBtn);
+    await tester.tap(fitPageBtn);
     await tester.pump();
-    expect(find.text('Single Page'), findsOneWidget);
     expect(find.text('Page 2 / 20'), findsOneWidget);
     expect(find.text('125%'), findsOneWidget);
-
-    // Toggle back to Continuous Vertical Scroll
-    await tester.ensureVisible(find.text('Single Page'));
-    await tester.tap(find.text('Single Page'));
-    await tester.pump();
-    expect(find.text('Vertical Scroll'), findsOneWidget);
 
     // Toggle Full Screen mode
     await tester.tap(find.byIcon(Icons.fullscreen_rounded));

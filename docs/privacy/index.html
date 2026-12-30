@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — JM Vertex Doxs</title>
+  <meta name="description" content="Privacy Policy for JM Vertex Doxs explaining account data, Google Sign-In, JWT authentication, document storage, third-party services, retention, and account deletion." />
+  <meta name="theme-color" content="#003B20" />
+  <link rel="icon" type="image/webp" href="../assets/logo.webp" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../">
+        <img class="brand-logo" src="../assets/logo.webp" alt="JM Vertex Doxs logo" width="38" height="38" />
+        <span>JM Vertex Doxs</span>
+      </a>
+
+      <button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="primary-nav">
+        &#9776;
+      </button>
+
+      <nav id="primary-nav" aria-label="Primary navigation">
+        <ul class="nav-links">
+          <li><a href="../">Home</a></li>
+          <li><a href="./" aria-current="page">Privacy Policy</a></li>
+          <li><a href="../terms/">Terms of Service</a></li>
+          <li><a href="../#contact">Contact</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="page-hero">
+      <div class="container">
+        <h1>Privacy Policy</h1>
+        <p>How JM Vertex Doxs collects, uses, stores, and protects your information.</p>
+      </div>
+    </section>
+
+    <article class="legal-container">
+      <div class="legal-meta">
+        <span class="version-pill">Version 1.0.0</span>
+        <span>Effective Date: December 26, 2026</span>
+        <span>Applies to: JM Vertex Doxs (JM Doxs) Mobile App &amp; API</span>
+      </div>
+
+      <section class="legal-section">
+        <h2>1. Overview &amp; Data Minimization</h2>
+        <p>
+          JM Vertex Doxs ("we", "our", or "us") respects your privacy and follows data minimization principles.
+          Core PDF viewing, editing, and local file management are designed to operate on your device whenever possible,
+          while optional cloud synchronization, account authentication, and opt-in AI features use our backend API.
+        </p>
+      </section>
+
+      <section class="legal-section">
+        <h2>2. Information We Collect</h2>
+        <ul>
+          <li>
+            <strong>Google Sign-In &amp; Profile Information:</strong> If you choose to sign in with Google, our backend
+            verifies your Google OpenID Connect ID token and receives your Google account identifier (<code>sub</code>),
+            verified email address, display name, and profile picture URL (if available). For security, we do not automatically
+            merge a Google Sign-In attempt into an existing email/password account.
+          </li>
+          <li>
+            <strong>Email &amp; Account Information:</strong> If you register with email and password, we collect your email
+            address, a salted cryptographic password hash, optional full name, account role, subscription/storage plan status,
+            and optional TOTP two-factor authentication configuration.
+          </li>
+          <li>
+            <strong>Consent &amp; Legal Audit Records:</strong> We store timestamps and policy versions when you accept our
+            Terms of Service, acknowledge this Privacy Policy, or opt in to Cloud AI processing or marketing communications.
+          </li>
+          <li>
+            <strong>Document Uploads &amp; Storage:</strong> Files saved in your <strong>Local Vault</strong> remain on your device.
+            Files you upload to the <strong>Cloud Vault</strong> or submit for server-side Office editing/conversion are transmitted
+            over HTTPS and stored in our configured backend storage (AWS S3-compatible object storage or managed server storage)
+            solely to provide sync, conversion, or editing functionality.
+          </li>
+          <li>
+            <strong>Logs &amp; Security Information:</strong> To protect accounts against abuse and unauthorized access, we record
+            login attempt metadata, IP addresses, device/user-agent strings on active refresh sessions, and security audit events.
+          </li>
+        </ul>
+      </section>
+
+      <section class="legal-section">
+        <h2>3. Authentication, Tokens &amp; Database Storage</h2>
+        <ul>
+          <li>
+            <strong>JWT Access &amp; Refresh Tokens:</strong> Upon authentication, our Express backend issues short-lived JWT
+            access tokens (15-minute expiration) and rotating refresh tokens (7-day expiration, stored as SHA-256 hashes in the database).
+            On your mobile device, tokens are stored using platform secure storage (<code>FlutterSecureStorage</code>).
+          </li>
+          <li>
+            <strong>Database Infrastructure:</strong> User accounts, document metadata, session records, consent logs, and
+            subscription records are stored in a managed PostgreSQL database (hosted on Supabase PostgreSQL) accessed via Prisma ORM.
+            We do not use Supabase Auth; authentication is handled directly by our Express backend.
+          </li>
+        </ul>
+      </section>
+
+      <section class="legal-section">
+        <h2>4. Third-Party Integrations</h2>
+        <ul>
+          <li>
+            <strong>Google OAuth 2.0:</strong> Used only when you initiate Google Sign-In to verify your identity via Google ID tokens.
+          </li>
+          <li>
+            <strong>Cloud AI Providers (Opt-In Only):</strong> We do <strong>not</strong> send your documents to external AI services
+            unless you explicitly enable <strong>Cloud AI Processing Consent</strong>. When enabled, selected document text excerpts
+            are sent to Google Gemini or OpenAI solely to fulfill your requested summarization, Q&amp;A, or translation action.
+          </li>
+          <li>
+            <strong>Payment Processing (Razorpay):</strong> Paid subscriptions are processed by Razorpay. We store transaction
+            identifiers, subscription status, amounts, and dates for billing and statutory accounting compliance. We do not store
+            raw credit card numbers or CVVs.
+          </li>
+          <li>
+            <strong>Transactional Email Delivery:</strong> Email verification OTPs and password reset messages are delivered via
+            configured email providers (such as Resend or SMTP).
+          </li>
+          <li>
+            <strong>Office Document Editing (Collabora CODE / WOPI):</strong> When you edit Word, Excel, or PowerPoint files in the
+            cloud editor, temporary session files are processed via our WOPI/Collabora integration.
+          </li>
+        </ul>
+      </section>
+
+      <section class="legal-section">
+        <h2>5. Data Retention</h2>
+        <p>
+          We retain your account profile and Cloud Vault documents for as long as your account remains active. Refresh tokens
+          expire automatically after 7 days (or earlier upon logout). Temporary conversion or WOPI editing session artifacts are
+          cleaned up after processing. Statutory payment and transaction records are retained as required by applicable tax and
+          accounting laws.
+        </p>
+      </section>
+
+      <section class="legal-section">
+        <h2>6. Account Deletion &amp; Your Rights</h2>
+        <div class="callout">
+          <strong>Permanent Account Deletion:</strong> You can delete your account directly inside the JM Vertex Doxs mobile app
+          (via Profile / Account Settings, backed by <code>DELETE /api/profile</code>) or by emailing
+          <a href="mailto:privacy@vertexdocs.app">privacy@vertexdocs.app</a>.
+        </div>
+        <p>When your account is deleted:</p>
+        <ul>
+          <li>Your user profile, authentication credentials, and active sessions are permanently deleted.</li>
+          <li>All Cloud Vault documents and associated cloud storage objects are permanently purged.</li>
+          <li>Required statutory financial records are retained only in anonymized form without personal identifiers.</li>
+        </ul>
+        <p>
+          You also have the right to access your account information, withdraw Cloud AI consent at any time in Settings without
+          closing your account, and request correction or erasure of your personal data.
+        </p>
+      </section>
+
+      <section class="legal-section">
+        <h2>7. Contact Information</h2>
+        <p>
+          For privacy questions, data access requests, or deletion assistance, contact us at
+          <a href="mailto:privacy@vertexdocs.app">privacy@vertexdocs.app</a>.
+        </p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div class="footer-brand">
+            <img class="brand-logo" src="../assets/logo.webp" alt="JM Vertex Doxs logo" width="34" height="34" />
+            <span>JM Vertex Doxs</span>
+          </div>
+          <p style="margin: 0; font-size: 0.9rem;">Secure • Manage • Convert • AI</p>
+        </div>
+
+        <ul class="footer-links">
+          <li><a href="../">Home</a></li>
+          <li><a href="./">Privacy Policy</a></li>
+          <li><a href="../terms/">Terms of Service</a></li>
+          <li><a href="mailto:privacy@vertexdocs.app">privacy@vertexdocs.app</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-bottom">
+        <span>&copy; 2026 JM Vertex Doxs. All rights reserved.</span>
+        <span>Privacy Policy Version 1.0.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../assets/main.js"></script>
+</body>
+</html>

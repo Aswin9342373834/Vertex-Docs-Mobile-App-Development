@@ -14,7 +14,10 @@ import 'api_exceptions.dart';
 class ApiClient {
   static const Duration loginTimeout = Duration(seconds: 55);
   static const Duration defaultTimeout = Duration(seconds: 20);
-  static const Duration aiTimeout = Duration(seconds: 60);
+  static const Duration aiTimeout = Duration(seconds: 120);
+  static const Duration aiConnectTimeout = Duration(seconds: 15);
+  static const Duration aiSendTimeout = Duration(seconds: 30);
+  static const Duration aiStreamInactivityTimeout = Duration(seconds: 60);
 
   static http.Client _client = http.Client();
 
@@ -115,6 +118,11 @@ class ApiClient {
       debugPrint('[ApiClient] Network error on $url [${e.runtimeType}]: $e');
     }
     if (e is TimeoutException) {
+      if (kDebugMode) {
+        debugPrint(
+          '[ApiClient] Timeout category on $url: ${e.message ?? "timeout"}',
+        );
+      }
       if (url.endsWith(ApiEndpoints.login) ||
           url.endsWith(ApiEndpoints.googleAuth)) {
         throw NetworkException(

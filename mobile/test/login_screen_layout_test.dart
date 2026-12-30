@@ -168,7 +168,7 @@ void main() {
         ApiClient.setHttpClientForTesting(
           MockClient((request) async {
             if (request.url.path.endsWith('/auth/login')) {
-              await Future.delayed(const Duration(seconds: 35));
+              await Future.delayed(const Duration(seconds: 60));
               return http.Response(jsonEncode({'status': 'late'}), 200);
             }
             return http.Response(jsonEncode({'status': 'ok'}), 200);
@@ -209,8 +209,8 @@ void main() {
         await tester.pump(const Duration(seconds: 4));
         expect(find.byKey(const Key('login_wakeup_notice')), findsOneWidget);
 
-        // Advance past initial + cold-start retry 30s timeouts and consume delayed mock timers cleanly.
-        await tester.pump(const Duration(seconds: 27));
+        // Advance past 55s loginTimeout and consume delayed mock timer cleanly.
+        await tester.pump(const Duration(seconds: 28));
         await tester.pump(const Duration(seconds: 30));
         await tester.pump(const Duration(seconds: 6));
         await tester.pumpAndSettle();
@@ -218,6 +218,9 @@ void main() {
         expect(find.byKey(const Key('login_wakeup_notice')), findsNothing);
         expect(find.textContaining('timed out'), findsOneWidget);
         expect(find.textContaining('Invalid email or password'), findsNothing);
+
+        // Consume any remaining MockClient delayed timer cleanly
+        await tester.pump(const Duration(seconds: 65));
 
         authProvider.dispose();
       },
