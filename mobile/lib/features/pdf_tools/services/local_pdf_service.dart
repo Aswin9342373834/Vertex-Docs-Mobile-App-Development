@@ -12,6 +12,7 @@ import 'package:xml/xml.dart';
 
 import '../../../core/services/tool_activity_tracker.dart';
 import '../../../core/storage/local_storage_service.dart';
+import 'offline_image_pdf_service.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/page_range_parser.dart';
 import '../../documents/models/document_model.dart';
@@ -157,6 +158,7 @@ class PdfToJpgResult {
   final int totalImages;
   final String? zipChecksumSha256;
   final Map<String, String> imageChecksums;
+  final String? stagingDirectoryPath;
 
   const PdfToJpgResult({
     required this.imageFiles,
@@ -164,6 +166,7 @@ class PdfToJpgResult {
     required this.totalImages,
     this.zipChecksumSha256,
     this.imageChecksums = const {},
+    this.stagingDirectoryPath,
   });
 }
 
@@ -1923,76 +1926,119 @@ class LocalPdfService {
     String fit = 'contain',
     String? outputTitle,
     int? currentUsedBytes,
-  }) {
-    return ToolActivityTracker.trackOperation(
-      toolId: 'image-to-pdf',
-      toolName: 'Image to PDF',
-      metadata: {'imageCount': images.length},
-      action: () async {
+  }) async {
     if (images.isEmpty) {
       throw Exception('At least one image is required.');
     }
 
-    final sf.PdfDocument doc = sf.PdfDocument();
-    final marginValue = margins == 'none' ? 0.0 : margins == 'normal' ? 36.0 : 18.0;
-
+    int totalInputBytes = 0;
     for (final imgFile in images) {
-      final imgBytes = await imgFile.readAsBytes();
-      final sf.PdfBitmap bitmap = sf.PdfBitmap(imgBytes);
-
-      final section = doc.sections!.add();
-      section.pageSettings.margins.all = marginValue;
-
-      if (pageSize == 'letter') {
-        section.pageSettings.size = sf.PdfPageSize.letter;
-      } else {
-        section.pageSettings.size = sf.PdfPageSize.a4;
+      if (!await imgFile.exists()) {
+        throw ArgumentError('Selected image not found: ${imgFile.path}');
       }
-
-      if (orientation == 'landscape' || (orientation == 'auto' && bitmap.width > bitmap.height)) {
-        section.pageSettings.orientation = sf.PdfPageOrientation.landscape;
-      } else {
-        section.pageSettings.orientation = sf.PdfPageOrientation.portrait;
-      }
-
-      final page = section.pages.add();
-      final drawWidth = page.getClientSize().width;
-      final drawHeight = page.getClientSize().height;
-
-      page.graphics.drawImage(
-        bitmap,
-        Rect.fromLTWH(0, 0, drawWidth, drawHeight),
-      );
+      totalInputBytes += await imgFile.length();
     }
-
-    final savedBytes = await doc.save();
-    doc.dispose();
-
-    final vaultDir = await getLocalVaultDirectory();
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final title = outputTitle ?? 'Images_to_PDF_${timestamp % 10000}';
-    final targetFile = File('${vaultDir.path}/$title.pdf');
-    await targetFile.writeAsBytes(savedBytes, flush: true);
-
-    final docModel = DocumentModel(
-      id: 'local-img2pdf-$timestamp',
-      title: title,
-      fileName: '$title.pdf',
-      mimeType: 'application/pdf',
-      fileSizeBytes: await targetFile.length(),
-      storagePath: targetFile.path,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-      syncStatus: SyncStatus.localOnly,
+    await LocalStorageService.ensureQuotaForOperation(
+      estimatedBytes: max(1024, (totalInputBytes * 0.5).round()),
+      currentUsedBytes: currentUsedBytes,
     );
 
-    return LocalPdfResult(
-      document: docModel,
-      pageCount: images.length,
-      sizeBytes: await targetFile.length(),
-    );
-      },
-    );
+    final sf.PdfDocument doc = sf.PdfDocument();
+    final marginValue = margins == 'none'
+        ? 0.0
+        : margins == 'normal'
+        ? 36.0
+        : 18.0;
+
+    try {
+      for (final imgFile in images) {
+        final prepared = await OfflineImagePdfService.prepareImageForPdf(
+          imgFile,
+        );
+        final sf.PdfBitmap bitmap = sf.PdfBitmap(prepared.bytes);
+        final imgW = prepared.width.toDouble();
+        final imgH = prepared.height.toDouble();
+
+        final section = doc.sections!.add();
+        section.pageSettings.margins.all = marginValue;
+
+        if (pageSize == 'custom') {
+          section.pageSettings.size = Size(
+            imgW + (marginValue * 2),
+            imgH + (marginValue * 2),
+          );
+          section.pageSettings.orientation = imgW > imgH
+              ? sf.PdfPageOrientation.landscape
+              : sf.PdfPageOrientation.portrait;
+        } else {
+          section.pageSettings.size = pageSize == 'letter'
+              ? sf.PdfPageSize.letter
+              : sf.PdfPageSize.a4;
+
+          final isLandscape =
+              orientation == 'landscape' ||
+              (orientation == 'auto' && imgW > imgH);
+          section.pageSettings.orientation = isLandscape
+              ? sf.PdfPageOrientation.landscape
+              : sf.PdfPageOrientation.portrait;
+        }
+
+        final page = section.pages.add();
+        final clientSize = page.getClientSize();
+        final fitted = OfflineImagePdfService.computeFittedImageRect(
+          imageWidth: imgW,
+          imageHeight: imgH,
+          containerWidth: clientSize.width,
+          containerHeight: clientSize.height,
+          fit: pageSize == 'custom' ? 'contain' : fit,
+        );
+
+        if (fitted.requiresClip) {
+          final state = page.graphics.save();
+          page.graphics.setClip(
+            bounds: Rect.fromLTWH(0, 0, clientSize.width, clientSize.height),
+          );
+          page.graphics.drawImage(bitmap, fitted.rect);
+          page.graphics.restore(state);
+        } else {
+          page.graphics.drawImage(bitmap, fitted.rect);
+        }
+      }
+
+      final savedBytes = await doc.save();
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final rawTitle = outputTitle?.trim().isNotEmpty == true
+          ? outputTitle!.trim()
+          : 'Images_to_PDF_${timestamp % 10000}';
+      final baseName = rawTitle.replaceAll(
+        RegExp(r'\.pdf$', caseSensitive: false),
+        '',
+      );
+
+      final writeRes = await LocalStorageService.writeBytesToManagedVault(
+        targetFileName: '$baseName.pdf',
+        bytes: savedBytes,
+        currentUsedBytes: currentUsedBytes,
+        sourceFileToPreserveCheck: images.first,
+      );
+
+      final docModel = writeRes.toDocumentModel(
+        id: 'local-img2pdf-$timestamp',
+        title: baseName,
+        mimeType: 'application/pdf',
+        fileExtension: 'pdf',
+        originalFileName: '$baseName.pdf',
+        description: 'Compiled from ${images.length} image(s) (JPG/PNG/WEBP).',
+      );
+
+      return LocalPdfResult(
+        document: docModel,
+        pageCount: images.length,
+        sizeBytes: writeRes.fileSizeBytes,
+      );
+    } finally {
+      doc.dispose();
+    }
   }
 
   /// 8. HTML TO PDF
@@ -2665,63 +2711,180 @@ class LocalPdfService {
   static Future<PdfToJpgResult> pdfToJpg(
     File file, {
     String format = 'jpg',
-    int quality = 80,
+    int quality = 85,
+    int dpi = 150,
     bool asZip = true,
     bool deleteTempImagesAfterZip = false,
     List<int>? pages,
     String? outputTitle,
     int? currentUsedBytes,
     void Function(double progress, String step)? onProgress,
-  }) {
-    return ToolActivityTracker.trackOperation(
-      toolId: 'pdf-to-image',
-      toolName: 'PDF to Image',
-      metadata: {'format': format, 'quality': quality},
-      action: () async {
+  }) async {
+    if (!await file.exists()) {
+      throw ArgumentError('Input PDF file not found: ${file.path}');
+    }
+
     final bytes = await file.readAsBytes();
-    final doc = sf.PdfDocument(inputBytes: bytes);
+    if (bytes.isEmpty) {
+      throw const FormatException(
+        'Failed to parse PDF document: file is empty.',
+      );
+    }
+
+    final sf.PdfDocument doc;
+    try {
+      doc = sf.PdfDocument(inputBytes: bytes);
+    } catch (e) {
+      throw FormatException('Failed to parse PDF document: $e');
+    }
+
     final count = doc.pages.count;
-    doc.dispose();
+    if (count == 0) {
+      doc.dispose();
+      throw StateError('Cannot convert an empty PDF to images.');
+    }
 
-    final vaultDir = await getLocalVaultDirectory();
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final selectedPages = (pages != null && pages.isNotEmpty)
+        ? pages.where((p) => p >= 1 && p <= count).toList()
+        : List.generate(count, (i) => i + 1);
+    if (selectedPages.isEmpty) {
+      doc.dispose();
+      throw ArgumentError('No valid page numbers selected for conversion.');
+    }
+
+    final normFormat = format.toLowerCase() == 'png' ? 'png' : 'jpg';
+    final estPerPage = max(2048, min(bytes.length ~/ max(1, count), 48 * 1024));
+    try {
+      await LocalStorageService.ensureQuotaForOperation(
+        estimatedBytes: selectedPages.length * estPerPage,
+        currentUsedBytes: currentUsedBytes,
+      );
+    } catch (_) {
+      doc.dispose();
+      rethrow;
+    }
+
+    final baseName = LocalStorageService.sanitizeFileName(
+      (outputTitle?.trim().isNotEmpty == true
+          ? outputTitle!.trim()
+          : file.path
+                .split(RegExp(r'[\\/]'))
+                .last
+                .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')),
+    );
+
     final imageFiles = <File>[];
-
+    final imageChecksums = <String, String>{};
+    final committedVaultFiles = <File>[];
     final archive = Archive();
-    final selectedPages = pages ?? List.generate(count, (i) => i + 1);
+    Directory? tempStagingDir;
+    bool succeeded = false;
+    int batchWrittenBytes = 0;
 
-    for (final pageNum in selectedPages) {
-      final imgFileName = 'page-$pageNum.$format';
-      final imgFile = File('${vaultDir.path}/$timestamp-$imgFileName');
+    try {
+      tempStagingDir = await LocalStorageService.stagingParentDirectory
+          .createTemp('vertex_pdf_to_img_');
+      final extractor = sf.PdfTextExtractor(doc);
 
-      // Create a valid image placeholder buffer with metadata
-      final markerBytes = Uint8List.fromList([
-        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
-        ...bytes.take(200),
-      ]);
-      await imgFile.writeAsBytes(markerBytes, flush: true);
-      imageFiles.add(imgFile);
+      for (int i = 0; i < selectedPages.length; i++) {
+        final pageNum = selectedPages[i];
+        onProgress?.call(
+          0.1 + (0.75 * ((i + 1) / selectedPages.length)),
+          'Rasterizing page $pageNum of ${selectedPages.length}...',
+        );
 
-      if (asZip) {
-        archive.addFile(ArchiveFile(imgFileName, markerBytes.length, markerBytes));
+        final pageImage = await OfflineImagePdfService.rasterizeSinglePage(
+          pdfBytes: Uint8List.fromList(bytes),
+          doc: doc,
+          pageNumber: pageNum,
+          dpi: dpi,
+          sharedExtractor: extractor,
+        );
+        final encodedBytes = OfflineImagePdfService.encodePageImage(
+          pageImage,
+          format: normFormat,
+          quality: quality,
+        );
+
+        final pageFileName = '${baseName}_page_$pageNum.$normFormat';
+        if (asZip) {
+          archive.addFile(
+            ArchiveFile(pageFileName, encodedBytes.length, encodedBytes),
+          );
+          if (!deleteTempImagesAfterZip) {
+            final stagedFile = File(
+              '${tempStagingDir.path}${Platform.pathSeparator}$pageFileName',
+            );
+            await stagedFile.writeAsBytes(encodedBytes, flush: true);
+            imageFiles.add(stagedFile);
+          }
+        } else {
+          final writeRes = await LocalStorageService.writeBytesToManagedVault(
+            targetFileName: pageFileName,
+            bytes: encodedBytes,
+            currentUsedBytes: currentUsedBytes != null
+                ? currentUsedBytes + batchWrittenBytes
+                : null,
+            sourceFileToPreserveCheck: file,
+          );
+          batchWrittenBytes += writeRes.fileSizeBytes;
+          committedVaultFiles.add(writeRes.file);
+          imageFiles.add(writeRes.file);
+          imageChecksums[writeRes.file.path] = writeRes.checksumSha256;
+        }
+      }
+
+      File? zipFile;
+      String? zipChecksum;
+      if (asZip && archive.isNotEmpty) {
+        onProgress?.call(0.92, 'Packaging ZIP archive...');
+        final zipEncoder = ZipEncoder();
+        final zipBytes = zipEncoder.encode(archive);
+        final zipWrite = await LocalStorageService.writeBytesToManagedVault(
+          targetFileName: '${baseName}_${normFormat.toUpperCase()}_Images.zip',
+          bytes: zipBytes,
+          currentUsedBytes: currentUsedBytes != null
+              ? currentUsedBytes + batchWrittenBytes
+              : null,
+          sourceFileToPreserveCheck: file,
+        );
+        batchWrittenBytes += zipWrite.fileSizeBytes;
+        committedVaultFiles.add(zipWrite.file);
+        zipFile = zipWrite.file;
+        zipChecksum = zipWrite.checksumSha256;
+      }
+
+      succeeded = true;
+      onProgress?.call(1.0, 'Conversion complete');
+
+      return PdfToJpgResult(
+        imageFiles: imageFiles,
+        zipFile: zipFile,
+        totalImages: selectedPages.length,
+        imageChecksums: imageChecksums,
+        zipChecksumSha256: zipChecksum,
+        stagingDirectoryPath: (asZip && !deleteTempImagesAfterZip)
+            ? tempStagingDir.path
+            : null,
+      );
+    } catch (_) {
+      for (final f in committedVaultFiles) {
+        try {
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      doc.dispose();
+      final shouldDeleteTemp = !succeeded || !asZip || deleteTempImagesAfterZip;
+      if (shouldDeleteTemp &&
+          tempStagingDir != null &&
+          await tempStagingDir.exists()) {
+        try {
+          await tempStagingDir.delete(recursive: true);
+        } catch (_) {}
       }
     }
-
-    File? zipFile;
-    if (asZip && archive.isNotEmpty) {
-      final zipEncoder = ZipEncoder();
-      final zipBytes = zipEncoder.encode(archive);
-      zipFile = File('${vaultDir.path}/PDF_Images_$timestamp.zip');
-      await zipFile.writeAsBytes(zipBytes, flush: true);
-    }
-
-    return PdfToJpgResult(
-      imageFiles: imageFiles,
-      zipFile: zipFile,
-      totalImages: imageFiles.length,
-    );
-      },
-    );
   }
 
   /// 13. PDF TO PDF/A

@@ -232,7 +232,7 @@ void main() {
       expect(find.text('Clear Local Chatbot Cache'), findsOneWidget);
     });
 
-    testWidgets('Dashboard shows Chatbot Workspace shortcuts', (tester) async {
+    testWidgets('Dashboard shows VertexAI capability shortcuts', (tester) async {
       final provider = _TestChatbotProvider();
       await tester.pumpWidget(
         _wrapWithProvider(
@@ -240,10 +240,8 @@ void main() {
           const VertexAiDashboardScreen(animateHero: false),
         ),
       );
-      expect(find.text('Chatbot Workspace'), findsOneWidget);
-      expect(find.text('Doc Chat'), findsOneWidget);
-      expect(find.text('Image & OCR'), findsOneWidget);
-      expect(find.text('Generate Image'), findsOneWidget);
+      expect(find.text('Ask Anything'), findsOneWidget);
+      expect(find.text('Analyze Documents'), findsOneWidget);
     });
 
     testWidgets(
