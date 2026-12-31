@@ -62,10 +62,17 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            val isReleaseTaskRequested = gradle.startParameter.taskNames.any {
+                it.contains("Release", ignoreCase = true)
+            }
+            if (!keystorePropertiesFile.exists() && isReleaseTaskRequested) {
+                throw GradleException(
+                    "Release signing configuration missing: mobile/android/key.properties not found. " +
+                    "Copy mobile/android/key.properties.example to mobile/android/key.properties and configure your release keystore."
+                )
+            }
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

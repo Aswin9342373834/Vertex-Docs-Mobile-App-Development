@@ -79,6 +79,10 @@ export const AiManagementPage: React.FC = () => {
 
   const m = data.metrics || {};
   const ol = data.ollama || {};
+  const py = data.pythonAiService || {};
+  const gem = data.geminiProvider || {};
+  const ocr = data.ocrService || {};
+  const rag = data.ragService || {};
 
   return (
     <div className="space-y-6">
@@ -113,6 +117,29 @@ export const AiManagementPage: React.FC = () => {
           label="Cloud AI Consent"
           value={`${m.consentedUsers ?? 0} granted`}
           sublabel={`${m.nonConsentedUsers ?? 0} not consented`}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <KpiCard
+          label="Python AI Service"
+          value={py.status || "UNAVAILABLE"}
+          sublabel={py.chatModel ? `Model: ${py.chatModel}` : py.error || "Not reported"}
+        />
+        <KpiCard
+          label="OCR Service"
+          value={ocr.status || "UNAVAILABLE"}
+          sublabel={Array.isArray(ocr.formats) ? `Formats: ${ocr.formats.join(", ")}` : "PDF, PNG, JPEG"}
+        />
+        <KpiCard
+          label="Gemini Provider"
+          value={gem.configured ? "CONFIGURED" : "UNAVAILABLE"}
+          sublabel={`Active: ${gem.activeProvider || data.provider || "unknown"} • ${gem.model || "n/a"}`}
+        />
+        <KpiCard
+          label="RAG Knowledge Index"
+          value={rag.status || "UNAVAILABLE"}
+          sublabel={`${rag.indexedChunks ?? 0} chunks • ${rag.activeConversations ?? 0} chats`}
         />
       </div>
 

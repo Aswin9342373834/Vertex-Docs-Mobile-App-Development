@@ -47,7 +47,7 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().optional().default(""),
   GEMINI_MODEL: z.preprocess(
     (val) => (typeof val === "string" && val.trim() === "" ? undefined : val),
-    z.string().trim().default("gemini-2.5-flash")
+    z.string().trim().default("gemini-3.5-flash-lite")
   ),
   GEMINI_TIMEOUT_MS: z.preprocess(
     (val) => (val === "" || val === undefined || val === null ? undefined : val),
@@ -81,6 +81,14 @@ const envSchema = z.object({
   EMAIL_FROM: z.string().optional().default("JM Vertex Docs <onboarding@resend.dev>"),
   OTP_HMAC_SECRET: z.string().optional().default(""),
   API_BASE_URL: z.string().optional().default("https://api.vertexdocs.com"),
+  // Public registration toggle (open by default without admin approval; set to "false" to pause)
+  ALLOW_PUBLIC_REGISTRATION: z
+    .preprocess((val) => {
+      if (val === undefined || val === null || val === "") return true;
+      if (typeof val === "boolean") return val;
+      return String(val).trim().toLowerCase() !== "false";
+    }, z.boolean())
+    .default(true),
   // Legal Document Safety Gate
   LEGAL_DOCUMENTS_APPROVED: z
     .preprocess((val) => val === "true" || val === true, z.boolean())

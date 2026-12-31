@@ -79,18 +79,47 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 app.use(globalApiLimiter);
 
-const corsOrigin =
-  env.CORS_ORIGIN === "*"
-    ? "*"
-    : env.CORS_ORIGIN.split(",").map((o) => o.trim());
+export function buildCorsOptions(rawCorsOrigin: string, nodeEnv: string): cors.CorsOptions {
+  const isProd = nodeEnv.trim().toLowerCase() === "production";
+  const parsedOrigins = (rawCorsOrigin || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const hasWildcard = parsedOrigins.includes("*");
 
-app.use(
-  cors({
-    origin: corsOrigin,
+  if (isProd && (hasWildcard || parsedOrigins.length === 0)) {
+    throw new Error(
+      "CORS_ORIGIN must list explicit trusted origin URL(s) in production; wildcard '*' is forbidden."
+    );
+  }
+
+  const allowedSet = new Set(parsedOrigins);
+
+  return {
+    origin: (requestOrigin, callback) => {
+      // Allow native mobile clients (Flutter Android/iOS), health probes, and server-to-server calls without an Origin header
+      if (!requestOrigin) {
+        callback(null, true);
+        return;
+      }
+      if (!isProd && hasWildcard) {
+        callback(null, true);
+        return;
+      }
+      if (allowedSet.has(requestOrigin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
+    // Never combine credentials with wildcard origins
+    credentials: !hasWildcard && parsedOrigins.length > 0,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
-  })
-);
+    allowedHeaders: ["Content-Type", "Authorization", "X-Refresh-Token"],
+  };
+}
+
+app.use(cors(buildCorsOptions(env.CORS_ORIGIN, env.NODE_ENV)));
 
 // Structured request logging (suppressing health checks to avoid log pollution)
 app.use((req: Request, res: Response, next: NextFunction) => {

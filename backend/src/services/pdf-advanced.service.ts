@@ -779,10 +779,58 @@ export class PdfAdvancedService {
       throw new AppError(400, "BadRequest", "Excel workbook buffer is empty.");
     }
 
-    const workbook = xlsx.read(buffer, { type: "buffer" });
+    const maxExcelBytes = 25 * 1024 * 1024;
+    if (buffer.length > maxExcelBytes) {
+      throw new AppError(413, "PayloadTooLarge", "Excel workbook exceeds the 25 MB processing limit.");
+    }
+
+    // Validate magic bytes: XLSX (ZIP PK\x03\x04) or legacy XLS (OLE2 \xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1)
+    const isZipXlsx =
+      buffer.length >= 4 &&
+      buffer[0] === 0x50 &&
+      buffer[1] === 0x4b &&
+      buffer[2] === 0x03 &&
+      buffer[3] === 0x04;
+    const isOle2Xls =
+      buffer.length >= 8 &&
+      buffer[0] === 0xd0 &&
+      buffer[1] === 0xcf &&
+      buffer[2] === 0x11 &&
+      buffer[3] === 0xe0 &&
+      buffer[4] === 0xa1 &&
+      buffer[5] === 0xb1 &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0xe1;
+
+    if (!isZipXlsx && !isOle2Xls) {
+      throw new AppError(
+        400,
+        "BadRequest",
+        "Invalid Excel file structure. Only valid XLS or XLSX workbooks are supported."
+      );
+    }
+
+    let workbook: xlsx.WorkBook;
+    try {
+      workbook = xlsx.read(buffer, {
+        type: "buffer",
+        sheetRows: 5000,
+        cellFormula: false,
+        cellHTML: false,
+        cellStyles: false,
+      });
+    } catch {
+      throw new AppError(
+        400,
+        "BadRequest",
+        "Unable to parse the provided Excel workbook. Ensure the file is valid and uncorrupted."
+      );
+    }
+
+    const safeSheetNames = (workbook.SheetNames || []).slice(0, 20);
     const targetSheets = options.sheetNames && options.sheetNames.length > 0
-      ? options.sheetNames.filter((s) => workbook.SheetNames.includes(s))
-      : workbook.SheetNames;
+      ? options.sheetNames.filter((s) => safeSheetNames.includes(s)).slice(0, 20)
+      : safeSheetNames;
 
     if (targetSheets.length === 0) {
       throw new AppError(400, "BadRequest", "No valid worksheets found in workbook.");

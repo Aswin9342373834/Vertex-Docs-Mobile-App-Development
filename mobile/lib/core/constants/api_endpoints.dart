@@ -49,6 +49,9 @@ class ApiEndpoints {
   static const String mergeDocuments = '/documents/merge';
   static String documentDetail(String id) => '/documents/$id';
   static String downloadDocument(String id) => '/documents/$id/download';
+  static String documentDownloadTicket(String id) => '/documents/$id/download-ticket';
+  static String officeSessionDownloadTicket(String sessionId) =>
+      '/office/sessions/$sessionId/download-ticket';
 
   // AI Document Assistant (Phase 2 & Phase 3)
   static const String aiConversations = '/ai/conversations';
@@ -56,6 +59,7 @@ class ApiEndpoints {
   static String aiMessages(String conversationId) =>
       '/ai/conversations/$conversationId/messages';
   static String aiIngestDocument(String id) => '/ai/documents/$id/ingest';
+  static String aiOcrDocument(String id) => '/ai/documents/$id/ocr';
   static String aiJob(String jobId) => '/ai/jobs/$jobId';
 
   // Phase 6: AI PDF Intelligence Engine

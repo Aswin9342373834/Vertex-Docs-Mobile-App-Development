@@ -1,6 +1,7 @@
 import { execFileSync } from "child_process";
 import type { Server } from "http";
 import path from "path";
+import { buildMigrationDatasourceUrl, describeDatabaseTarget } from "./lib/prisma";
 
 const DEFAULT_MIGRATION_TIMEOUT_MS = 120_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -67,10 +68,22 @@ export function runDatabaseMigrations(options: RunMigrationsOptions = {}): strin
   logger.info("[Vertex Docs Backend] Running database migrations (prisma migrate deploy)...");
   try {
     const prismaCliPath = resolveCli();
+    const resolvedDirectUrl = buildMigrationDatasourceUrl(
+      process.env.DIRECT_URL,
+      process.env.DATABASE_URL
+    );
+    const target = describeDatabaseTarget(resolvedDirectUrl);
+    logger.info(
+      `[Vertex Docs Backend] Migration target: host=${target.host}, port=${target.port}, type=${target.connectionType}`
+    );
+    if (target.connectionType === "supabase-direct-ipv6") {
+      logger.error(
+        "[Vertex Docs Backend] Warning: db.<project-ref>.supabase.co is IPv6-only and unreachable from IPv4 hosts (e.g. Render). Set DIRECT_URL to Supabase Session Pooler (*.pooler.supabase.com:5432)."
+      );
+    }
     const migrationEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      // Ensure Prisma directUrl has a fallback if DIRECT_URL is not separately set.
-      DIRECT_URL: process.env.DIRECT_URL || process.env.DATABASE_URL,
+      ...(resolvedDirectUrl ? { DIRECT_URL: resolvedDirectUrl } : {}),
     };
     const output = execFn(process.execPath, [prismaCliPath, "migrate", "deploy"], {
       cwd,

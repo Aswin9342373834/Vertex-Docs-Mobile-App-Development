@@ -65,9 +65,14 @@ const allowedExtensions = new Set([
   ".htm",
   ".txt",
   ".rtf",
+  ".hwp",
+  ".hwpx",
+  ".pages",
+  ".epub",
   ".png",
   ".jpg",
   ".jpeg",
+  ".webp",
 ]);
 
 const documentFileFilter = (

@@ -12,10 +12,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install system dependencies needed for PyMuPDF/C-extensions
+# Install system dependencies needed for PyMuPDF/C-extensions and Tesseract OCR
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     curl \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    tesseract-ocr-tam \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies

@@ -7,6 +7,39 @@ export const SUBSCRIPTION_REQUIRED_MESSAGE =
 export const SUBSCRIPTION_EXPIRED_MESSAGE =
   "Your subscription has expired. Upgrade your plan to access cloud storage.";
 
+export interface CloudAccessEvaluationInput {
+  storagePlan?: string | null;
+  subscriptionStatus?: string | null;
+  subscriptionExpiresAt?: Date | null;
+  subscriptionEndDate?: Date | null;
+}
+
+export function evaluateCloudAccess(
+  user: CloudAccessEvaluationInput,
+  now: Date = new Date()
+): { isFree: boolean; isExpired: boolean; hasCloudAccess: boolean } {
+  const plan = (user.storagePlan || "FREE").toUpperCase();
+  const status = (user.subscriptionStatus || "FREE").toUpperCase();
+  const isFree = plan === "FREE" || status === "FREE" || status === "INACTIVE";
+
+  if (isFree) {
+    return { isFree: true, isExpired: false, hasCloudAccess: false };
+  }
+
+  const effectiveExpiry = user.subscriptionExpiresAt ?? user.subscriptionEndDate ?? null;
+  const hasPastExpiry = effectiveExpiry !== null && effectiveExpiry < now;
+  const isExpired =
+    status === "EXPIRED" ||
+    hasPastExpiry ||
+    (status === "CANCELLED" && (effectiveExpiry === null || hasPastExpiry));
+
+  return {
+    isFree: false,
+    isExpired,
+    hasCloudAccess: !isExpired && (status === "ACTIVE" || status === "CANCELLED"),
+  };
+}
+
 export async function checkCloudAccessForUser(
   userId: string,
   method: string = "POST"
@@ -23,6 +56,7 @@ export async function checkCloudAccessForUser(
       storagePlan: true,
       subscriptionStatus: true,
       subscriptionExpiresAt: true,
+      subscriptionEndDate: true,
       isActive: true,
     },
   });
@@ -36,11 +70,9 @@ export async function checkCloudAccessForUser(
     };
   }
 
-  const plan = (user.storagePlan || "FREE").toUpperCase();
-  const status = (user.subscriptionStatus || "FREE").toUpperCase();
-  const isFree = plan === "FREE" || status === "FREE" || status === "INACTIVE";
+  const access = evaluateCloudAccess(user);
 
-  if (isFree) {
+  if (access.isFree) {
     return {
       allowed: false,
       statusCode: 403,
@@ -49,14 +81,7 @@ export async function checkCloudAccessForUser(
     };
   }
 
-  const now = new Date();
-  const hasPastExpiry = user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < now;
-  const isExpired =
-    status === "EXPIRED" ||
-    hasPastExpiry ||
-    (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
-
-  if (isExpired) {
+  if (access.isExpired) {
     if (method !== "GET") {
       return {
         allowed: false,

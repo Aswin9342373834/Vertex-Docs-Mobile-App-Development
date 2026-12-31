@@ -61,6 +61,13 @@ aiRouter.post(
   AiController.ingestDocument
 );
 
+// Document OCR via Python AI service
+aiRouter.post(
+  "/documents/:id/ocr",
+  validateParams(documentIdParamSchema),
+  AiController.ocrDocument
+);
+
 // AI PDF Summarizer (no Cloud Vault subscription gate for local PDF extraction & summarization)
 aiRouter.post(
   "/pdf/extract",

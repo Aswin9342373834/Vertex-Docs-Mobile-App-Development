@@ -82,4 +82,23 @@ export class AiController {
       next(error);
     }
   }
+
+  public static async ocrDocument(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const forceOcr = req.body?.forceOcr === true || req.body?.forceOcr === "true";
+      const language =
+        typeof req.body?.language === "string" ? req.body.language : undefined;
+      const result = await AiService.runDocumentOcr(
+        req.user!.id,
+        req.params.id as string,
+        { forceOcr, language }
+      );
+      res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
