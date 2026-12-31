@@ -5,7 +5,7 @@ import {
   describeDatabaseTarget,
   disconnectPrisma,
 } from "./lib/prisma";
-import { runDatabaseMigrations } from "./startup";
+import { runStartupMigrationsIfEnabled } from "./startup";
 
 async function startServer(): Promise<void> {
   const runtimeTarget = describeDatabaseTarget(process.env.DATABASE_URL);
@@ -33,7 +33,7 @@ async function startServer(): Promise<void> {
   }
 
   try {
-    runDatabaseMigrations();
+    runStartupMigrationsIfEnabled({ enabled: env.RUN_PRISMA_MIGRATIONS });
   } catch (error: any) {
     console.error("[Vertex Docs Backend] FATAL: Migration execution failed:", error?.message || error);
     await disconnectPrisma().catch(() => {});

@@ -33,6 +33,8 @@ services:
         value: "true"
       - key: ALLOW_STAGING_REGISTRATION
         value: "true"
+      - key: RUN_PRISMA_MIGRATIONS
+        value: "false"
       # Runtime Pooled Connection String (Supabase Transaction Pooler :6543 with pgbouncer=true&sslmode=require)
       - key: DATABASE_URL
         sync: false
