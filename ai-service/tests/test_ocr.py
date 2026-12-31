@@ -72,3 +72,16 @@ def test_ocr_processes_png_with_runner():
     assert res.page_count == 1
     assert res.text == "Extracted (eng+tam)"
     assert res.chunks[0].is_ocr is True
+
+
+def test_ocr_processes_jpeg_with_runner():
+    jpeg_header = b"\xff\xd8\xff\xe0" + b"\x00" * 16
+    res = process_ocr_document(
+        document_id="doc-jpeg",
+        file_base64=base64.b64encode(jpeg_header).decode("ascii"),
+        language="eng+tam",
+        ocr_runner=lambda img, lang: f"JPEG OCR ({lang})",
+    )
+    assert res.page_count == 1
+    assert res.text == "JPEG OCR (eng+tam)"
+    assert res.chunks[0].is_ocr is True
