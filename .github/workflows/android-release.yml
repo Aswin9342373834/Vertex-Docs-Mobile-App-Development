@@ -49,7 +49,7 @@ jobs:
 
       - name: Validate required signing and OAuth secrets
         env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 || secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -66,19 +66,23 @@ jobs:
 
       - name: Configure Android release signing
         env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 || secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           set +x
           mkdir -p mobile/android/keystores
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > mobile/android/keystores/release.jks
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > mobile/android/keystores/release.jks
           chmod 600 mobile/android/keystores/release.jks
+          CLEAN_STORE_PASS="${KEYSTORE_PASSWORD%$'\r'}"
+          CLEAN_KEY_PASS="${KEY_PASSWORD%$'\r'}"
+          CLEAN_ALIAS="${KEY_ALIAS%$'\r'}"
+          CLEAN_STORE_PASS="$CLEAN_STORE_PASS" keytool -list -keystore mobile/android/keystores/release.jks -storepass:env CLEAN_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null
           {
-            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
-            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
-            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'storePassword=%s\n' "${CLEAN_STORE_PASS//\\/\\\\}"
+            printf 'keyPassword=%s\n' "${CLEAN_KEY_PASS//\\/\\\\}"
+            printf 'keyAlias=%s\n' "${CLEAN_ALIAS//\\/\\\\}"
             printf 'storeFile=keystores/release.jks\n'
           } > mobile/android/key.properties
           chmod 600 mobile/android/key.properties
