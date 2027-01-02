@@ -322,6 +322,41 @@ class DocumentApiService {
     }).toList();
   }
 
+  /// Requests a short-lived single-use download ticket bound to this user & document.
+  static Future<Map<String, dynamic>> requestDownloadTicket(
+    String documentId,
+  ) async {
+    final response = await ApiClient.post(
+      ApiEndpoints.documentDownloadTicket(documentId),
+    );
+    if (response is Map<String, dynamic> && response['ticket'] is String) {
+      return response;
+    }
+    throw Exception('Failed to issue single-use download ticket.');
+  }
+
+  /// Resolves a full ticketed download URL without placing JWTs in query parameters.
+  static Future<String> getTicketedDownloadUrl(String documentId) async {
+    final issued = await requestDownloadTicket(documentId);
+    final downloadPath = issued['downloadUrl']?.toString();
+    if (downloadPath == null || downloadPath.isEmpty) {
+      throw Exception('Download ticket URL missing from server response.');
+    }
+    if (downloadPath.startsWith('http://') ||
+        downloadPath.startsWith('https://')) {
+      return downloadPath;
+    }
+    final baseUrl = await PreferenceStorage.getBaseUrl();
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    var cleanPath = downloadPath.startsWith('/') ? downloadPath : '/$downloadPath';
+    if (cleanBase.endsWith('/api') && cleanPath.startsWith('/api/')) {
+      cleanPath = cleanPath.substring(4);
+    }
+    return '$cleanBase$cleanPath';
+  }
+
   /// Securely downloads document bytes from the backend and writes to local file path.
   static Future<File> downloadDocumentToFile({
     required String documentId,

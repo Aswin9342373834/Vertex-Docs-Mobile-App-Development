@@ -6,6 +6,8 @@ import { AdminActor } from "./admin.service";
 import { OllamaService } from "./ollama.service";
 import { S3Service } from "./s3.service";
 import { isRazorpayConfigured } from "../config/razorpay";
+import { AiClient } from "../lib/ai-client";
+import { AiProviderManager } from "../lib/ai-provider";
 
 export class AdminOpsService {
   public static async getAiManagement() {
@@ -39,6 +41,35 @@ export class AdminOpsService {
       };
     }
 
+    let pythonAiHealth: {
+      status: "ONLINE" | "OFFLINE";
+      service: string;
+      chatModel: string | null;
+      error: string | null;
+    };
+    try {
+      const h: any = await AiClient.checkHealth();
+      pythonAiHealth = {
+        status: h?.status === "ok" || h?.status === "healthy" ? "ONLINE" : "OFFLINE",
+        service: typeof h?.service === "string" ? h.service : "vertex-ai-service",
+        chatModel: typeof h?.chat_model === "string" ? h.chat_model : null,
+        error: null,
+      };
+    } catch (err: any) {
+      pythonAiHealth = {
+        status: "OFFLINE",
+        service: "vertex-ai-service",
+        chatModel: null,
+        error: err?.message || "Python AI service unreachable",
+      };
+    }
+
+    const providerStatus = await AiProviderManager.getProviderStatus().catch(() => ({
+      configured: false,
+      activeProvider: env.AI_PROVIDER,
+      model: env.GEMINI_MODEL || "unavailable",
+    }));
+
     const [
       totalAiMessages,
       failedAiMessages,
@@ -47,6 +78,8 @@ export class AdminOpsService {
       consentedUsersCount,
       totalUsersCount,
       topQuotaUsers,
+      indexedChunksCount,
+      aiConversationsCount,
     ] = await Promise.all([
       prisma.aiMessage.count(),
       prisma.aiMessage.count({ where: { status: "FAILED" } }),
@@ -65,6 +98,8 @@ export class AdminOpsService {
           user: { select: { id: true, email: true, fullName: true, subscriptionStatus: true } },
         },
       }),
+      prisma.documentChunk.count(),
+      prisma.aiConversation.count(),
     ]);
 
     return {
@@ -73,6 +108,21 @@ export class AdminOpsService {
       configuredModel: env.OLLAMA_MODEL,
       tunnelEnabled: env.OLLAMA_TUNNEL_ENABLED,
       tunnelAccessMode: env.OLLAMA_TUNNEL_ACCESS_MODE,
+      pythonAiService: pythonAiHealth,
+      geminiProvider: {
+        configured: providerStatus.configured,
+        activeProvider: providerStatus.activeProvider,
+        model: providerStatus.model,
+      },
+      ocrService: {
+        status: pythonAiHealth.status === "ONLINE" ? "AVAILABLE" : "UNAVAILABLE",
+        formats: ["PDF", "PNG", "JPEG"],
+      },
+      ragService: {
+        status: pythonAiHealth.status,
+        indexedChunks: indexedChunksCount,
+        activeConversations: aiConversationsCount,
+      },
       ollama: {
         status: ollamaHealth.status,
         isOnline: ollamaHealth.isOnline,

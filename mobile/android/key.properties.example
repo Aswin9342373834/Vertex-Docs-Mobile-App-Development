@@ -1,12 +1,5 @@
-# Vertex Docs Mobile — Production Keystore Configuration Template
-# -------------------------------------------------------------
-# Instructions:
-# 1. Copy this file to `android/key.properties`.
-# 2. Never commit `key.properties` or keystore files to version control.
-# 3. Generate keystore using:
-#    keytool -genkey -v -keystore vertex-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias vertex-key
-#
-storePassword=YOUR_KEYSTORE_PASSWORD
-keyPassword=YOUR_KEY_PASSWORD
-keyAlias=vertex-key
-storeFile=vertex-release.jks
+# Copy this file to mobile/android/key.properties (never commit key.properties or .jks/.keystore files)
+storePassword=REPLACE_WITH_KEYSTORE_PASSWORD
+keyPassword=REPLACE_WITH_KEY_PASSWORD
+keyAlias=REPLACE_WITH_KEY_ALIAS
+storeFile=REPLACE_WITH_KEYSTORE_PATH.jks

@@ -44,6 +44,12 @@ export function buildPooledDatasourceUrl(rawUrl?: string): string | undefined {
       parsed.searchParams.set("connect_timeout", "15");
     }
     if (
+      (parsed.hostname.endsWith(".supabase.com") || parsed.hostname.endsWith(".supabase.co")) &&
+      !parsed.searchParams.has("sslmode")
+    ) {
+      parsed.searchParams.set("sslmode", "require");
+    }
+    if (
       (parsed.port === "6543" || parsed.hostname.includes("-pooler.")) &&
       !parsed.searchParams.has("pgbouncer")
     ) {
@@ -53,6 +59,96 @@ export function buildPooledDatasourceUrl(rawUrl?: string): string | undefined {
     return parsed.toString();
   } catch {
     return rawUrl;
+  }
+}
+
+export function isSupabaseDirectIpv6Host(hostname: string): boolean {
+  return /^db\.[^.]+\.supabase\.co$/i.test(hostname.trim());
+}
+
+/**
+ * Returns safe diagnostic metadata (host, port, connectionType) without exposing
+ * usernames, passwords, query parameters, or full connection URLs.
+ */
+export function describeDatabaseTarget(rawUrl?: string): {
+  host: string;
+  port: string;
+  connectionType: string;
+} {
+  if (!rawUrl || !rawUrl.trim()) {
+    return { host: "unset", port: "unset", connectionType: "unset" };
+  }
+
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname || "unknown";
+    const port = parsed.port || "5432";
+
+    let connectionType = "postgres-direct";
+    if (host.includes(".pooler.supabase.com")) {
+      connectionType =
+        port === "6543" ? "supabase-transaction-pooler" : "supabase-session-pooler";
+    } else if (isSupabaseDirectIpv6Host(host)) {
+      connectionType = "supabase-direct-ipv6";
+    } else if (host.includes("-pooler.")) {
+      connectionType = "neon-pooler";
+    }
+
+    return { host, port, connectionType };
+  } catch {
+    return { host: "invalid", port: "invalid", connectionType: "invalid" };
+  }
+}
+
+/**
+ * Resolves the PostgreSQL URL for `prisma migrate deploy`.
+ * - Prefers explicit DIRECT_URL; falls back to DATABASE_URL.
+ * - If DIRECT_URL is Supabase's IPv6-only direct host (db.<ref>.supabase.co)
+ *   and DATABASE_URL uses Supabase's IPv4 pooler (*.pooler.supabase.com),
+ *   falls back to the IPv4 pooler URL on Session Pooler port 5432.
+ * - If targeting Supabase's IPv4 pooler on Transaction Pooler port 6543,
+ *   automatically switches to Session Pooler port 5432 (and removes pgbouncer=true)
+ *   so Prisma advisory locks and migrations succeed on IPv4 hosts like Render.
+ */
+export function buildMigrationDatasourceUrl(
+  directUrl?: string,
+  databaseUrl?: string
+): string | undefined {
+  let candidate = (directUrl || databaseUrl || "").trim();
+  if (!candidate) return undefined;
+
+  try {
+    const directParsed = directUrl ? new URL(directUrl.trim()) : null;
+    const dbParsed = databaseUrl ? new URL(databaseUrl.trim()) : null;
+    if (
+      directParsed &&
+      dbParsed &&
+      isSupabaseDirectIpv6Host(directParsed.hostname) &&
+      dbParsed.hostname.includes(".pooler.supabase.com")
+    ) {
+      candidate = databaseUrl!.trim();
+    }
+
+    const parsed = new URL(candidate);
+    if (!parsed.protocol.startsWith("postgres")) {
+      return candidate;
+    }
+
+    if (
+      (parsed.hostname.endsWith(".supabase.com") || parsed.hostname.endsWith(".supabase.co")) &&
+      !parsed.searchParams.has("sslmode")
+    ) {
+      parsed.searchParams.set("sslmode", "require");
+    }
+
+    if (parsed.hostname.includes(".pooler.supabase.com") && parsed.port === "6543") {
+      parsed.port = "5432";
+      parsed.searchParams.delete("pgbouncer");
+    }
+
+    return parsed.toString();
+  } catch {
+    return candidate;
   }
 }
 

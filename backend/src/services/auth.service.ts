@@ -61,14 +61,15 @@ export class AuthService {
     expiresInSeconds: number;
     cooldownSeconds: number;
   }> {
-    const isProduction = (env.NODE_ENV || "development").toLowerCase() === "production";
     const isLegalApproved = Boolean(env.LEGAL_DOCUMENTS_APPROVED);
+    const isPublicRegistrationEnabled = Boolean(env.ALLOW_PUBLIC_REGISTRATION);
+    const isStagingRegistrationEnabled = Boolean(env.ALLOW_STAGING_REGISTRATION);
 
-    if (isProduction && !isLegalApproved) {
+    if (!isPublicRegistrationEnabled && !isStagingRegistrationEnabled) {
       throw new AppError(
         503,
         "ServiceUnavailable",
-        "Public account registration is temporarily paused pending formal legal document publication."
+        "Public account registration is currently disabled. Please contact support."
       );
     }
 
@@ -267,17 +268,16 @@ export class AuthService {
    * Registers a new user with email and hashed password, and establishes initial session tokens.
    */
   public static async register(input: RegisterInput): Promise<RegisterResponse> {
-    const isProduction = (env.NODE_ENV || "development").toLowerCase() === "production";
     const isLegalApproved = Boolean(env.LEGAL_DOCUMENTS_APPROVED);
+    const isPublicRegistrationEnabled = Boolean(env.ALLOW_PUBLIC_REGISTRATION);
     const isStagingRegistrationEnabled = Boolean(env.ALLOW_STAGING_REGISTRATION);
 
-    // Hard gate: Do not permit public production registration with unapproved draft legal documents
-    // unless explicitly enabled for authorized staging testing via ALLOW_STAGING_REGISTRATION=true.
-    if (isProduction && !isLegalApproved && !isStagingRegistrationEnabled) {
+    // Block registration only when public registration is explicitly disabled via ALLOW_PUBLIC_REGISTRATION=false
+    if (!isPublicRegistrationEnabled && !isStagingRegistrationEnabled) {
       throw new AppError(
         503,
         "ServiceUnavailable",
-        "Public account registration is temporarily paused pending formal legal document publication. Internal testers must use an authorized staging account or contact the team lead."
+        "Public account registration is currently disabled. Please contact support."
       );
     }
 

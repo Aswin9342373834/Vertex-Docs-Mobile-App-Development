@@ -82,6 +82,7 @@ model User {
   supportTicketMessages    SupportTicketMessage[]
   announcements            Announcement[]
   adminSseTickets          AdminSseTicket[]
+  downloadTickets          DownloadTicket[]
   userPresence             UserPresence?
   toolUsageSessions        ToolUsageSession[]
   signatureEvents          SignatureEvent[]
@@ -1007,4 +1008,19 @@ model DocumentPermission {
   @@index([userId])
   @@index([ownerId])
   @@map("document_permissions")
+}
+
+model DownloadTicket {
+  id           String   @id @default(uuid())
+  ticketHash   String   @unique @map("ticket_hash")
+  userId       String   @map("user_id")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resourceType String   @map("resource_type")
+  resourceId   String   @map("resource_id")
+  expiresAt    DateTime @map("expires_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([expiresAt])
+  @@index([userId, resourceType, resourceId])
+  @@map("download_tickets")
 }

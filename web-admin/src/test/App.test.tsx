@@ -8,14 +8,14 @@ describe("JM Vertex Docs Web Admin Control Center", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders unified JM Vertex Docs login screen and toggles dark/light theme", () => {
+  it("renders unified JM Vertex Docs login screen and toggles light/dark theme", () => {
     render(<App />);
     expect(screen.getByText("Welcome to Vertex Docs")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /sign in/i })).toBeInTheDocument();
-    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
 
     fireEvent.click(screen.getByLabelText("Toggle theme"));
-    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 
   it("blocks normal USER from seeing admin modules after login", async () => {

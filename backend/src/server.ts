@@ -2,29 +2,42 @@ import { app } from "./app";
 import { env } from "./config/environment";
 import {
   connectWithRetry,
+  describeDatabaseTarget,
   disconnectPrisma,
-  scheduleBackgroundReconnect,
 } from "./lib/prisma";
-import { runDatabaseMigrations } from "./startup";
+import { runStartupMigrationsIfEnabled } from "./startup";
 
 async function startServer(): Promise<void> {
+  const runtimeTarget = describeDatabaseTarget(process.env.DATABASE_URL);
+  console.log(
+    `[Vertex Docs Backend] Runtime database target: host=${runtimeTarget.host}, port=${runtimeTarget.port}, type=${runtimeTarget.connectionType}`
+  );
+  if (runtimeTarget.connectionType === "supabase-direct-ipv6") {
+    console.error(
+      "[Vertex Docs Backend] Warning: DATABASE_URL points to IPv6-only db.<project-ref>.supabase.co; use Supabase Transaction Pooler (*.pooler.supabase.com:6543) on Render."
+    );
+  }
+
   const connected = await connectWithRetry({
     maxAttempts: 3,
     baseDelayMs: 500,
     maxDelayMs: 3000,
   });
 
-  if (connected) {
-    try {
-      runDatabaseMigrations();
-    } catch (error: any) {
-      console.error("[Vertex Docs Backend] Migration execution note:", error?.message || error);
-    }
-  } else {
-    console.warn(
-      "[Vertex Docs Backend] Database unreachable at startup; skipping migration CLI and scheduling background reconnection."
+  if (!connected) {
+    console.error(
+      "[Vertex Docs Backend] FATAL: Database unreachable at startup; aborting server startup before listening."
     );
-    scheduleBackgroundReconnect();
+    await disconnectPrisma().catch(() => {});
+    process.exit(1);
+  }
+
+  try {
+    runStartupMigrationsIfEnabled({ enabled: env.RUN_PRISMA_MIGRATIONS });
+  } catch (error: any) {
+    console.error("[Vertex Docs Backend] FATAL: Migration execution failed:", error?.message || error);
+    await disconnectPrisma().catch(() => {});
+    process.exit(1);
   }
 
   const server = app.listen(env.PORT, "0.0.0.0", () => {

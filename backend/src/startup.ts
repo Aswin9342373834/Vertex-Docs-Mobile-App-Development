@@ -1,6 +1,7 @@
 import { execFileSync } from "child_process";
 import type { Server } from "http";
 import path from "path";
+import { buildMigrationDatasourceUrl, describeDatabaseTarget } from "./lib/prisma";
 
 const DEFAULT_MIGRATION_TIMEOUT_MS = 120_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -51,6 +52,40 @@ export interface StartServerOptions {
   shutdownTimeoutMs?: number;
 }
 
+export function isPrismaMigrationsEnabled(
+  rawValue: unknown = process.env.RUN_PRISMA_MIGRATIONS
+): boolean {
+  if (rawValue === true) return true;
+  if (typeof rawValue === "string") {
+    return rawValue.trim().toLowerCase() === "true";
+  }
+  return false;
+}
+
+/**
+ * Executes `prisma migrate deploy` only when RUN_PRISMA_MIGRATIONS=true (or options.enabled=true).
+ * Defaults to skipping migrations so shared databases are never migrated implicitly on startup.
+ */
+export function runStartupMigrationsIfEnabled(
+  options: RunMigrationsOptions & { enabled?: boolean } = {}
+): { executed: boolean; output: string } {
+  const logger = options.logger ?? defaultLogger;
+  const enabled = options.enabled ?? isPrismaMigrationsEnabled();
+
+  if (!enabled) {
+    logger.info(
+      "[Vertex Docs Backend] Skipping automatic Prisma migrations on startup (RUN_PRISMA_MIGRATIONS=false)."
+    );
+    return { executed: false, output: "" };
+  }
+
+  logger.info(
+    "[Vertex Docs Backend] RUN_PRISMA_MIGRATIONS=true; executing Prisma migrations on startup..."
+  );
+  const output = runDatabaseMigrations(options);
+  return { executed: true, output };
+}
+
 /**
  * Executes `prisma migrate deploy` synchronously against the configured database.
  * Rethrows any migration error so startup aborts before accepting HTTP traffic.
@@ -67,10 +102,22 @@ export function runDatabaseMigrations(options: RunMigrationsOptions = {}): strin
   logger.info("[Vertex Docs Backend] Running database migrations (prisma migrate deploy)...");
   try {
     const prismaCliPath = resolveCli();
+    const resolvedDirectUrl = buildMigrationDatasourceUrl(
+      process.env.DIRECT_URL,
+      process.env.DATABASE_URL
+    );
+    const target = describeDatabaseTarget(resolvedDirectUrl);
+    logger.info(
+      `[Vertex Docs Backend] Migration target: host=${target.host}, port=${target.port}, type=${target.connectionType}`
+    );
+    if (target.connectionType === "supabase-direct-ipv6") {
+      logger.error(
+        "[Vertex Docs Backend] Warning: db.<project-ref>.supabase.co is IPv6-only and unreachable from IPv4 hosts (e.g. Render). Set DIRECT_URL to Supabase Session Pooler (*.pooler.supabase.com:5432)."
+      );
+    }
     const migrationEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      // Ensure Prisma directUrl has a fallback if DIRECT_URL is not separately set.
-      DIRECT_URL: process.env.DIRECT_URL || process.env.DATABASE_URL,
+      ...(resolvedDirectUrl ? { DIRECT_URL: resolvedDirectUrl } : {}),
     };
     const output = execFn(process.execPath, [prismaCliPath, "migrate", "deploy"], {
       cwd,
@@ -108,7 +155,8 @@ export function startServer(options: StartServerOptions): {
 } {
   const logger = options.logger ?? defaultLogger;
   const exit = options.exit ?? ((code: number) => process.exit(code));
-  const runMigrations = options.runMigrations ?? (() => runDatabaseMigrations({ logger }));
+  const runMigrations =
+    options.runMigrations ?? (() => runStartupMigrationsIfEnabled({ logger }));
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
 
   // Fail closed: run migrations before opening the HTTP listener.

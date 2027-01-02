@@ -1,14 +1,15 @@
-# Render Blueprint for Vertex Docs Backend (Staging / Development)
-# Separate from the existing production service; does not modify production.
-# Deploy only after configuring secret environment variables in the Render Dashboard.
+# Render Blueprint for Vertex Docs Staging Stack
+# Separate from any existing production service; does not modify production.
+# Deploy from branch `integration/ai-admin` only after configuring secret environment variables in the Render Dashboard.
 
 services:
   - type: web
     name: vertex-docs-backend-staging
     runtime: node
+    branch: integration/ai-admin
     rootDir: backend
     region: ohio
-    plan: starter
+    plan: free
     autoDeploy: false
     buildCommand: npm ci && npx prisma generate && npm run build
     startCommand: node dist/server.js
@@ -19,22 +20,32 @@ services:
       - key: PORT
         value: "10000"
       - key: CORS_ORIGIN
-        value: "*"
+        sync: false
       - key: STORAGE_DRIVER
         value: local
       - key: AI_PROVIDER
         value: gemini
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash-lite
       - key: GEMINI_TIMEOUT_MS
         value: "30000"
+      - key: ALLOW_PUBLIC_REGISTRATION
+        value: "true"
       - key: ALLOW_STAGING_REGISTRATION
         value: "true"
-      # Neon Pooled Connection String (use -pooler endpoint with pgbouncer=true&sslmode=require&connect_timeout=15&pool_timeout=15)
+      - key: RUN_PRISMA_MIGRATIONS
+        value: "false"
+      # Runtime Pooled Connection String (Supabase Transaction Pooler :6543 with pgbouncer=true&sslmode=require)
       - key: DATABASE_URL
         sync: false
-      # Neon Direct Connection String (non-pooler endpoint for Prisma migrations)
+      # Migration Direct Connection String (Supabase Session Pooler :5432 for IPv4 Render hosts)
       - key: DIRECT_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY
         sync: false
       - key: JWT_ACCESS_SECRET
         sync: false
@@ -42,5 +53,62 @@ services:
         sync: false
       - key: INTERNAL_SERVICE_SECRET
         sync: false
+      - key: AI_SERVICE_URL
+        sync: false
       - key: GEMINI_API_KEY
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: GOOGLE_WEB_CLIENT_ID
+        sync: false
+
+  - type: web
+    name: vertex-docs-ai-service-staging
+    runtime: docker
+    branch: integration/ai-admin
+    rootDir: ai-service
+    dockerfilePath: ./Dockerfile
+    region: ohio
+    plan: free
+    autoDeploy: false
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: "0.0.0.0"
+      - key: PORT
+        value: "8000"
+      - key: ENVIRONMENT
+        value: production
+      - key: CORS_ORIGIN
+        sync: false
+      - key: AI_PROVIDER
+        value: gemini
+      - key: EMBEDDING_PROVIDER
+        value: local
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: TESSERACT_CMD
+        value: tesseract
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+
+  - type: static
+    name: vertex-docs-web-admin-staging
+    branch: integration/ai-admin
+    rootDir: web-admin
+    autoDeploy: false
+    buildCommand: npm ci && npm run build
+    publishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
         sync: false

@@ -3,6 +3,11 @@ import { DocumentService } from "../services/document.service";
 import { DocumentPermissionService } from "../services/document-permission.service";
 import { S3Service } from "../services/s3.service";
 import { AppError } from "../errors/app-error";
+import {
+  authenticateDownloadRequest,
+  DownloadTicketService,
+} from "../services/download-ticket.service";
+import { checkCloudAccessForUser } from "../middlewares/subscription.middleware";
 
 export class DocumentController {
   /**
@@ -125,10 +130,10 @@ export class DocumentController {
   }
 
   /**
-   * GET /api/documents/:id/download
-   * Streams the document file securely with ownership verification from S3 or local storage.
+   * POST /api/documents/:id/download-ticket
+   * Issues a short-lived single-use ticket bound to the authenticated user and document ID.
    */
-  public static async download(req: Request, res: Response, next: NextFunction): Promise<void> {
+  public static async issueDownloadTicket(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       if (!req.user) {
         throw new AppError(401, "Unauthorized", "User is not authenticated");
@@ -137,12 +142,55 @@ export class DocumentController {
       const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       const shareToken =
         typeof req.query.shareToken === "string" ? req.query.shareToken : undefined;
+      await DocumentService.getDocumentById(id, req.user.id, shareToken);
+
+      const issued = await DownloadTicketService.issueTicket({
+        userId: req.user.id,
+        resourceType: "DOCUMENT",
+        resourceId: id,
+      });
+
+      const shareQuery = shareToken ? `&shareToken=${encodeURIComponent(shareToken)}` : "";
+      res.status(201).json({
+        ticket: issued.ticket,
+        expiresInSeconds: issued.expiresInSeconds,
+        downloadUrl: `/api/documents/${encodeURIComponent(id)}/download?ticket=${encodeURIComponent(issued.ticket)}${shareQuery}`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  /**
+   * GET /api/documents/:id/download
+   * Streams the document file securely with ownership/permission verification from S3 or local storage.
+   * Accepts Authorization Bearer header or single-use ?ticket= (never ?token= JWTs).
+   */
+  public static async download(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const actor = await authenticateDownloadRequest(req, "DOCUMENT", id);
+
+      const accessCheck = await checkCloudAccessForUser(actor.id, "GET");
+      if (!accessCheck.allowed) {
+        res.status(accessCheck.statusCode || 403).json({
+          error: "Forbidden",
+          code: accessCheck.code || "SUBSCRIPTION_REQUIRED",
+          message: accessCheck.message,
+        });
+        return;
+      }
+
+      const shareToken =
+        typeof req.query.shareToken === "string" ? req.query.shareToken : undefined;
       const result = await DocumentService.getDocumentForDownload(
         id,
-        req.user.id,
+        actor.id,
         shareToken
       );
 
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Content-Type", result.document.mimeType || "application/pdf");
       res.setHeader(
         "Content-Disposition",
